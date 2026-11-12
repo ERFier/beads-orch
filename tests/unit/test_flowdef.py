@@ -315,7 +315,7 @@ def test_req399_only_the_shadow_reads_the_definition():
     # app/changeflow joins app/ticketflow once it exists (spec task 4.1); it may not be there yet.
     # app/flowdef builds the document from core/flowdef (ADR-0168: the definition is pure).
     assert importers - {"app.changeflow"} == {
-        "cli",
+        "app.cli.show",
         "app.graph",
         "app.flowdef",
         "app.readmodel",

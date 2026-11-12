@@ -1030,17 +1030,36 @@ def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
 
 
 def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(store, monkeypatch):
-    from beads_orch import cli
     from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app.cli import questions
 
-    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
-    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
-    monkeypatch.setattr(cli, "dep_add", beads.dep_add)
-    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": []})
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.questions.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.cli.work.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.cli.questions.dep_add", beads.dep_add)
+    monkeypatch.setattr(
+        "beads_orch.app.cli.checks.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.show.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.pipeline.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.candidates.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
     monkeypatch.setattr(beads, "bd", lambda *a, **k: None)
     args = SimpleNamespace(title="Find", details="more", from_="x-1", type="task")
-    cli.cmd_backlog(args)
-    cli.cmd_backlog(args)
+    questions.cmd_backlog(args)
+    questions.cmd_backlog(args)
     assert [r["title"] for r in store.rows] == ["Find"]  # the replay reused the marked ticket
     store.rows.append(  # a finding of an older orch: title and backlog label, no marker
         {"id": "old", "title": "Flaky tests in the db gate", "labels": ["backlog"],
@@ -1057,17 +1076,37 @@ def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(sto
 def test_backlog_reuses_a_pre_marker_finding_and_repairs_only_a_missing_link(
     store, monkeypatch, capsys, linked
 ):
-    from beads_orch import cli
+    from beads_orch.app.cli import questions
 
     deps = [{"id": "x-1", "dependency_type": "discovered-from"}] if linked else []
-    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
-    monkeypatch.setattr(cli, "dep_add", lambda *a: store.links.append(a) or True)
-    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": deps})
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "db")
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.dep_add", lambda *a: store.links.append(a) or True
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.checks.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.show.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.pipeline.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.candidates.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
     store.rows.append(
         {"id": "old", "title": "Find", "labels": ["backlog"], "status": "open", "parent": None,
          "description": "more\n\nFound while working on x-1."}
     )  # fmt: skip
-    cli.cmd_backlog(SimpleNamespace(title="Find", details="more", from_="x-1", type="task"))
+    questions.cmd_backlog(SimpleNamespace(title="Find", details="more", from_="x-1", type="task"))
     assert capsys.readouterr().out.strip() == "old" and store.created == []
     assert store.links == ([] if linked else [("db", "old", "x-1", "discovered-from")])
 
@@ -1369,7 +1408,6 @@ class _Saved:
 
 @pytest.fixture
 def asks(store, monkeypatch, tmp_path):
-    from beads_orch import cli
     from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
@@ -1378,17 +1416,25 @@ def asks(store, monkeypatch, tmp_path):
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "repos", {"sys": {}, "db": {}}, raising=False)
     monkeypatch.setattr(C, "system", "sys", raising=False)
-    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
-    monkeypatch.setattr(cli, "issue", lambda db, tid: {"priority": 2})
-    monkeypatch.setattr(cli, "role_of", lambda b: None)
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.parser.role_of", lambda b: None)
+    monkeypatch.setattr("beads_orch.app.cli.show.role_of", lambda b: None)
+    monkeypatch.setattr("beads_orch.app.cli.questions.role_of", lambda b: None)
     monkeypatch.setattr(beads, "dep_add", lambda *a: True)
     return SimpleNamespace(saved=_Saved(), store=store)
 
 
 def _ask(answerer="opus", options=("A=x", "B=y")):
-    from beads_orch import cli
+    from beads_orch.app.cli import questions
 
-    cli.cmd_ask(
+    questions.cmd_ask(
         SimpleNamespace(
             blocks="b-1", question="Q?", context="c", option=list(options),
             suggest="A", answerer=answerer,
@@ -1548,7 +1594,7 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
 
 
 def _unkeyed_creations(source: str, fname: str) -> list[str]:
-    """Direct `bd_create` calls (except `cli.py:cmd_plan`) and `create_child` without key=."""
+    """Direct `bd_create` calls (except `app/cli/work.py:cmd_plan`) and `create_child` without key=."""
     import ast
 
     found: list[str] = []
@@ -1560,7 +1606,7 @@ def _unkeyed_creations(source: str, fname: str) -> list[str]:
                 f = child.func
                 name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
                 # `orch plan` files the ticket a person asked for
-                if name == "bd_create" and (fname, fn) != ("cli.py", "cmd_plan"):
+                if name == "bd_create" and (fname, fn) != ("app/cli/work.py", "cmd_plan"):
                     found.append(f"{fname}:{child.lineno} bd_create in {fn}")
                 if name == "create_child" and not any(k.arg == "key" for k in child.keywords):
                     found.append(f"{fname}:{child.lineno} create_child without key")

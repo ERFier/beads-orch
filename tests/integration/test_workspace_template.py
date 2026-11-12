@@ -71,7 +71,7 @@ def test_req220_e_templates_show_conflict_role_key_and_parse(workspace):
 def test_req366_init_sets_no_decisions_file(tmp_path, monkeypatch, workspace_mode):
     import types
 
-    from beads_orch.cli import cmd_init
+    from beads_orch.app.cli.setup import cmd_init
     from beads_orch.platform.config import Config
 
     monkeypatch.chdir(tmp_path)

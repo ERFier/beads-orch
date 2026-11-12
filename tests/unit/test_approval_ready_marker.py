@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import approval, readmodel
+from beads_orch.app.cli import approve
+from beads_orch.app.cli import status as cli_status
 from beads_orch.services.readmodel import (
     ApprovalFacts,
     Facts,
@@ -81,7 +82,17 @@ def model(*tickets):
 
 def _patch_pending(monkeypatch, m, s):
     monkeypatch.setattr(readmodel, "build", lambda st, need, **kw: m)
-    monkeypatch.setattr(cli, "load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: s)
 
 
 def _patch_build_readers(monkeypatch, issues, s):
@@ -98,7 +109,17 @@ def _patch_build_readers(monkeypatch, issues, s):
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
-    monkeypatch.setattr(cli, "load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: s)
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: s)
 
 
 def _patch_status_facts(monkeypatch, issues, s, by_id):
@@ -109,7 +130,7 @@ def _patch_status_facts(monkeypatch, issues, s, by_id):
 def test_pending_lists_each_entry_with_its_marker(monkeypatch, capsys):
     _patch_pending(monkeypatch, model(("t-member", facts(target=BRANCH))), {})
 
-    cli.cmd_pending(None)
+    approve.cmd_pending(None)
     lines = capsys.readouterr().out.splitlines()
 
     assert lines[0] == "Nothing waiting for approval."
@@ -123,7 +144,7 @@ def test_pending_lists_each_entry_with_its_marker(monkeypatch, capsys):
 def test_ready_change_member_with_needs_human_shows_the_marker_in_pending(monkeypatch, capsys):
     _patch_pending(monkeypatch, model(("t-1", facts(target=BRANCH, needs_human=True))), state())
 
-    cli.cmd_pending(None)
+    approve.cmd_pending(None)
     out = capsys.readouterr().out
 
     assert "   needs your approval → orch approve t-1" in out.splitlines()
@@ -136,10 +157,10 @@ def test_stale_approval_is_still_shown_but_never_promises_a_merge(monkeypatch, c
     _patch_pending(monkeypatch, model(("t-1", stale)), s)
     _patch_status_facts(monkeypatch, [ticket()], s, lambda tid: stale)
 
-    cli.cmd_pending(None)
+    approve.cmd_pending(None)
     out = capsys.readouterr().out
     repo = readmodel.build(s, Need.NONE).repo(DB)
-    status = "\n".join(cli._inflight_lines(repo, s, []))
+    status = "\n".join(cli_status._inflight_lines(repo, s, []))
 
     for text in (out, status):
         assert "needs your approval → orch approve t-1" in text
@@ -154,10 +175,15 @@ def _quiet_status(monkeypatch):
     from beads_orch.platform.config import C
 
     monkeypatch.setattr(
-        cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+        "beads_orch.app.cli.parser.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
-    monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
-    monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
+    )
+    monkeypatch.setattr(cli_status, "_pipeline_lines", lambda *a: [])
+    monkeypatch.setattr(cli_status, "_job_lines", lambda s: ([], set()))
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
@@ -165,9 +191,9 @@ def _quiet_status(monkeypatch):
     monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda **kw: [])
     monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
     monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda o: [])
-    monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
-    monkeypatch.setattr(cli, "_refusal_line", lambda: None)
-    monkeypatch.setattr(cli, "_merge_refusal_line", lambda: None)
+    monkeypatch.setattr(cli_status, "_activity_lines", lambda now: [])
+    monkeypatch.setattr(cli_status, "_refusal_line", lambda: None)
+    monkeypatch.setattr(cli_status, "_merge_refusal_line", lambda: None)
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
     monkeypatch.setattr(schedule, "load", lambda path: None)
     monkeypatch.setattr(C, "tools", {}, raising=False)
@@ -183,9 +209,9 @@ def test_status_headline_counts_only_entries_that_need_approval(monkeypatch, cap
         lambda tid: facts(target=BRANCH, needs_human=tid == "t-wait"),
     )
     _quiet_status(monkeypatch)
-    monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
+    monkeypatch.setattr(cli_status, "_changes_lines", lambda m: [])
 
-    cli.cmd_status(None)
+    cli_status.cmd_status(None)
     out = capsys.readouterr().out
 
     assert f"== {DB}: 2 open, 2 ready to merge (1 need your approval), " in out
@@ -216,7 +242,7 @@ def test_status_computes_the_marker_once_per_ready_entry_including_the_change_ep
     _patch_status_facts(monkeypatch, [member, epic], s, spy)
     _quiet_status(monkeypatch)
 
-    cli.cmd_status(None)
+    cli_status.cmd_status(None)
     out = capsys.readouterr().out
 
     assert sorted(calls) == ["epic-1", "t-member"]
@@ -253,6 +279,6 @@ def test_ready_change_epic_line_in_status_carries_the_epic_marker(monkeypatch, m
     monkeypatch.setattr(approval, "policy", lambda db: None)
     monkeypatch.setattr(approval, "fingerprint", lambda tip, cfg: {"tip": TIP, "config": "c"})
 
-    lines = cli._changes_lines(readmodel.build(s, Need.NONE))
+    lines = cli_status._changes_lines(readmodel.build(s, Need.NONE))
 
     assert lines == [f"  {BRANCH}  change x (epic epic-1): {text}"]

@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters import notify as notify_module
 from beads_orch.adapters.notify import Notification
 from beads_orch.app import candidates as app_candidates
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
+from beads_orch.app.cli import approve
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.kinds import rank
 from beads_orch.app.loop import housekeeping, merges
@@ -95,7 +95,7 @@ def _question():
 
 
 def _cmd_notify():
-    cli.cmd_notify(Namespace())
+    approve.cmd_notify(Namespace())
 
 
 def _ready_without_summary():
@@ -215,8 +215,14 @@ def test_req342_events_of_callers(sent, monkeypatch, call, event, db, subject, n
         "beads_orch.app.loop.housekeeping.question_repo",
         lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
-    monkeypatch.setattr(cli, "question_repo", lambda: _question_repo([_question()]))
-    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    monkeypatch.setattr(
+        "beads_orch.app.cli.parser.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr("beads_orch.app.cli.approve.q_display", lambda q: "Which?")
+    monkeypatch.setattr("beads_orch.app.cli.questions.q_display", lambda q: "Which?")
     call(monkeypatch)
     assert [(n.event, n.db, n.subject) for n in sent] == [(event, db, subject)]
     if named:
@@ -231,8 +237,14 @@ def test_req342_release_started_names_the_change(sent, monkeypatch):
 
 @pytest.mark.req("REQ-343")
 def test_req343_orch_notify_keeps_the_fixed_title_and_counts(sent, monkeypatch):
-    monkeypatch.setattr(cli, "question_repo", lambda: _question_repo([_question()]))
-    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    monkeypatch.setattr(
+        "beads_orch.app.cli.parser.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr("beads_orch.app.cli.approve.q_display", lambda q: "Which?")
+    monkeypatch.setattr("beads_orch.app.cli.questions.q_display", lambda q: "Which?")
     _cmd_notify()
     (n,) = sent
     assert n.title == "New question for you" and n.text.startswith("1 open question(s)")

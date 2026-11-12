@@ -286,6 +286,33 @@ Notes on the cut:
 - `_DISPATCH_HELD` and `_WIP` are reassigned with `global`, so each lives in the one module that reassigns and reads it. The other memos are mutated in place and shared through `common`.
 - `app.readmodel` keeps importing `_until_text` and the other private names by name, as P2-11 kept the release helpers. Renaming them is not part of phase 2.
 
+## Cut of P2-13
+
+Written 2026-11-12 from `scripts/layer_cut.py` on develop 5cf73b74. `cli` (5,053 lines) becomes the package `app/cli/`, one module per command group, by the ranges of `cli.py`:
+
+- `app/cli/main.py`: `main`, the entry point (2 names).
+- `app/cli/parser.py`: the argument parser (`build_parser`, `add_ask_args`, `add_ids_args`, `add_backlog_args`), tab completion and `completion` (45 names).
+- `app/cli/common.py`: constants several command groups share (29 names).
+- `app/cli/setup.py`: `orch init` and the workspace inventory (7 names).
+- `app/cli/work.py`: `run`, `plan`, `spec context`, `spec constitution` (4 names).
+- `app/cli/questions.py`: `ask`, `backlog`, `ids`, `decisions`, `questions`, `answer` (12 names).
+- `app/cli/approve.py`: `pending`, `approve`, `notify` (9 names).
+- `app/cli/status.py`: `status`, `queue`, `logs` (18 names).
+- `app/cli/metrics.py`: `metrics` (14 names).
+- `app/cli/control.py`: `pause`, `unpause`, `drain`, `undrain`, `expedite`, `unexpedite` (13 names).
+- `app/cli/candidates.py`: `candidates` (9 names).
+- `app/cli/pipeline.py`: `pipeline`, `release` (26 names).
+- `app/cli/show.py`: `prompts`, `skills`, `flow`, `graph`, `config` (19 names).
+- `app/cli/checks.py`: `gate run`, `secret`, `doctor` (9 names).
+- `app/agentcli.py` → `app/cli/agent.py`. The `orch-agent` wrapper runs `beads_orch.app.cli.agent`.
+
+Notes on the cut:
+
+- Three names moved to break cycles: `_MARKER_TEXT` to `approve`, `_COMPLETERS` to `parser`, and `_note_unranked` to `candidates`. With them, `parser` imports every command group, `main` imports `parser`, and no command group imports `parser` or `main`.
+- **This step departs from Decision 7.** `main` lives in `app/cli/main.py`, and the entry point is `orch = "beads_orch.app.cli.main:main"`. `__main__.py` imports it from there. A `main` in the package `__init__` would be imported in a cycle with the command modules the package imports, and the codemod cannot write an `__init__`.
+- The help snapshot (`tests/unit/cli_help_snapshot.json`, REQ-725) was recorded on develop before the move. It must pass unchanged.
+- After the move the legacy layer is empty, so this step also does tasks 9.4 and 9.5 (the end of the legacy layer and the docs).
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

@@ -9,10 +9,10 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from .. import cli
-from ..adapters.git.ops import RESULT_NAME
-from ..platform import hooks, util
-from ..platform.config import C, ConfigError
+from ...adapters.git.ops import RESULT_NAME
+from ...platform import hooks, util
+from ...platform.config import C, ConfigError
+from . import parser, questions
 
 SUBCOMMANDS = ("ask", "backlog", "ids", "result")
 OUTSIDE_RUN = (
@@ -129,9 +129,9 @@ def free_text_from_stdin(sub: str, a: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="orch-agent")
     sub = p.add_subparsers(dest="cmd", required=True)
-    cli.add_ask_args(sub.add_parser("ask"), free_text_required=False)
-    cli.add_backlog_args(sub.add_parser("backlog"), free_text_required=False)
-    cli.add_ids_args(sub.add_parser("ids"))
+    parser.add_ask_args(sub.add_parser("ask"), free_text_required=False)
+    parser.add_backlog_args(sub.add_parser("backlog"), free_text_required=False)
+    parser.add_ids_args(sub.add_parser("ids"))
     x = sub.add_parser("result")
     x.add_argument("--status")
     x.add_argument("--summary")
@@ -205,15 +205,15 @@ def main(argv: list[str] | None = None) -> None:
             hooks.load_plugins()
             a.repo = os.environ.get("ORCH_DB") or ""
             a.owner = os.environ.get("ORCH_TICKET") or "unknown"
-            cli.cmd_ids(a)
+            questions.cmd_ids(a)
         else:
             free_text_from_stdin(a.cmd, a)
             C.load(Path(os.environ["ORCH_AGENT_CONFIG"]))
             hooks.load_plugins()
             if a.cmd == "ask":
-                cli.cmd_ask(a)
+                questions.cmd_ask(a)
             else:
-                cli.cmd_backlog(a)
+                questions.cmd_backlog(a)
     except (InputError, ConfigError) as e:
         print(f"orch-agent {a.cmd}: {e}", file=sys.stderr)
         sys.exit(2)

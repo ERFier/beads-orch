@@ -13,8 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
+from beads_orch.app.cli import common as cli
+from beads_orch.app.cli import parser as cli_parser
 from beads_orch.platform import hooks
+from tests.cli_modules import patch_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -33,7 +35,7 @@ def templates() -> dict[str, str]:
 
 
 def test_req309_cli_reference() -> None:
-    parser = cli.build_parser()
+    parser = cli_parser.build_parser()
     output = reference.cli_markdown(parser)
     sections = [line[3:] for line in output.splitlines() if line.startswith("## ")]
     assert sections[0] == "Global options"
@@ -214,7 +216,7 @@ def test_write_generated_rewrites_on_change(
 
     for name in vars(cli):
         if name == "main" or name.startswith("cmd_"):
-            monkeypatch.setattr(cli, name, forbidden)
+            patch_cli(monkeypatch, name, forbidden, raising=False)
     connected = {}
     lexers = {}
     app = SimpleNamespace(

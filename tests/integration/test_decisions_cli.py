@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import decisions as app_decisions
+from beads_orch.app.cli import parser
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
@@ -73,7 +73,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
             return original(*args, **kw)
 
         monkeypatch.setattr("beads_orch.adapters.beads.bd.bd_create", fail_second)
-        args = cli.build_parser().parse_args(["decisions", "import", "--repo", DB, str(log)])
+        args = parser.build_parser().parse_args(["decisions", "import", "--repo", DB, str(log)])
         if case == "interrupt":
             with pytest.raises(KeyboardInterrupt):
                 args.f(args)

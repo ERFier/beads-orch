@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
-from beads_orch.app import agentcli
+from beads_orch.app.cli import agent as agentcli
+from beads_orch.app.cli import main, parser
+from tests.cli_modules import patch_cli
 
 
 def test_tty_requires_status(tmp_path, monkeypatch, capsys):
@@ -80,11 +81,11 @@ def test_delegation_load_order_and_shared_arguments(monkeypatch):
         ("ask", ["--blocks", "id", "--question", "question"]),
         ("backlog", ["--title", "finding"]),
     ]:
-        monkeypatch.setattr(cli, f"cmd_{sub}", lambda a: events.append(a))
+        patch_cli(monkeypatch, f"cmd_{sub}", lambda a: events.append(a))
         agentcli.main([sub, *flags])
         assert events[:2] == [("config", Path("explicit.toml")), "plugins"]
         agent_args = vars(events[2])
-        orch_args = vars(cli.build_parser().parse_args([sub, *flags]))
+        orch_args = vars(parser.build_parser().parse_args([sub, *flags]))
         orch_args.pop("f")
         orch_args.pop("config")
         assert agent_args == orch_args
@@ -148,7 +149,7 @@ def test_orch_commands_still_require_free_text(monkeypatch, capsys, sub, flag):
     monkeypatch.setattr(sys, "stdin", Boom())
     args = [sub, "--blocks", "x"] if sub == "ask" else [sub]
     with pytest.raises(SystemExit) as e:
-        cli.main(args)
+        main.main(args)
     assert e.value.code == 2
     assert flag in capsys.readouterr().err
 

@@ -4,10 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import specs
+from beads_orch.app.cli import main as app_cli_main
+from beads_orch.app.cli import work
 from beads_orch.app.kinds import plan as kinds_plan
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.units import PipelineRunRecord
@@ -271,13 +272,14 @@ def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
     def no_plan_change(*a, **kw):
         raise AssertionError("plan_change called")
 
-    monkeypatch.setattr(cli, "bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.cli.questions.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.cli.work.bd_create", bd_create)
     monkeypatch.setattr("beads_orch.app.specs.plan_change", no_plan_change)
-    monkeypatch.setattr(cli.C, "repos", {"r": {}}, raising=False)
-    monkeypatch.setattr(cli.C, "system", "r", raising=False)
-    monkeypatch.setattr(cli, "is_system_level", lambda db: False)
+    monkeypatch.setattr(app_cli_main.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(app_cli_main.C, "system", "r", raising=False)
+    monkeypatch.setattr("beads_orch.app.cli.work.is_system_level", lambda db: False)
     args = SimpleNamespace(file=None, text="Add an export", repo="r", spec=None, change=None)
-    cli.cmd_plan(args)
+    work.cmd_plan(args)
     assert [c[:5] for c in created] == [
         ("r", "Plan: Add an export", "Add an export", ["role:plan"], 1)
     ]

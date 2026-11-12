@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import readmodel
+from beads_orch.app.cli import status
 from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Need
 
@@ -173,7 +173,7 @@ def _lines(ws, ready, opened, s=None, limit=None):
         mp.setattr("beads_orch.app.loop.order.read_ready", lambda: {REPO: ready})
         mp.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {REPO: ready})
         mp.setattr("beads_orch.app.loop.run.read_ready", lambda: {REPO: ready})
-        return cli._pipeline_lines(readmodel.build(s or {}, Need.FLOW))
+        return status._pipeline_lines(readmodel.build(s or {}, Need.FLOW))
 
 
 def _flow_rows():

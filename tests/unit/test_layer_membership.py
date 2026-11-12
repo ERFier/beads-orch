@@ -1,8 +1,8 @@
 """REQ-722: every module of src/beads_orch belongs to a layer (change legacy-dissolution).
 
-Report-only while phase 2 runs: a module outside the layer packages is allowed when the legacy
-ratchet records it (ADR-0168 Decision 6). Step P2-13 empties the legacy layer, removes the
-ratchet and sets `STRICT`; from then on any module outside the layers fails, by name.
+While phase 2 ran, this check allowed the modules the legacy ratchet recorded (ADR-0168
+Decision 6). Step P2-13 emptied the legacy layer and removed the ratchet: any module outside the
+layer packages, except the top-level `__init__.py` and `__main__.py`, fails by name.
 """
 
 from __future__ import annotations
@@ -11,11 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src" / "beads_orch"
-RECORD = Path(__file__).with_name("legacy_ratchet.txt")
 LAYERS = frozenset({"core", "ports", "services", "platform", "store", "adapters", "app"})
 TOP_LEVEL = frozenset({"__init__.py", "__main__.py"})
-#: Set by P2-13 when the legacy layer is empty (legacy-dissolution, tasks.md 9.4).
-STRICT = False
 
 
 def outside_layers(root: Path) -> list[str]:
@@ -29,19 +26,8 @@ def outside_layers(root: Path) -> list[str]:
     return out
 
 
-def allowed() -> set[str]:
-    """The legacy modules the ratchet records; empty once STRICT is set."""
-    if STRICT or not RECORD.exists():
-        return set()
-    return {
-        line.split()[0]
-        for line in RECORD.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.startswith("#")
-    }
-
-
 def test_req722_every_module_belongs_to_a_layer():
-    stray = [m for m in outside_layers(SOURCE) if m not in allowed()]
+    stray = outside_layers(SOURCE)
     assert stray == [], f"modules outside the layer packages: {stray}"
 
 
@@ -57,8 +43,3 @@ def test_req722_a_module_outside_the_layers_is_named(tmp_path):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("")
     assert outside_layers(tmp_path) == ["extra.py", "misc/deep.py"]
-
-
-def test_req722_the_report_only_list_is_the_ratchet_list():
-    # While STRICT is off, exactly the ratchet's modules may stay outside the layers.
-    assert STRICT or set(outside_layers(SOURCE)) == allowed()

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import cli
+from beads_orch.app.cli import parser as cli_parser
 
 
 def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
@@ -125,11 +125,14 @@ def test_req186_short_commands_guard(case, tmp_path):
         )
         failures = [
             f"{handler} reaches {target}: {' -> '.join(path)}"
-            for handler in sorted(_handlers(cli.build_parser()) - {"cli.cmd_run", "cli.cmd_doctor"})
+            for handler in sorted(
+                _handlers(cli_parser.build_parser())
+                - {"app.cli.work.cmd_run", "app.cli.checks.cmd_doctor"}
+            )
             for target, path in sorted(paths_to(graph, handler, targets).items())
         ]
         assert not failures, "\n".join(failures)
-        assert "app.loop.run.run" in paths_to(graph, "cli.cmd_run", targets)
+        assert "app.loop.run.run" in paths_to(graph, "app.cli.work.cmd_run", targets)
         assert "app.gate.run_gate" in paths_to(graph, "app.kinds.work._process_work", targets)
     else:
         root = tmp_path / "pkg"
@@ -148,9 +151,9 @@ def test_req186_short_commands_guard(case, tmp_path):
         def handler():
             pass
 
-        handler.__module__ = "beads_orch.cli"
+        handler.__module__ = "beads_orch.app.cli.common"
         handler.__qualname__ = "cmd_x"
         parser = argparse.ArgumentParser()
         outer = parser.add_subparsers().add_parser("outer")
         outer.add_subparsers().add_parser("inner").set_defaults(f=handler)
-        assert _handlers(parser) == {"cli.cmd_x"}
+        assert _handlers(parser) == {"app.cli.common.cmd_x"}

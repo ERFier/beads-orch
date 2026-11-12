@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.cli import _read_only, build_parser
+from beads_orch.app.cli.main import _read_only
+from beads_orch.app.cli.parser import build_parser
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.app import agentcli
+from beads_orch.app.cli import agent as agentcli
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 UNIT_SEP = "\x1f"
@@ -24,7 +24,7 @@ def run_agent(cwd, *args, data=b"", config=None, log=None):
     if log is not None:
         env["FAKE_BD_LOG"] = str(log)
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.app.agentcli", *args],
+        [sys.executable, "-m", "beads_orch.app.cli.agent", *args],
         cwd=cwd,
         env=env,
         input=data,

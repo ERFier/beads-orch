@@ -11,8 +11,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import pool
+from beads_orch.app.cli import main
 from beads_orch.app.loop import common as loop
 from beads_orch.app.loop import jobs
 from beads_orch.platform import schedule
@@ -446,7 +446,7 @@ def test_req262_status_inside_a_window(ws, monkeypatch, tmp_path, capsys):
     # in this process: the injected clock does not reach a spawned `orch status`
     saved = dict(C.__dict__)
     try:
-        cli.main(["--config", str(ws.sys / "orch.toml"), "status"])
+        main.main(["--config", str(ws.sys / "orch.toml"), "status"])
     finally:
         C.__dict__.clear()
         C.__dict__.update(saved)

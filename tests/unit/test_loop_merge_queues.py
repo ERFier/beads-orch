@@ -428,8 +428,8 @@ def test_base_merge_is_offered_while_a_member_merge_holds_its_integration_key(mo
 
 def test_capacity_only_merge_refusal_is_not_reported(monkeypatch, world, tmp_path):
     """`no free slot` is not a held key: no log line, no merge-refusal.json, no status line."""
-    from beads_orch import cli
     from beads_orch.app import pool
+    from beads_orch.app.cli import status
 
     _two_target_world(monkeypatch, world)
     started: list[str] = []
@@ -455,7 +455,7 @@ def test_capacity_only_merge_refusal_is_not_reported(monkeypatch, world, tmp_pat
     assert "no free slot" in reasons and not started
     assert not any("queue job waits" in m for m in logs)
     assert not (tmp_path / "merge-refusal.json").exists()
-    assert cli._merge_refusal_line() is None
+    assert status._merge_refusal_line() is None
 
 
 def test_refused_merge_job_is_logged_once_and_published(monkeypatch, world, tmp_path):

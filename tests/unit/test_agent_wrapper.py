@@ -20,12 +20,12 @@ DIR_PART = "package directory (beads_orch import path)"
 def test_templates_exact_bytes():
     assert agent_wrapper_files("/v/bin/python", "/s/src", windows=False) == {
         "orch-agent": "#!/bin/sh\nPYTHONPATH='/s/src' exec '/v/bin/python' "
-        '-P -m beads_orch.app.agentcli "$@"\n'
+        '-P -m beads_orch.app.cli.agent "$@"\n'
     }
     files = agent_wrapper_files(r"C:\v\python.exe", r"C:\s\src", windows=True)
     assert files["orch-agent.cmd"] == (
         '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH=C:\\s\\src"\r\n'
-        '@"C:\\v\\python.exe" -P -m beads_orch.app.agentcli %*\r\n'
+        '@"C:\\v\\python.exe" -P -m beads_orch.app.cli.agent %*\r\n'
     )
     assert set(files) == {"orch-agent", "orch-agent.cmd"}
     for text in files.values():

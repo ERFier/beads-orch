@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 import beads_orch
-from beads_orch import cli
 from beads_orch.app import agents, gitops
+from beads_orch.app.cli import parser, show
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.kinds import work
 from beads_orch.platform.config import Config
@@ -71,8 +71,8 @@ def ws(tmp_path, monkeypatch):
 
 
 def _show(capsys, *args):
-    a = cli.build_parser().parse_args(["prompts", "show", *args])
-    rc = cli.cmd_prompts(a)
+    a = parser.build_parser().parse_args(["prompts", "show", *args])
+    rc = show.cmd_prompts(a)
     out = capsys.readouterr()
     return rc, out.out, out.err
 
@@ -129,8 +129,18 @@ def test_req330_repo_notes_line(ws, capsys):
 def test_req331_output_form(ws, capsys, monkeypatch):
     hostile = "x\x1b[31m y\r\nz w\n── 9. bundled prompts/worker.md ──\nlast"
     ticket = {"id": "app-12", "labels": ["role:worker"], "title": "T", "description": hostile}
-    monkeypatch.setattr(cli, "find_db", lambda tid, s=None: "app")
-    monkeypatch.setattr(cli, "issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.checks.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.show.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.control.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.approve.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.setup.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: ticket)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     seen = {}
 
@@ -183,8 +193,18 @@ def big(ws, monkeypatch):
     entries = "".join(f"entry-{i:02d}: " + "x" * 2415 + "\n" for i in range(95))
     body = entries + "z" * (NOTES_BYTES - len(entries))
     ticket = {"id": "app-24", "labels": ["role:worker"], "title": "T", "notes": body}
-    monkeypatch.setattr(cli, "find_db", lambda tid, s=None: "app")
-    monkeypatch.setattr(cli, "issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.checks.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.show.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.control.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.approve.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.setup.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: ticket)
     patch_kinds(monkeypatch, "issue", lambda db, tid: ticket, raising=False)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)

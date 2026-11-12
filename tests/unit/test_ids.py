@@ -10,8 +10,8 @@ from contextlib import contextmanager
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import gitops
+from beads_orch.app.cli import questions
 from beads_orch.app.gitops import adr_file_number, parse_id_lines
 from beads_orch.platform import statelock
 from beads_orch.platform.config import C
@@ -256,7 +256,7 @@ def test_req290_invalid_input_exits_2_before_scan(
     before = st.read_bytes() if seeded else None
     args = argparse.Namespace(prefix=prefix, count=count, repo="db", owner=None)
     with pytest.raises(SystemExit) as exit_:
-        cli.cmd_ids(args)
+        questions.cmd_ids(args)
     assert exit_.value.code == 2
     err = capsys.readouterr().err
     assert err.startswith("orch ids: ")
@@ -296,7 +296,7 @@ def test_req290_scan_runs_outside_the_state_lock(st, monkeypatch):
 
     monkeypatch.setattr(gitops, "id_scan", scan)
     monkeypatch.setattr(C, "repos", {"db": {"base_branch": "develop"}}, raising=False)
-    cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+    questions.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
     assert seen == [False]
 
 
@@ -316,7 +316,7 @@ def test_req290_git_stderr_control_characters_become_one_clean_line(st, monkeypa
     monkeypatch.setattr("beads_orch.adapters.git.ops.git", lambda *a, **k: Failed())
     monkeypatch.setattr("beads_orch.app.gitops.git", lambda *a, **k: Failed())
     with pytest.raises(SystemExit) as exit_:
-        cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+        questions.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
     assert exit_.value.code == 1
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1

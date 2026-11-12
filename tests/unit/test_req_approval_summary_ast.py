@@ -98,7 +98,7 @@ def _is_get(call: ast.Call) -> bool:
         ("app/gitops", "notify_ready"),
         ("app/kinds/summary", "summarize"),
         ("app/loop/housekeeping", "_summarize_waiting"),
-        ("cli", "_summary_lines"),
+        ("app/cli/approve", "_summary_lines"),
     ],
 )
 def test_req133_b_the_walk_sees_the_places_that_do_use_the_summary(module, name):

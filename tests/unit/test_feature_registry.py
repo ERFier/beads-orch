@@ -209,7 +209,7 @@ def _restore_modules(names: list[str], saved: dict) -> None:
 
 
 def test_req338_all_builtin_features(monkeypatch):
-    names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.cli"]
+    names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.app.cli.common"]
 
     saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
     registries = _snapshot_registries()
@@ -245,7 +245,7 @@ def test_features_of_key(path, expected):
 
 
 def test_store_collection_not_configured(monkeypatch):
-    names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.cli"]
+    names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.app.cli.common"]
 
     saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
     registries = _snapshot_registries()

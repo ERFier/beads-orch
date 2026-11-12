@@ -7,8 +7,8 @@ import types
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import doctor
+from beads_orch.app.cli import main
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
 
@@ -155,7 +155,7 @@ def test_req203_c_d_every_printed_line_is_free_of_values_and_keyring_is_read_onl
     capsys.readouterr()
     for config_path in (path, literal):
         try:
-            cli.main(["--config", str(config_path), "doctor", "--only", "secrets"])
+            main.main(["--config", str(config_path), "doctor", "--only", "secrets"])
         except SystemExit:
             pass
         out, err = capsys.readouterr()

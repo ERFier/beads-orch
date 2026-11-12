@@ -9,9 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters import git as agit
 from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app.cli import approve
+from beads_orch.app.cli import approve as app_cli_approve
+from beads_orch.app.cli import pipeline as app_cli_pipeline
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
@@ -149,7 +151,7 @@ def inproc(ws, monkeypatch):
 
 
 def _approve(tid):
-    cli.cmd_approve(SimpleNamespace(ids=[tid]))
+    approve.cmd_approve(SimpleNamespace(ids=[tid]))
 
 
 def test_req184_b_one_rev_parse_of_refs_heads(ws, inproc, capsys):
@@ -175,7 +177,7 @@ def test_req184_b_steered_branch_is_skipped(ws, inproc, capsys, branch):
 def test_req184_c_save_before_label_remove(ws, inproc, monkeypatch):
     tid = _ticket(ws, ["ready-to-merge", "needs-human"])
     order = []
-    real_save, real_rm = cli.save_state, cli.label_rm
+    real_save, real_rm = app_cli_pipeline.save_state, app_cli_approve.label_rm
 
     def save(s):
         order.append("save")
@@ -186,8 +188,13 @@ def test_req184_c_save_before_label_remove(ws, inproc, monkeypatch):
         order.append(f"rm {label}")
         real_rm(db, t, label)
 
-    monkeypatch.setattr(cli, "save_state", save)
-    monkeypatch.setattr(cli, "label_rm", rm)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.save_state", save)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.save_state", save)
+    monkeypatch.setattr("beads_orch.app.cli.control.save_state", save)
+    monkeypatch.setattr("beads_orch.app.cli.approve.save_state", save)
+    monkeypatch.setattr("beads_orch.app.cli.questions.save_state", save)
+    monkeypatch.setattr("beads_orch.app.cli.work.save_state", save)
+    monkeypatch.setattr("beads_orch.app.cli.approve.label_rm", rm)
     _approve(tid)
     assert order == ["save", "rm needs-human"]
 
@@ -198,7 +205,7 @@ def test_req184_c_label_rm_raising_keeps_entry(ws, inproc, monkeypatch):
     def boom(*a):
         raise RuntimeError("bd down")
 
-    monkeypatch.setattr(cli, "label_rm", boom)
+    monkeypatch.setattr("beads_orch.app.cli.approve.label_rm", boom)
     with pytest.raises(RuntimeError):
         _approve(tid)
     assert _read(ws)["approvals"][f"{DB}:{tid}"]["tip"] == _git(ws.root / DB, "rev-parse", BRANCH)

@@ -15,8 +15,8 @@ from pathlib import Path
 import beads_orch
 
 FORBIDDEN_DEFS = frozenset({"_carry_expedite", "merge_priority", "raise_priority"})
-RELEASE_WRITERS = frozenset({"cli.py", "app/propagation.py"})
-EXPEDITE_WRITERS = frozenset({"cli.py", "app/propagation.py"})
+RELEASE_WRITERS = frozenset({"app/cli/pipeline.py", "app/propagation.py"})
+EXPEDITE_WRITERS = frozenset({"app/cli/control.py", "app/propagation.py"})
 PRUNE = ("app/loop/order.py", "_prune_expedited")
 # module -> functions that create a ticket at a site of REQ-667
 SITES: dict[str, frozenset[str]] = {
@@ -134,7 +134,7 @@ def test_req672_release_flag_write_found():
         "set_metadata(db, t, 'release_after_merge', 'true')",
     ):
         assert scan(call + "\n", "pipeline.py") == [("pipeline.py", 1, "release_after_merge write")]
-        assert scan(call + "\n", "cli.py") == []
+        assert scan(call + "\n", "app/cli/pipeline.py") == []
         assert scan(call + "\n", "app/propagation.py") == []
     assert scan("set_metadata(db, t, 'other', 'x')\n", "m.py") == []
 
@@ -142,7 +142,7 @@ def test_req672_release_flag_write_found():
 def test_req672_expedite_write_found():
     assert scan("s['expedited'] = []\n", "m.py") == [("m.py", 1, "expedite mark write")]
     assert scan("s['expedited'] += [1]\n", "m.py") == [("m.py", 1, "expedite mark write")]
-    assert scan("s['expedited'] = []\n", "cli.py") == []
+    assert scan("s['expedited'] = []\n", "app/cli/control.py") == []
     assert scan("s['expedited'] = []\n", "app/propagation.py") == []
     assert scan("def _prune_expedited(s):\n    s['expedited'] = []\n", "app/loop/order.py") == []
     assert scan("def other(s):\n    s['expedited'] = []\n", "app/loop/order.py") == [

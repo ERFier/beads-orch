@@ -37,9 +37,10 @@ def _plant(cwd: Path, markers: Path) -> None:
     (cwd / "beads_orch" / "__init__.py").write_text(
         _marker_body(markers, "beads_orch"), encoding="utf-8"
     )
-    (cwd / "beads_orch" / "app").mkdir()
+    (cwd / "beads_orch" / "app" / "cli").mkdir(parents=True)
     (cwd / "beads_orch" / "app" / "__init__.py").write_text("", encoding="utf-8")
-    (cwd / "beads_orch" / "app" / "agentcli.py").write_text(
+    (cwd / "beads_orch" / "app" / "cli" / "__init__.py").write_text("", encoding="utf-8")
+    (cwd / "beads_orch" / "app" / "cli" / "agent.py").write_text(
         _marker_body(markers, "agentcli"), encoding="utf-8"
     )
 
@@ -74,9 +75,10 @@ def test_cwd_beads_orch_package_not_imported(workspace, tmp_path):
     cwd = tmp_path / "cwd"
     (cwd / "beads_orch").mkdir(parents=True)
     (cwd / "beads_orch" / "__init__.py").write_text("", encoding="utf-8")
-    (cwd / "beads_orch" / "app").mkdir()
+    (cwd / "beads_orch" / "app" / "cli").mkdir(parents=True)
     (cwd / "beads_orch" / "app" / "__init__.py").write_text("", encoding="utf-8")
-    (cwd / "beads_orch" / "app" / "agentcli.py").write_text(
+    (cwd / "beads_orch" / "app" / "cli" / "__init__.py").write_text("", encoding="utf-8")
+    (cwd / "beads_orch" / "app" / "cli" / "agent.py").write_text(
         "raise SystemExit(3)\n", encoding="utf-8"
     )
     r = _run_wrapper(ws, cwd)

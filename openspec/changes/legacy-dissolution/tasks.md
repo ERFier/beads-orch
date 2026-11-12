@@ -62,17 +62,17 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 ## 9. P2-13: cli and the end of the legacy layer (beads-orch-gvnro.13)
 
-- [ ] 9.1 Plan: write "Cut of P2-13", the `app/cli/` package with one module per command group (52 parsers), `main` in `__init__`, and `agentcli` as `app/cli/agent.py`. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
-- [ ] 9.2 Record the help texts of `orch` and every subcommand on develop as a test snapshot, before any code moves (design Decision 7). Verified by the snapshot test passing on develop (tests/integration).
-- [ ] 9.3 Move `cli` with the codemod. Point `[project.scripts] orch` and `__main__.py` at `app.cli`. Verified by the snapshot test, tab completion offering the same words (tests/unit), and `python -m beads_orch --help` (REQ-725).
-- [ ] 9.4 End the legacy layer:
+- [x] 9.1 Plan: write "Cut of P2-13", the `app/cli/` package with one module per command group (52 parsers), `main` in `__init__`, and `agentcli` as `app/cli/agent.py`. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
+- [x] 9.2 Record the help texts of `orch` and every subcommand on develop as a test snapshot, before any code moves (design Decision 7). Verified by the snapshot test passing on develop (tests/integration).
+- [x] 9.3 Move `cli` with the codemod. Point `[project.scripts] orch` and `__main__.py` at `app.cli`. Verified by the snapshot test, tab completion offering the same words (tests/unit), and `python -m beads_orch --help` (REQ-725).
+- [x] 9.4 End the legacy layer:
   - remove `legacy` from `LAYERS`;
   - remove the ratchet file and its test;
   - turn the REQ-722 layer test strict;
   - check that the REQ-723 import check rejects store → adapters.
 
   Verified by the layer and import tests (tests/unit).
-- [ ] 9.5 Update `docs/architecture.md` (the module map), `docs/architecture-target.md` (phase 2 done), `docs/extending.md` and the bundled skills that name modules. Verified by executing every `extending.md` import, and by `test_docs_labels`.
+- [x] 9.5 Update `docs/architecture.md` (the module map), `docs/architecture-target.md` (phase 2 done), `docs/extending.md` and the bundled skills that name modules. Verified by executing every `extending.md` import, and by `test_docs_labels`.
 - [ ] 9.6 Integration: run the merge gate (`ruff check . && ruff format --check . && mypy && pytest`) and `openspec validate legacy-dissolution --strict`. Merge, and close `beads-orch-gvnro.13` and the epic `beads-orch-gvnro` with the checks named. Verified by the gate log, the validate output and `bd show`.
 
 ## Workflow follow-up

@@ -37,7 +37,7 @@ def _agent_ask(ws, log, *args, db="app"):
         "FAKE_BD_LOG": str(log),
     }
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.app.agentcli", "ask", *args],
+        [sys.executable, "-m", "beads_orch.app.cli.agent", "ask", *args],
         cwd=ws.sys,
         env=env,
         input=json.dumps({"question": "q"}).encode(),

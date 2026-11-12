@@ -15,10 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import readmodel as builder
+from beads_orch.app.cli import approve
+from beads_orch.app.cli import status as cli_status
 from beads_orch.app.loop import recovery
 from beads_orch.core import approval as core_approval
 from beads_orch.core.text import one_line
@@ -103,9 +104,9 @@ def test_req617_untrusted_text_is_cleaned_and_cut_in_all_three_views(env, capsys
     _save(env)
     title = beads.issue(DB, tid)["title"]
 
-    _, status = _out(capsys, cli.cmd_status)
-    _, pending = _out(capsys, cli.cmd_pending)
-    _, queue = _out(capsys, cli.cmd_queue, repo=None, all=True, json=False)
+    _, status = _out(capsys, cli_status.cmd_status)
+    _, pending = _out(capsys, approve.cmd_pending)
+    _, queue = _out(capsys, cli_status.cmd_queue, repo=None, all=True, json=False)
 
     for text in (status, pending, queue):
         assert "\x1b" not in text and _no_control(text)
@@ -153,7 +154,7 @@ def test_req617_a_hostile_change_name_is_dropped_and_creates_no_branch_or_path(
     ).stdout
     before_tree = sorted(p.name for p in env.tmp.parent.glob("*"))
 
-    _, out = _out(capsys, cli.cmd_status)
+    _, out = _out(capsys, cli_status.cmd_status)
 
     # `slots.in_flight_of` drops an entry whose name is not a valid change name, so the model
     # never sees it: it is neither rendered nor an error, and nothing is created for it

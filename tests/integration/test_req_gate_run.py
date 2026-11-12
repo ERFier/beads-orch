@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import gate as gates
+from beads_orch.app.cli import parser
 from beads_orch.platform.config import C
 
 from . import test_req_gate_backends as base
@@ -38,14 +38,37 @@ def ws(repo, cfg, fake, tmp_path, monkeypatch):
         raise AssertionError("a gate replay must not journal")
 
     monkeypatch.setattr(gates, "journal_gate", boom)
-    monkeypatch.setattr(cli, "find_db", lambda tid, state=None: "db" if tid == "t-1" else None)
-    monkeypatch.setattr(cli, "issue", lambda db, tid: dict(ITEM))
+    monkeypatch.setattr(
+        "beads_orch.app.cli.checks.find_db", lambda tid, state=None: "db" if tid == "t-1" else None
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.show.find_db", lambda tid, state=None: "db" if tid == "t-1" else None
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.pipeline.find_db",
+        lambda tid, state=None: "db" if tid == "t-1" else None,
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.control.find_db", lambda tid, state=None: "db" if tid == "t-1" else None
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.find_db", lambda tid, state=None: "db" if tid == "t-1" else None
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.setup.find_db", lambda tid, state=None: "db" if tid == "t-1" else None
+    )
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: dict(ITEM))
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: dict(ITEM))
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: dict(ITEM))
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: dict(ITEM))
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: dict(ITEM))
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: dict(ITEM))
     _git(repo, "worktree", "add", "-q", "-b", "feature/t-1", str(tmp_path / "wt" / "db" / "t-1"))
     return repo
 
 
 def _run(*args):
-    a = cli.build_parser().parse_args(["gate", "run", *args])
+    a = parser.build_parser().parse_args(["gate", "run", *args])
     return a.f(a)
 
 
@@ -125,13 +148,20 @@ def test_req394_dash_name_refused_before_git(ws, monkeypatch, capsys, dashed):
     def no_call(*a, **kw):
         raise AssertionError("no git or bd call before the refusal")
 
-    monkeypatch.setattr(cli, "git", no_call)
-    monkeypatch.setattr(cli, "find_db", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.checks.git", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.show.git", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.setup.git", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.checks.find_db", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.show.find_db", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.find_db", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.control.find_db", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.approve.find_db", no_call)
+    monkeypatch.setattr("beads_orch.app.cli.setup.find_db", no_call)
     monkeypatch.setattr("beads_orch.adapters.git.ops.sh", no_call)
     if dashed == "target":
-        args = cli.build_parser().parse_args(["gate", "run", "--stage", "base", "--", "-x"])
+        args = parser.build_parser().parse_args(["gate", "run", "--stage", "base", "--", "-x"])
     else:
-        args = cli.build_parser().parse_args(
+        args = parser.build_parser().parse_args(
             ["gate", "run", "t-1", "--stage", "base", "--backend=-x"]
         )
     assert args.f(args) == 2

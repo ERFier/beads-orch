@@ -24,7 +24,7 @@ def _result(cwd, value=None, *, status="done"):
     if value is not None:
         env["ORCH_RESULT_FILE"] = value
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.app.agentcli", "result", "--status", status],
+        [sys.executable, "-m", "beads_orch.app.cli.agent", "result", "--status", status],
         cwd=cwd,
         env=env,
         capture_output=True,

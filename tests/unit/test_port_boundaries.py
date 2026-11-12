@@ -133,7 +133,7 @@ def test_req594_raw_bd_call_found(source):
 
 def test_req594_unrelated_bd_names_pass():
     source = "def bd(x):\n    return x\nbd(1)\nother.bd(2)\n"
-    assert raw_bd_calls("beads_orch.cli", source) == []
+    assert raw_bd_calls("beads_orch.app.cli.common", source) == []
 
 
 @pytest.mark.parametrize("name", sorted(CHECKS))

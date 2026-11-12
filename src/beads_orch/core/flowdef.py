@@ -107,7 +107,7 @@ TICKET = Level(
             "review",
         ),
         Node("approval", "gate", "orch", "approval", "app.gitops.hold_for_approval"),
-        Node("human-approval", "wait", "human", "human approval", "cli.cmd_approve"),
+        Node("human-approval", "wait", "human", "human approval", "app.cli.approve.cmd_approve"),
         Node(
             "merge",
             "task",

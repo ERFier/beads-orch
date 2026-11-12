@@ -423,7 +423,7 @@ def test_req293_drop_pins():
 
 
 def test_req293_hostile_pins_never_reach_issue_or_the_log(monkeypatch):
-    from beads_orch import cli
+    from beads_orch.app.cli import candidates as cli_candidates
 
     seen = []
 
@@ -431,10 +431,21 @@ def test_req293_hostile_pins_never_reach_issue_or_the_log(monkeypatch):
         seen.append((db, tid))
         return {"id": tid, "status": "closed", "labels": ["openspec-candidate"]}
 
-    monkeypatch.setattr(cli, "all_dbs", lambda: ["x", "y"])
-    monkeypatch.setattr(cli, "issue", issue)
+    monkeypatch.setattr("beads_orch.app.cli.parser.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.show.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.control.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.status.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", issue)
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", issue)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", issue)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", issue)
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", issue)
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", issue)
     s = {"candidates": {"v": 1, "pins": ["-h", "x-1;rm", "x 2", "x-3"]}}
-    spent = cli._spent_pins(ranking_repo(s).ranking())
+    spent = cli_candidates._spent_pins(ranking_repo(s).ranking())
     assert spent == [("x-3", "closed")]
     assert seen == [("x", "x-3"), ("y", "x-3")]
     hostile = [(c, "closed") for c in ("-h", "x-1;rm", "x 2")]
@@ -454,16 +465,27 @@ def test_req293_drop_pins_keeps_order_and_is_idempotent():
 
 
 def test_req293_view_keeps_pin_open_in_another_repo(monkeypatch):
-    from beads_orch import cli
+    from beads_orch.app.cli import candidates as cli_candidates
 
     by_db = {
         "x": {"id": "x-1", "status": "closed", "labels": ["openspec-candidate"]},
         "y": {"id": "x-1", "status": "open", "labels": ["openspec-candidate"]},
     }
-    monkeypatch.setattr(cli, "all_dbs", lambda: ["x", "y"])
-    monkeypatch.setattr(cli, "issue", lambda db, tid: by_db[db])
+    monkeypatch.setattr("beads_orch.app.cli.parser.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.show.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.control.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.status.all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: by_db[db])
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: by_db[db])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: by_db[db])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: by_db[db])
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: by_db[db])
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: by_db[db])
     e = view({"candidates": {"v": 1, "pins": ["x-1"]}})
-    assert cli._spent_pins(record(e)) == []
+    assert cli_candidates._spent_pins(record(e)) == []
 
 
 def test_old_entry_reads_new_fields_as_empty():

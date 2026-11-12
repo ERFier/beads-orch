@@ -39,7 +39,7 @@ def agent_env(ws, log=None):
 
 def run_agent(ws, *args, data=b"", log=None, cwd=None):
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.app.agentcli", *args],
+        [sys.executable, "-m", "beads_orch.app.cli.agent", *args],
         cwd=cwd or ws.root,
         env=agent_env(ws, log),
         input=data,
@@ -171,7 +171,7 @@ def test_req24_c_prime_open_pipe_ignored(workspace, tmp_path):
         [
             sys.executable,
             "-m",
-            "beads_orch.app.agentcli",
+            "beads_orch.app.cli.agent",
             "ask",
             "--blocks",
             tid,
@@ -201,7 +201,16 @@ def test_req24_c_prime_open_pipe_ignored_for_backlog(workspace, tmp_path):
     ws = workspace()
     tid = ws.bd(DB, "create", "Worker task")["id"]
     proc = subprocess.Popen(
-        [sys.executable, "-m", "beads_orch.app.agentcli", "backlog", "--from", tid, "--title", "t"],
+        [
+            sys.executable,
+            "-m",
+            "beads_orch.app.cli.agent",
+            "backlog",
+            "--from",
+            tid,
+            "--title",
+            "t",
+        ],
         cwd=ws.root,
         env=agent_env(ws),
         stdin=subprocess.PIPE,

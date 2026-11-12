@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import cli
+from beads_orch.app.cli import main
 from beads_orch.app.loop import run
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
@@ -66,5 +66,5 @@ def test_dispatch_live_refusal_is_shown_by_status_and_queue_all(workspace, monke
     line = f"Not starting: {tid} is dispatchable but refused: agent hold of pipeline {DB}"
     for argv in (["status"], ["queue", "--all"]):
         capsys.readouterr()
-        cli.main(argv)
+        main.main(argv)
         assert line in capsys.readouterr().out

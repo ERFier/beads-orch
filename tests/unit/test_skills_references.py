@@ -7,8 +7,8 @@ import re
 import shlex
 from pathlib import Path
 
-from beads_orch import cli
 from beads_orch.adapters import skills
+from beads_orch.app.cli import parser as cli_parser
 from beads_orch.platform import confkeys
 
 DOCS = Path(__file__).resolve().parents[2] / "docs"
@@ -46,7 +46,7 @@ def _key_known(dotted: str) -> bool:
 
 def _unknown_options(args: list[str]) -> list[str]:
     """Options in the parsed prefix that the parser reached by its subcommand path lacks."""
-    parser = cli.build_parser()
+    parser = cli_parser.build_parser()
     rest = list(args)
     while True:
         sub = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
@@ -69,7 +69,7 @@ def _check_span(name: str, span: str) -> list[str]:
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            cli.build_parser().parse_args(args)
+            cli_parser.build_parser().parse_args(args)
     except SystemExit as e:
         message = err.getvalue()
         if e.code == 0:
