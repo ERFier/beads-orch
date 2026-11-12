@@ -16,6 +16,7 @@
 | `adapters.gate`, `adapters.gatebackends` → `pool`, `progress` | `admit`, `gate_expedited`, `pool_need`, `estimate`, `phase` | P2-9 |
 | `adapters.notify`, `adapters.reviewreq` → `approval` | `clean`, `decision_text` | P2-9 |
 | `pool` → `state`, `gitops` (lazy) | `load_state` in `gate_expedited`, `ticket_base` in `gate_waits_with_targets` | P2-9 |
+| `pool` → `app.admission` | `Admission`, `admit` (found by `scripts/layer_cut.py`) | P2-9 |
 | `agentcli` → `cli` | `cmd_ask`, `cmd_backlog`, `cmd_ids` and their argument builders | P2-8 |
 | `kinds` → `cli` (lazy) | `PROMPT_RUN_TIME` | P2-10 |
 | `app.merge` → `pipeline`; `app.readmodel` → `loop` | private names (`_is_ancestor`, `_rev`, `_until_text`, …) | P2-11, P2-12 |
