@@ -60,7 +60,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
         return
     if case in ("failure", "interrupt"):
         C.load(ws.sys / "orch.toml")
-        original = decisions.beads.bd_create
+        original = app_decisions.beads.bd_create
         count = 0
 
         def fail_second(*args, **kw):

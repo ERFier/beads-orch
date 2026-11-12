@@ -125,7 +125,7 @@ def test_req410_save_state_writes_after_the_lock(workspace, monkeypatch):
     real = shared.write
 
     def spy(changed, st):
-        held.append((state.C.data / "state.lock").exists())
+        held.append((C.data / "state.lock").exists())
         real(changed, st)
 
     monkeypatch.setattr("beads_orch.store.shared.write", spy)
