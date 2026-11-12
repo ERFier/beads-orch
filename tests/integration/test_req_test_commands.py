@@ -426,3 +426,91 @@ def test_req521_plan_without_spec_opens_the_mini_change_of_its_epic(
     res = {"created": ([epic] if listed_epic else []) + subs}
     assert _drive(ws, monkeypatch, "plan", run, res) == [run]
     assert list(ws.state.get("specs", {})) == ([f"{DB}:replan/{epic}"] if keys else [])
+
+
+def _hold(run, parent_anchor, since="2020-01-01T00:00:00Z"):
+    return {f"{DB}:{run}": {"db": DB, "tid": run, "since": since, "anchors": parent_anchor}}
+
+
+def _queued(ids, state):
+    from beads_orch.adapters.beads.bd import open_issues, ready
+    from beads_orch.app.loop import order
+
+    rows = [r for r in ready(DB) if r["id"] in ids]
+    got = order.dispatchable(
+        DB, rows, frozenset(), None, state, lambda: open_issues(DB), quiet=True
+    )
+    return sorted(c.issue["id"] for c in got)
+
+
+@pytest.mark.parametrize("replan", [False, True])
+def test_tickets_of_a_running_plan_wait_for_plan_done(env, replan):
+    """A ticket a plan or replan created is not dispatchable while the run's hold exists and is
+    once orch wrote its dependency and test command and removed the hold (psvkl)."""
+    from beads_orch.store.state import add_plan_hold, remove_plan_hold
+
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    other = _create(ws, "Earlier change", "-l", "role:impl-simple")
+    run = _create(ws, "Run", "-l", f"role:{'replan' if replan else 'plan'}", "--parent", epic)
+    ws.bd(DB, "update", run, "--status", "in_progress")
+    state: dict = {}
+    anchors = [run] if replan else [run, epic]
+    add_plan_hold(state, DB, run, "2020-01-01T00:00:00Z", anchors)
+    parent = run if replan else epic
+    kid = _create(ws, "Created by the run", "-l", "role:impl-simple", "--parent", parent)
+    assert _queued([kid], state) == []
+    ws.bd(DB, "dep", "add", kid, other)
+    kinds_plan._write_test_commands(DB, run, {"test_commands": {kid: "pytest -q"}}, {kid})
+    ws.bd(DB, "close", other, "--reason", "x")
+    remove_plan_hold(state, DB, run)
+    assert _meta(ws, kid) == "pytest -q"
+    assert _queued([kid], state) == [kid]
+
+
+def test_a_closed_plan_ticket_with_its_run_entry_still_holds_its_children(env):
+    """bd_close inside the processor must not release the hold before the result is saved."""
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    ws.bd(DB, "close", run, "--reason", "Planned")
+    state = {
+        "plan_holds": _hold(run, [run, epic]),
+        "runs": {"job": {"kind": "ticket", "db": DB, "tid": run}},
+    }
+    assert _queued([kid], state) == []
+    state["runs"] = {}  # abandoned: the hold lapses
+    assert _queued([kid], state) == [kid]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_an_unrelated_ticket_is_never_held_by_a_plan(env, failed):
+    """Only descendants of the anchors wait; the plan's own child does."""
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    if failed:  # a failed attempt: ticket open with needs-human, hold kept
+        ws.bd(DB, "update", run, "--add-label", "needs-human")
+    else:
+        ws.bd(DB, "update", run, "--status", "in_progress")
+    kid = _create(ws, "Plan child", "-l", "role:impl-simple", "--parent", epic)
+    free = _create(ws, "Unrelated", "-l", "role:impl-simple")
+    state = {"plan_holds": _hold(run, [run, epic])}
+    assert _queued([kid, free], state) == [free]
+
+
+def test_a_plan_hold_saved_after_the_snapshot_is_honoured_and_retry_keeps_since(env):
+    from beads_orch.store.state import add_plan_hold, load_state, save_state
+
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    stale = load_state()
+    s = load_state()
+    add_plan_hold(s, DB, run, "2020-01-01T00:00:00Z", [run, epic])
+    save_state(s)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    assert _queued([kid], stale) == []
+    add_plan_hold(s, DB, run, "2030-01-01T00:00:00Z", [run, epic])
+    assert [h["since"] for h in s["plan_holds"].values()] == ["2020-01-01T00:00:00Z"]
