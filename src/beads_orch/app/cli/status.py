@@ -26,6 +26,7 @@ from ...platform.config import (
     tool_strategy,
 )
 from ...platform.util import parse_time
+from ...services.admission import holds_gates
 from ...services.readmodel import UNPLANNED, Need, ReadModel, RepoView
 from ...store.state import (
     approval_of,
@@ -210,10 +211,9 @@ def _stamp(ts) -> datetime:
     return then if then.tzinfo else then.replace(tzinfo=UTC)
 
 
-def _job_lines(s) -> tuple[list[str], set[str]]:
-    """The Jobs block body for `orch status` and the tickets those jobs own (read-only)."""
+def _job_entries(s) -> list[tuple[str, dict]]:
+    """The running jobs of `orch status`: the runs entries and the running marker."""
     from ...store import state
-    from .. import pool
 
     entries = list(state.runs(s).items())
     marker = s.get("running")
@@ -223,12 +223,86 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
             entries.append(
                 ("running", {**marker, "kind": marker.get("step") or "ticket", "step": None})
             )
+    return entries
+
+
+def _parked_rows(waiting: list[dict]) -> dict[str, dict]:
+    """The pool.json rows of parked starts, by pool job id (a start of a merge has no ticket)."""
+    out: dict[str, dict] = {}
+    for r in waiting:
+        job = r.get("job")
+        if r.get("parked") is True and isinstance(job, str) and job:
+            out[job] = r
+    return out
+
+
+def _parked_info(jid: str, parked: dict[str, dict]) -> dict | None:
+    """What a parked job waits for and since when; None for a job that is not parked.
+
+    A gate-capacity refusal reads `waiting for <kind> gate capacity`; any other admission
+    reason (memory, a tool limit, a waiting slot) is shown as the reason itself.
+    """
+    row = parked.get(jid)
+    if row is None:
+        return None
+    reason = one_line(row.get("reason"), 120)
+    if holds_gates(reason):
+        kind = one_line(row.get("work"), 40).removesuffix(" gate") or "gate"
+        wait = f"waiting for {kind} gate capacity"
+    else:
+        wait = reason or "waiting"
+    since = parse_time(row.get("parked_since"))
+    if since is not None:
+        try:
+            since.astimezone()
+        except (OverflowError, OSError, ValueError):
+            since = None  # a boundary timestamp the local zone cannot show
+    return {"wait": wait, "since": since}
+
+
+def _job_snapshot(s) -> dict:
+    """The job state of one `orch status` run: pool.json is read once, and the job rows and the
+    queue are both derived from that read, so the counts and the marks cannot disagree."""
+    from .. import pool
+
+    waiting = pool.read_waiting(C.data / "pool.json")
+    parked = _parked_rows(waiting)
+    rows = [(jid, e, _parked_info(jid, parked)) for jid, e in _job_entries(s)]
+    return {"rows": rows, "waiting": waiting}
+
+
+def _job_counts(snap: dict) -> tuple[int, int]:
+    """The jobs that take a slot and the parked ones, for the Jobs heading (from the snapshot)."""
+    from .. import pool
+
+    rows = snap["rows"]
+    n_parked = sum(1 for _, _, info in rows if info is not None)
+    counted = sum(
+        1 for _, e, info in rows if info is None and e.get("kind") not in pool.SLOT_FREE_KINDS
+    )
+    return counted, n_parked
+
+
+def _jobs_heading(act, counted: int, parked: int) -> str:
+    """The Jobs heading: the jobs that count against max_parallel, and the parked ones."""
+    return (
+        f"Jobs ({counted} of max_parallel {act.max_parallel} counted, {parked} parked; "
+        f"max_gates {act.max_gates}):"
+    )
+
+
+def _job_lines(s, snap: dict) -> tuple[list[str], set[str]]:
+    """The Jobs block body for `orch status` and the tickets those jobs own (read-only)."""
+    entries = _job_entries(s)
+    marker = s.get("running")
+    tids = {str(e["tid"]) for _, e in entries if e.get("tid")}
+    if isinstance(marker, dict) and marker.get("tid"):
         tids.add(str(marker["tid"]))
         if marker.get("merging"):
             tids.add(str(marker["merging"]))
     tids |= {str(e["merging"]) for _, e in entries if e.get("merging")}
     out = []
-    for jid, e in entries:
+    for jid, e, info in snap["rows"]:
         branch = f"{e.get('db', '?')}/{e['branch']}" if e.get("branch") else None
         target = e.get("tid") or branch or e.get("db") or "?"
         who = ", ".join(one_line(e[k], 40) for k in ("role", "tool") if e.get(k))
@@ -244,10 +318,13 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
         where = [one_line(e[k], 80) for k in ("step", "what") if e.get(k)]
         if e.get("merging"):
             where.append(f"merging {one_line(e['merging'], 80)}")
+        if info:
+            since = f"{info['since'].astimezone():%H:%M}" if info["since"] else "?"
+            where.append(f"parked: {info['wait']} since {since}")
         if where:
             line += ", " + ", ".join(where)
         out.append(line)
-    waiting = pool.read_waiting(C.data / "pool.json")
+    waiting = snap["waiting"]
     if waiting:
         out.append("Waiting:")
     for w in waiting:
@@ -391,7 +468,8 @@ def cmd_status(a):
         print(line)
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
-    job_lines, job_tids = _job_lines(s)
+    snap = _job_snapshot(s)
+    job_lines, job_tids = _job_lines(s, snap)
     orphans = _orphaned_in_progress(skip_tid=job_tids, open_by_db=model.open_rows)
     if orphans:
         print("Possibly orphaned in_progress:")
@@ -464,7 +542,8 @@ def cmd_status(a):
             print("  merges held by schedule")
     has_jobs = bool(job_lines) and (job_lines[0] != "Waiting:")
     if has_jobs:
-        print(f"Jobs (max_parallel {act.max_parallel}, max_gates {act.max_gates}):")
+        counted, n_parked = _job_counts(snap)
+        print(_jobs_heading(act, counted, n_parked))
     else:
         print("Jobs: none")
     if job_lines:
