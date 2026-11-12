@@ -460,7 +460,9 @@ def test_rows_that_are_not_valid_parked_rows_count_as_not_parked(monkeypatch, tm
         pytest.param("0001-01-01T00:00:00+23:59", id="boundary"),
     ],
 )
-def test_parked_job_without_a_readable_since_shows_a_question_mark(monkeypatch, tmp_path, since):
+def test_parked_job_without_a_readable_since_shows_a_question_mark(
+    monkeypatch, tmp_path, capsys, since
+):
     import json
 
     row = {
@@ -482,3 +484,98 @@ def test_parked_job_without_a_readable_since_shows_a_question_mark(monkeypatch, 
     snap = status._job_snapshot(s)
     lines, _ = status._job_lines(s, snap)
     assert [x for x in lines if "parked:" in x][0].endswith("since ?")
+
+    monkeypatch.setattr(status, "load_state", lambda: s)
+    monkeypatch.setattr(
+        status, "_schedule_limits", lambda: SimpleNamespace(max_parallel=4, max_gates=2)
+    )
+    status.cmd_status(SimpleNamespace(json=True))
+    job = json.loads(capsys.readouterr().out)["jobs"][0]
+    assert job["parked"] is True and job["parked_since"] is None
+
+
+ACTIVE_SCHEDULE = """\
+[schedule]
+timezone = "UTC"
+default_profile = "busy"
+
+[profiles.busy]
+max_parallel = 4
+max_gates = 2
+"""
+
+
+def _schedule_file(monkeypatch, tmp_path, text):
+    """The machine settings file of the run: absent when text is None."""
+    path = tmp_path / "machine.toml"
+    if text is not None:
+        path.write_text(text)
+    monkeypatch.setattr(schedule, "settings_path", lambda: path)
+
+
+def test_status_json_flags_each_job_parked_or_not(monkeypatch, tmp_path, capsys):
+    """`orch status --json` prints the counts and every job with its fields and parked flag."""
+    import json
+    from datetime import datetime
+
+    from beads_orch.app.cli import parser
+
+    parked_at = "2026-11-09T19:50:00Z"
+    s = _parked_state(monkeypatch, tmp_path, parked_at)
+    monkeypatch.setattr(status, "load_state", lambda: s)
+    _schedule_file(monkeypatch, tmp_path, ACTIVE_SCHEDULE)
+    args = parser.build_parser().parse_args(["status", "--json"])
+    args.f(args)
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["max_parallel"], doc["max_gates"], doc["counted"], doc["parked"]) == (4, 2, 2, 3)
+    jobs = {j["id"]: j for j in doc["jobs"]}
+    assert set(jobs) == {"1-1", "1-2", "3-1", "3-2", "3-3"}
+    keys = {
+        "id",
+        "kind",
+        "db",
+        "tid",
+        "merging",
+        "started",
+        "parked",
+        "parked_wait",
+        "parked_since",
+    }
+    assert all(set(j) == keys for j in doc["jobs"])
+    assert all(isinstance(j["parked"], bool) for j in doc["jobs"])
+    assert [jobs[k]["parked"] for k in ("1-1", "1-2")] == [False, False]
+    assert all(jobs[k]["parked"] for k in ("3-1", "3-2", "3-3"))
+    assert (jobs["1-1"]["kind"], jobs["1-1"]["db"], jobs["1-1"]["tid"]) == ("ticket", "app", "t-1")
+    assert jobs["1-1"]["started"] == parked_at
+    assert jobs["1-1"]["merging"] is None
+    assert (jobs["3-2"]["kind"], jobs["3-2"]["db"], jobs["3-2"]["merging"]) == (
+        "merge",
+        "app",
+        "t-4",
+    )
+    assert jobs["3-2"]["tid"] is None
+    assert jobs["3-3"]["tid"] is None and jobs["3-3"]["kind"] == "ticket"
+    assert jobs["3-1"]["parked_wait"] == "waiting for attempt gate capacity"
+    assert jobs["1-1"]["parked_wait"] is None and jobs["1-1"]["parked_since"] is None
+    assert jobs["3-1"]["parked_since"] == datetime.fromisoformat(parked_at).isoformat()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(None, (1, 1), id="unset-schedule"),
+        pytest.param("[schedule\n", (1, 1), id="broken-schedule"),
+    ],
+)
+def test_status_json_limits_come_from_the_active_schedule(
+    monkeypatch, tmp_path, capsys, text, expected
+):
+    import json
+
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(status, "load_state", lambda: {"runs": {}})
+    _schedule_file(monkeypatch, tmp_path, text)
+    status.cmd_status(SimpleNamespace(json=True))
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["max_parallel"], doc["max_gates"]) == expected
+    assert doc["jobs"] == [] and doc["counted"] == 0 and doc["parked"] == 0

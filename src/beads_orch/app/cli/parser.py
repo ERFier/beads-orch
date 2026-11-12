@@ -307,9 +307,15 @@ def build_parser():
             "own notifications as questions are filed."
         ),
     ).set_defaults(f=cmd_notify)
-    sub.add_parser(
+    x = sub.add_parser(
         "status", help="show the dispatcher's state, tickets in review and running steps"
-    ).set_defaults(f=cmd_status)
+    )
+    x.add_argument(
+        "--json",
+        action="store_true",
+        help="print the Jobs block as one JSON document, with a parked flag per job",
+    )
+    x.set_defaults(f=cmd_status)
     x = sub.add_parser(
         "queue", help="show which tickets orch run starts next and, with --all, why others wait"
     )
