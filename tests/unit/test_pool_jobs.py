@@ -297,6 +297,8 @@ def test_req508_parked_start_keeps_its_pool_json_row(parking, tmp_path):
     h.until(path.exists)
     data = json.loads(path.read_text())
     rows = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
+    since = rows[0].pop("parked_since")
+    assert isinstance(since, str) and since.endswith("Z")
     assert rows == [
         {
             "label": "B: attempt",
@@ -304,8 +306,29 @@ def test_req508_parked_start_keeps_its_pool_json_row(parking, tmp_path):
             "reason": "max_gates 0 reached",
             "mem_mb": 100.0,
             "cores": 1.5,
+            "job": "B",
+            "parked": True,
         }
     ]
+
+
+def test_req508_pool_json_marks_parked_rows_of_two_counted_jobs(parking, tmp_path):
+    import json
+
+    path = tmp_path / "pool.json"
+    h = parking(max_parallel=5, max_gates=0, waiting_path=path)
+    for name in ("A", "C"):  # agent runs take their slot at once
+        assert h.start(name, gate=False)
+        h.until(h.admitted[name].is_set)
+    for name in ("B", "D", "E"):  # gate starts wait for the gate: parked
+        assert h.start(name, gate=True)
+    h.until(lambda: h.parked() == 3)
+    h.until(lambda: path.exists() and len(json.loads(path.read_text())) == 3)
+    rows = json.loads(path.read_text())
+    assert [r["parked"] for r in rows] == [True, True, True]
+    assert [r["job"] for r in rows] == ["B", "D", "E"]
+    assert all(isinstance(r["parked_since"], str) for r in rows)
+    assert len(h.pool.counted_running()) == 2
 
 
 def test_req508_wait_returns_when_a_job_parks(parking):
