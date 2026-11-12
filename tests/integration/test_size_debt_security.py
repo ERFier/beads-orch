@@ -38,9 +38,15 @@ OTHER = "probe-debt"
 
 
 def _fence_and_rest(body: str) -> tuple[str, str]:
-    m = re.search(r"```json\n(.*?)\n```", body, re.S)
+    """The one JSON fence and the rest; fails unless there is exactly one fence pair."""
+    opens = list(re.finditer(r"^```json$", body, re.M))
+    assert len(opens) == 1
+    m = re.search(r"^```json\n(.*?)\n```$", body, re.S | re.M)
     assert m is not None
-    return m.group(1), body[: m.start()] + body[m.end() :]
+    fence, rest = m.group(1), body[: m.start()] + body[m.end() :]
+    # backticks inside a JSON string stay on its one line and cannot close the fence
+    assert not [x for x in fence.splitlines() if x.startswith("```")] and "```" not in rest
+    return fence, rest
 
 
 def _entry_toml(path: str, reason: str) -> str:
@@ -92,6 +98,7 @@ def test_req731_hostile_path_only_json_escaped_in_the_fence(env, path):
     assert path.replace("\n", "") not in rest and "`tick`" not in rest and "</details>" not in rest
     assert fence.isascii() and all(c >= " " or c == "\n" for c in fence)
     assert path in [f["path"] for f in json.loads(fence)["files"]]
+    assert path not in rest and path[:200] not in rest
 
 
 @pytest.mark.req("REQ-731")
@@ -109,7 +116,8 @@ def test_req731_hostile_reason_only_json_escaped_and_cut(env, reason):
     assert not [x for x in t["description"].splitlines() if x.lstrip().lower().startswith("test:")]
     assert t["title"] == f"Reduce oversized files of {DB}"
     assert fence.isascii() and "\x00" not in t["description"] and "\x1b" not in t["description"]
-    assert "</details>" not in rest and "`TEST" not in rest and "```" not in rest
+    assert "</details>" not in rest and "`TEST" not in rest
+    assert reason not in rest and reason[:200] not in rest
     got = data_of(t)["files"][0]["reason"]
     assert got == reason[:200] and len(got) <= 200
 
