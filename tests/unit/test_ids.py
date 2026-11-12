@@ -10,10 +10,12 @@ from contextlib import contextmanager
 
 import pytest
 
-from beads_orch import cli, gitops, state
+from beads_orch import cli, gitops
 from beads_orch.gitops import adr_file_number, parse_id_lines
+from beads_orch.platform import statelock
 from beads_orch.platform.config import C
-from beads_orch.state import IdNumber, counted_top, load_state, reserve_ids, save_state
+from beads_orch.store import state
+from beads_orch.store.state import IdNumber, counted_top, load_state, reserve_ids, save_state
 
 
 def test_parse_id_lines_per_ref_numbers():
@@ -190,7 +192,7 @@ def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
     original = {name: {"untouched": [1, None]} for name in state._DICT_SECTIONS if name != "ids"}
     original.update({"unknown": [1, 2], "running": "marker", "notified": ["x"]})
     write(st, original)
-    real_lock = state.state_lock
+    real_lock = statelock.state_lock
     holds = []
 
     @contextmanager
@@ -203,7 +205,7 @@ def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
     def forbidden(*args):
         pytest.fail("save_state must not run during reservation")
 
-    monkeypatch.setattr(state, "state_lock", lock)
+    monkeypatch.setattr("beads_orch.platform.statelock.state_lock", lock)
     monkeypatch.setattr(state, "save_state", forbidden)
     reserve_ids("db", "REQ-", 1, "human", (), (), "now")
     result = disk(st)

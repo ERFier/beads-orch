@@ -11,12 +11,14 @@ import argparse
 
 import pytest
 
-from beads_orch import beads, cli, gitops, kinds, loop, pipeline, shared
+from beads_orch import cli, gitops, kinds, loop, pipeline
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.agents import run_agent as real_run_agent
 from beads_orch.app import events, ticketflow
 from beads_orch.core.events import UnitClosed, UnitTransitioned
 from beads_orch.platform.config import C
-from beads_orch.state import load_state
+from beads_orch.store import shared
+from beads_orch.store.state import load_state
 from beads_orch.store.tickets import tickets
 
 # the replan fixtures of the change-merge tests: a replanned ticket whose epic closes

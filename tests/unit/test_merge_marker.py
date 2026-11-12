@@ -6,7 +6,8 @@ import copy
 
 import pytest
 
-from beads_orch import loop, state
+from beads_orch import loop
+from beads_orch.store import state
 
 ENTRY = {"kind": "merge", "db": "d", "pid": 1, "started": "x", "merging": None}
 

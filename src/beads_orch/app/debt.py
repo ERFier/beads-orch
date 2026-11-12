@@ -20,10 +20,8 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from .. import gitops, state
-from ..adapters.notify import event as notify_event
-from ..adapters.notify import ticket_text as notify_text
-from ..beads import (
+from .. import gitops
+from ..adapters.beads.bd import (
     bd_create,
     ensure_ticket,
     find_keyed,
@@ -33,10 +31,12 @@ from ..beads import (
     notes_append,
     open_issues,
 )
+from ..adapters.notify import event as notify_event
+from ..adapters.notify import ticket_text as notify_text
 from ..core.events import Event
 from ..core.text import one_line
 from ..kinds import NO_CHANGE_REASON
-from ..platform import hooks, journal
+from ..platform import hooks, journal, statelock
 from ..platform.config import C, all_dbs, key
 from ..platform.util import log, parse_time, utc_z
 from ..services import debt as service
@@ -785,7 +785,7 @@ def _store(db: str, change: str, fields: dict[str, Any], debt: dict, name: str) 
             _writable_groups(doc, name, db).update(copy.deepcopy(debt))
         return doc
 
-    state._rewrite_state(apply, "debt")
+    statelock._rewrite_state(apply, "debt")
 
 
 def on_change_merged(event: Event) -> None:
@@ -801,7 +801,7 @@ def on_change_merged(event: Event) -> None:
         change = getattr(event, "change", "")
         if not found or not journal.enabled() or not isinstance(epic, str) or not epic:
             return
-        doc = state._read_state_doc("debt")
+        doc = statelock._read_state_doc("debt")
         folder = change.partition(":")[2] if isinstance(change, str) else ""
         rec = change_repo(doc).get(db, folder) if folder else None
         if rec is None:

@@ -1,6 +1,6 @@
 # How orch uses Beads
 
-orch keeps no ticket store of its own. Every ticket, question, review and finding is an issue in a Beads database, and every `bd` call goes through one module, `beads.py`. This page follows the path from a repo to its tickets; the sections it links to hold the details.
+orch keeps no ticket store of its own. Every ticket, question, review and finding is an issue in a Beads database, and every `bd` call goes through one module, `adapters/beads/bd.py`. This page follows the path from a repo to its tickets; the sections it links to hold the details.
 
 ## One database per repo
 

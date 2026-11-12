@@ -346,7 +346,7 @@ def test_beads_db_failure(workspace, monkeypatch):
 )
 def test_beads_db_json_shapes(workspace, monkeypatch, data, status):
     ws, ctx = _ctx(workspace)
-    monkeypatch.setattr(doctor.beads, "bd", lambda *a, **k: data)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", lambda *a, **k: data)
     assert {x.status for x in _lines(ctx, "beads-db")} == {status}
 
 
@@ -356,19 +356,19 @@ def test_beads_db_bad_json_timeout_and_oserror(workspace, monkeypatch):
     def bad(*a, **k):
         raise doctor.json.JSONDecodeError("x", "", 0)
 
-    monkeypatch.setattr(doctor.beads, "bd", bad)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", bad)
     assert {x.message for x in _lines(ctx, "beads-db")} == {"bd list returned no JSON"}
 
     def slow(*a, **k):
         raise doctor.subprocess.TimeoutExpired("bd", 1)
 
-    monkeypatch.setattr(doctor.beads, "bd", slow)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", slow)
     assert all("timed out" in x.message for x in _lines(ctx, "beads-db"))
 
     def gone(*a, **k):
         raise FileNotFoundError("bd")
 
-    monkeypatch.setattr(doctor.beads, "bd", gone)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", gone)
     assert all(x.message == "bd not found on PATH" for x in _lines(ctx, "beads-db"))
 
 

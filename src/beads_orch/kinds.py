@@ -20,26 +20,11 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from . import approval, candidates, decisions, shared
+from . import approval, candidates
 from . import gitops as _gitops
 from .adapters import specs as adapters_specs
 from .adapters import strategies as _strategies
-from .adapters.notify import event as notify_event
-from .adapters.notify import safe, ticket_text
-from .adapters.strategies import effective_family, provider_of
-from .agents import (
-    InstallChanged,
-    Part,
-    render,
-    render_parts,
-    result_path,
-    run_agent,
-    ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
-    ticket_context_parts,
-)
-from .app import budget, specs, ticketflow
-from .app import gate as gates
-from .beads import (
+from .adapters.beads.bd import (
     HOLD_LABELS,
     ORCH_KEY_PREFIX,
     _fresh_reads,
@@ -47,7 +32,6 @@ from .beads import (
     bd_close,
     bd_create,
     blocks_ids,
-    change_value_ok,
     claimed,
     comment_add,
     create_child,
@@ -67,10 +51,27 @@ from .beads import (
     set_status,
     write_gate_command,
 )
+from .adapters.notify import event as notify_event
+from .adapters.notify import safe, ticket_text
+from .adapters.strategies import effective_family, provider_of
+from .agents import (
+    InstallChanged,
+    Part,
+    render,
+    render_parts,
+    result_path,
+    run_agent,
+    ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
+    ticket_context_parts,
+)
+from .app import budget, specs, ticketflow
+from .app import decisions as app_decisions
+from .app import gate as gates
+from .app import shared as app_shared
 from .core import approval as core_approval
 from .core import budget as core_budget
 from .core import candidates as core_candidates
-from .core.text import one_line
+from .core.text import change_value_ok, clean_reason, one_line
 from .core.units import (
     BugBatchRecord,
     ChangeRecord,
@@ -137,17 +138,12 @@ from .platform.util import git, log
 from .services import changesecurity
 from .services import gate as gate_policy
 from .services.questions import AnswerTicket
-from .state import (
-    STOP_CAUSES,
-    clean_reason,
-    pause_entries,
-    q_format,
-    save_state,
-)
+from .store import shared
 from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
 from .store.ranking import ranking as ranking_repo
 from .store.runs import runs as run_repo
+from .store.state import STOP_CAUSES, pause_entries, q_format, save_state
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
@@ -1039,7 +1035,7 @@ def _process_work(db, i, role, rc, s, w):
         )
     st.pop("decision", None)
     try:
-        decision = w.call(decisions.check, res, db, s)
+        decision = w.call(app_decisions.check, res, db, s)
     except ValueError as e:
         _agent_done(db, tid, w)
         return w.call(fail, db, i, role, rc, s, str(e))
@@ -1895,7 +1891,7 @@ def process_review(db, i, role, rc, s):
         return needs_human(db, rid, "review without a known ticket")
     if impl is None:
         impl = issue(db, tid)
-    shared.adopt(s, db, impl)
+    app_shared.adopt(s, db, impl)
     with _work(s, db, tid) as wi, _work(s, db, rid, True) as wr:
         _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl)
 

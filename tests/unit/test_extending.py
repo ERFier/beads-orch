@@ -11,7 +11,7 @@ from beads_orch.platform.hooks import on
 
 PLUGIN = """
 from pathlib import Path
-from beads_orch.beads import bd_close
+from beads_orch.adapters.beads.bd import bd_close
 from beads_orch.platform.hooks import kind, on
 
 @kind("echo")

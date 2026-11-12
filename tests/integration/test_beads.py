@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads
-from beads_orch.beads import bd_create, flaky_note
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.beads.bd import bd_create, flaky_note
 from beads_orch.platform.config import C
 from tests.conftest import install_blocked_close_refuser
 

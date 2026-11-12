@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import beads, candidates, loop
+from beads_orch import candidates, loop
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.core import candidates as core_candidates
 from beads_orch.platform.config import C
 

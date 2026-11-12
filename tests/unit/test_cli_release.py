@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import cli
-from beads_orch.beads import RELEASE_AFTER_KEY
+from beads_orch.adapters.beads.bd import RELEASE_AFTER_KEY
 from beads_orch.platform.config import C
 
 STEPS = ["human:approve", "release"]

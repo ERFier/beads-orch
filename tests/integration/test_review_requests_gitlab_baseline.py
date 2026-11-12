@@ -15,7 +15,7 @@ from beads_orch import gitops, loop
 from beads_orch.adapters.reviewreq import LOGIN_RE, Approval, Provider, Request
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
-from beads_orch.state import load_state, save_state
+from beads_orch.store.state import load_state, save_state
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_approval import (  # noqa: F401

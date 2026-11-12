@@ -7,8 +7,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, kinds, state
+from beads_orch import kinds
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.platform.config import C
+from beads_orch.store import state
 
 DB = "csaf-toolkit"
 HOOK = """import json, os, subprocess
@@ -76,7 +78,7 @@ def test_req413_refused_claim_counts_no_attempt_over_several_passes(
     C.__init__()
     C.load(ws.sys / "orch.toml")
     beads._claim_logged.clear()
-    monkeypatch.setattr(beads, "claim", lambda db, t: "alice")  # a person claimed it first
+    monkeypatch.setattr(beads, "claim", lambda db, t: "alice")
     s = state.load_state()
     for _ in range(3):  # three passes, each reads the ticket again
         kinds.process_work(DB, beads.issue(DB, tid), "impl-simple", C.roles["impl-simple"], s)

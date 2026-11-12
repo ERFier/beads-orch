@@ -17,9 +17,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .adapters import openspec
+from .adapters.beads.bd import claimed, set_status
 from .adapters.specs import spec_ref
 from .app import changeflow
-from .beads import claimed, set_status
 from .core.units import UnitRef
 from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_path
 from .kinds import needs_human

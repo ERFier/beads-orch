@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 

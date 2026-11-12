@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from beads_orch.beads import is_epic, open_descendants
+from beads_orch.adapters.beads.bd import is_epic, open_descendants
 
 
 def test_prefix_is_exact_and_closed_ignored():
@@ -38,7 +38,7 @@ def test_is_epic():
 
 
 def test_comment_add_passes_body_as_one_argument(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     calls = []
     monkeypatch.setattr(beads, "bd", lambda *args: calls.append(args) or "ignored output")
@@ -48,7 +48,7 @@ def test_comment_add_passes_body_as_one_argument(monkeypatch):
 
 
 def test_req248_no_inherit_labels_argv(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     calls = []
     monkeypatch.setattr(beads, "bd", lambda db, *args, **kw: calls.append(args) or {"id": "x"})
@@ -84,7 +84,7 @@ def test_req248_no_inherit_labels_argv(monkeypatch):
 
 
 def test_all_issues_keeps_closed_rows(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     rows = [{"id": "a", "status": "closed"}, {"id": "b", "status": "open"}]
     seen = []
@@ -100,7 +100,7 @@ def test_all_issues_keeps_closed_rows(monkeypatch):
 def test_all_issues_none_raises(monkeypatch):
     import pytest
 
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(beads, "bd", lambda db, *a, **kw: None)
     with pytest.raises(RuntimeError):
@@ -110,7 +110,7 @@ def test_all_issues_none_raises(monkeypatch):
 def test_all_issues_rejects_odd_shapes(monkeypatch):
     import pytest
 
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     for bad in ("x", ["x"], {"issues": "x"}):
         monkeypatch.setattr(beads, "bd", lambda db, *a, _b=bad, **kw: _b)
@@ -119,7 +119,7 @@ def test_all_issues_rejects_odd_shapes(monkeypatch):
 
 
 def test_notes_append_passes_text_as_one_argument(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     calls = []
     monkeypatch.setattr(beads, "bd", lambda *args: calls.append(args))
@@ -131,14 +131,14 @@ def test_notes_append_passes_text_as_one_argument(monkeypatch):
 
 
 def test_related_is_equal_or_dotted_ancestor():
-    from beads_orch.beads import related
+    from beads_orch.adapters.beads.bd import related
 
     assert related("x.2", "x.2") and related("x.2", "x.2.1") and related("x.2.1.3", "x.2")
     assert not related("x.2", "x.20") and not related("x.2", "x.3")
 
 
 def test_blocks_ids_keeps_blocks_rows_with_an_id():
-    from beads_orch.beads import blocks_ids
+    from beads_orch.adapters.beads.bd import blocks_ids
 
     i = {
         "dependencies": [
@@ -155,7 +155,7 @@ def test_blocks_ids_keeps_blocks_rows_with_an_id():
 
 
 def test_open_blockers_sorted_and_falls_back_to_issue(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(
         beads, "issue", lambda db, tid: {"status": "closed" if tid == "c" else "open"}
@@ -173,7 +173,7 @@ def test_open_blockers_sorted_and_falls_back_to_issue(monkeypatch):
 
 
 def _graph(monkeypatch, graph):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     def issue(db, tid):
         deps = graph[tid]
@@ -203,7 +203,7 @@ def test_depends_transitively_issue_error_means_no_dependencies(monkeypatch):
 
 
 def _child_calls(monkeypatch, first_error=None, link=True):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     creates, links, lines = [], [], []
 
@@ -230,7 +230,7 @@ def test_req247_fallback_exception_types(monkeypatch):
 
     import pytest
 
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     for error in (RuntimeError("x"), OSError("x"), subprocess.SubprocessError("x")):
         creates, links, lines = _child_calls(monkeypatch, error)
@@ -245,7 +245,7 @@ def test_req247_fallback_exception_types(monkeypatch):
 
 
 def test_req247_log_is_one_printable_line(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     _, _, lines = _child_calls(monkeypatch, RuntimeError("boom\x1b[31m red\nforged: line"))
     beads.create_child("db", "Review: a\x1b[2Jb\nsecond", "d", [], 2, "p", "task", None)
@@ -256,7 +256,7 @@ def test_req247_log_is_one_printable_line(monkeypatch):
 
 
 def test_req247_refused_related_link_is_logged(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     for link in (False, OSError("nope")):
         _, links, lines = _child_calls(monkeypatch, RuntimeError("x"), link=link)
@@ -266,7 +266,7 @@ def test_req247_refused_related_link_is_logged(monkeypatch):
 
 
 def test_req248_first_create_never_inherits_fallback_does(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     creates, links, _ = _child_calls(monkeypatch, RuntimeError("x"))
     beads.create_child("db", "t", "d", [], 2, "p", "task", "f")
@@ -278,7 +278,7 @@ def test_req248_first_create_never_inherits_fallback_does(monkeypatch):
 
 def test_ready_asks_bd_for_all_rows(monkeypatch):
     """bd ready returns 100 rows unless --limit 0 is given; ready() must ask for all of them."""
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     calls = []
     monkeypatch.setattr(beads, "bd", lambda db, *a, **kw: calls.append(a) or {"issues": []})

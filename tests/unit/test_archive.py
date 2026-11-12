@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, shared
+from beads_orch import archive
+from beads_orch.app import shared as app_shared
 from beads_orch.platform import config, util
 from beads_orch.store.tickets import tickets as ticket_repo
 
@@ -101,7 +102,7 @@ def test_req101_i_adopted_foreign_branch_is_never_deleted_on_first_dispatch(monk
     s = {"index": {}, "tickets": {}}
     orch = {"v": 1, "branch": "feature/r-2-other", "sent_back": {"tree": "t", "base": "b"}}
 
-    shared.adopt(s, "r", {"id": "r-1", "metadata": {"orch": orch}})
+    app_shared.adopt(s, "r", {"id": "r-1", "metadata": {"orch": orch}})
     assert archive._drop_sent_back("r", "r-1", s)
 
     assert s["tickets"]["r:r-1"]["branch"] is None

@@ -14,7 +14,7 @@ Finding = tuple[int, str]
 
 def raw_bd_calls(module: str, source: str) -> list[Finding]:
     """Return (line, text) for every call of `bd` taken from beads, or of `beads.bd`."""
-    if module == "beads_orch.beads":
+    if module == "beads_orch.adapters.beads.bd":
         return []
     tree = ast.parse(source)
     names: set[str] = set()  # local names bound to beads.bd
@@ -29,7 +29,11 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
         elif isinstance(node, ast.ImportFrom) and (node.module or "").endswith(".beads"):
             names.update(a.asname or a.name for a in node.names if a.name == "bd")
         elif isinstance(node, ast.Import):
-            mods.update(a.asname for a in node.names if a.name == "beads_orch.beads" and a.asname)
+            mods.update(
+                a.asname
+                for a in node.names
+                if a.name == "beads_orch.adapters.beads.bd" and a.asname
+            )
     found: list[Finding] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -39,7 +43,7 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
             found.append((node.lineno, f"{f.id}(...)"))
         elif isinstance(f, ast.Attribute) and f.attr == "bd":
             base = ast.unparse(f.value)
-            if base in mods or base in ("beads", "beads_orch.beads"):
+            if base in mods or base in ("beads", "beads_orch.adapters.beads.bd"):
                 found.append((node.lineno, f"{base}.bd(...)"))
     return found
 
@@ -111,14 +115,14 @@ def tree_findings(check: Callable[[str, str], list[Finding]], root: Path = SOURC
         "from .beads import bd as raw\ndef f():\n    raw(db, 'reopen', tid)\n",
         "from . import beads\ndef f():\n    beads.bd(db, 'reopen', tid)\n",
         "from . import beads as b\ndef f():\n    b.bd(db, 'reopen', tid)\n",
-        "import beads_orch.beads\ndef f():\n    beads_orch.beads.bd(db, 'x')\n",
+        "import beads_orch.beads\ndef f():\n    beads_orch.adapters.beads.bd.bd(db, 'x')\n",
     ],
     ids=["from-import", "alias", "attribute", "aliased-module", "dotted"],
 )
 def test_req594_raw_bd_call_found(source):
     found = raw_bd_calls("beads_orch.agents", source)
     assert [line for line, _ in found] == [3]
-    assert raw_bd_calls("beads_orch.beads", source) == []
+    assert raw_bd_calls("beads_orch.adapters.beads.bd", source) == []
 
 
 def test_req594_unrelated_bd_names_pass():
@@ -140,7 +144,7 @@ def test_req594_recover_claim_argv_and_failure(monkeypatch, tmp_path):
         calls.append((args, kw))
         return None
 
-    monkeypatch.setattr("beads_orch.beads.bd", fake_bd)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", fake_bd)
     tracker("db").recover_claim("t-1")
     assert calls == [(("update", "t-1", "--status", "open", "--assignee", ""), {"check": False})]
 
@@ -149,7 +153,7 @@ def test_req594_recover_claim_argv_and_failure(monkeypatch, tmp_path):
     "source",
     [
         "from .beads import bd as run\ndef f():\n    run(db, 'x')\n",
-        "import beads_orch.beads as b\ndef f():\n    b.bd(db, 'x')\n",
+        "import beads_orch.adapters.beads.bd as b\ndef f():\n    b.bd(db, 'x')\n",
         "from . import beads\ndef outer():\n    def inner():\n        beads.bd(db, 'x')\n",
         "from . import beads\nclass K:\n    def m(self):\n        return beads.bd(db, 'x')\n",
     ],

@@ -19,7 +19,7 @@ UNTYPED_BASELINE: frozenset[str] = frozenset(
         "beads_orch.agentcli",
         "beads_orch.agents",
         "beads_orch.archive",
-        "beads_orch.beads",
+        "beads_orch.adapters.beads.bd",
         "beads_orch.cli",
         "beads_orch.doctor",
         "beads_orch.gitops",
@@ -31,7 +31,7 @@ UNTYPED_BASELINE: frozenset[str] = frozenset(
         "beads_orch.preflight",
         "beads_orch.adapters.speckit",
         "beads_orch.app.specs",
-        "beads_orch.state",
+        "beads_orch.store.state",
         "beads_orch.platform.util",
     }
 )

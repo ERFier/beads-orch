@@ -14,13 +14,14 @@ from collections import Counter
 
 import pytest
 
-from beads_orch import approval, beads, kinds
+from beads_orch import approval, kinds
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import readmodel as builder
 from beads_orch.app.admission import set_drain
-from beads_orch.beads import label_add
 from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Need, WaitReason
-from beads_orch.state import load_state
+from beads_orch.store.state import load_state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,

@@ -1,20 +1,17 @@
-"""Shared state in Beads (ADR-0081): orch's instance id and the shared ticket record."""
+"""The shared ticket record in Beads (ADR-0081): its format and its writer.
+
+The one Beads call of `write`, the metadata setter, is bound by `app.shared` when it is imported
+(`bind_metadata_writer`); store may not import an adapter (legacy-dissolution P2-6).
+"""
 
 from __future__ import annotations
 
 import json
-import os
-import re
-import secrets
 import subprocess
-from collections.abc import Iterable
-from pathlib import Path
+from collections.abc import Callable, Iterable
 
-from .platform import util
-from .platform.config import C
-from .platform.util import log, utc_z
+from ..platform.util import log
 
-INSTANCE_RE = re.compile(r"^orch-[0-9a-f]{12}$")
 SHARED_FIELDS = (
     "attempts",
     "review_rounds",
@@ -40,67 +37,10 @@ _ALWAYS = (
 HISTORY_KEEP = 20
 MAX_BYTES = 16 * 1024
 METADATA_KEY = "orch"
-_cache: dict[str, str] = {}
 _last_written: dict[str, str] = {}
 _retry: set[str] = set()
 _review_of: dict[str, str] = {}  # the mapping is dropped when the review ends; the record keeps it
 _unsupported: set[str] = set()
-
-
-def _read(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-
-
-def known_instance_id() -> str | None:
-    """The id `<data>/instance` already holds, or None; creates nothing (read-only commands)."""
-    data = getattr(C, "data", None)
-    if data is None:  # no workspace loaded
-        return None
-    key = str(data / "instance")
-    if key not in _cache:
-        found = _read(data / "instance")
-        if found is None or not INSTANCE_RE.match(found):
-            return None
-        _cache[key] = found
-    return _cache[key]
-
-
-def instance_id() -> str:
-    """The id `orch-<12 hex>` in `<data>/instance`, created once and cached per process."""
-    data = getattr(C, "data", None)
-    if data is None:  # no workspace loaded: an id for this process only
-        return _cache.setdefault("", "orch-" + secrets.token_hex(6))
-    path = data / "instance"
-    key = str(path)
-    if key in _cache:
-        return _cache[key]
-    data.mkdir(parents=True, exist_ok=True)
-    found = _read(path)
-    tmp = path.with_name(f"instance.{os.getpid()}.tmp")
-    if found is None:
-        # Fill a private file, then link it into place: a reader never sees an empty `instance`.
-        new = "orch-" + secrets.token_hex(6)
-        tmp.write_text(new + "\n", encoding="utf-8")
-        try:
-            os.link(tmp, path)
-        except FileExistsError:  # another orch process created it first
-            found = _read(path)
-        else:
-            _cache[key] = new
-            return new
-        finally:
-            tmp.unlink(missing_ok=True)
-    if found is not None and INSTANCE_RE.match(found):
-        _cache[key] = found
-        return found
-    new = "orch-" + secrets.token_hex(6)
-    util.atomic_write(path, new + "\n")
-    log(f"{path}: not an instance id, replaced by {new}")
-    _cache[key] = new
-    return new
 
 
 def _dump(record: dict) -> str:
@@ -140,7 +80,7 @@ def _entry_of(rec: object, raw: object) -> dict:
     Presence follows the stored entry `raw`, so the written text matches the stored one; values
     come from the record, thawed to plain dicts and lists for JSON.
     """
-    from .store.tickets import _thaw
+    from .tickets import _thaw
 
     entry: dict = {}
     for f in SHARED_FIELDS:
@@ -153,17 +93,31 @@ def _entry_of(rec: object, raw: object) -> dict:
     return entry
 
 
+#: (db, ticket, key, value) -> None; `app.shared` binds `bd.set_metadata`.
+_set_metadata: Callable[[str, str, str, str], None] | None = None
+
+
+def bind_metadata_writer(fn: Callable[[str, str, str, str], None]) -> None:
+    """Bind the Beads metadata setter that `write` uses."""
+    global _set_metadata
+    _set_metadata = fn
+
+
 def write(changed: Iterable[str], s: dict) -> None:
     """Write the shared record of each changed ticket key to Beads; never raises (Decision 4).
 
     Runs after the state lock is released. Keys whose write failed are tried again at the next
     call; a record equal to the one last written by this process is not written again.
     """
-    from . import beads  # beads imports this module for the instance id
-
+    set_metadata = _set_metadata
+    if set_metadata is None:  # no app module imported: keep the keys for a later call
+        if not _retry:
+            log("state: shared record writer not bound; shared state stays local for now")
+        _retry.update(changed)
+        return
     if not isinstance(s, dict) or not isinstance(s.get("tickets"), dict):
         return
-    from .store.tickets import tickets
+    from .tickets import tickets
 
     repo = tickets(s)
     reviews = s.get("reviews")
@@ -187,7 +141,7 @@ def write(changed: Iterable[str], s: dict) -> None:
             if _last_written.get(k) == text:
                 _retry.discard(k)
                 continue
-            beads.set_metadata(db, tid, METADATA_KEY, text)
+            set_metadata(db, tid, METADATA_KEY, text)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             # a failing bd write never stops the loop
             err = (getattr(error, "stderr", "") or "") + (getattr(error, "stdout", "") or "")
@@ -202,54 +156,6 @@ def write(changed: Iterable[str], s: dict) -> None:
             continue
         _last_written[k] = text
         _retry.discard(k)
-
-
-def migrate(s: dict) -> None:
-    """Write the record of each open or hold-labelled closed ticket without one (Decision 7).
-
-    Per database without `beads_migrated[<db>]`; the marker is set only when every write
-    succeeded, so a failed write is retried at the next start. `state.json` keeps its records.
-    """
-    from . import beads
-    from .platform.config import all_dbs
-
-    if not isinstance(s.get("tickets"), dict):
-        return
-    from .store.tickets import tickets
-
-    repo = tickets(s)
-    held = {f"{r.ref.db}:{r.ref.key}" for r in repo.tickets()}
-    done = s.get("beads_migrated")
-    if not isinstance(done, dict):
-        done = s["beads_migrated"] = {}
-    try:
-        dbs = all_dbs()
-    except Exception as error:  # noqa: BLE001 - a missing workspace never stops the loop
-        log(f"state: migration skipped: {error}")
-        return
-    for db in dbs:
-        if db in done:
-            continue
-        rows: list = []
-        if any(k.startswith(f"{db}:") for k in held):
-            try:
-                rows = beads.open_issues(db) + beads.closed_with_labels(
-                    db, sorted(beads.HOLD_LABELS)
-                )
-            except Exception as error:  # noqa: BLE001 - a failing bd read never stops the loop
-                log(f"state: migration of {db} skipped: {error}")
-                continue
-        todo = []
-        for row in rows:
-            tid = row.get("id") if isinstance(row, dict) else None
-            k = f"{db}:{tid}"
-            if isinstance(tid, str) and k in held and parse(row) is None:
-                todo.append(k)
-        write(todo, s)
-        if any(k in _retry or k not in _last_written for k in todo) or db in _unsupported:
-            continue
-        done[db] = utc_z()
-        log(f"state: {len(todo)} ticket records of {db} written to Beads")
 
 
 _COUNTERS = (
@@ -307,61 +213,14 @@ def _branch_ok(db: str, tid: str, name: str) -> bool:
     last = name.rpartition("/")[2]
     if name.startswith("-") or not (last == tid or last.startswith(tid + "-")):
         return False
-    from .platform.config import repo_path
-    from .platform.util import git
+    from ..platform.config import repo_path
+    from ..platform.util import git
 
     try:
         done = git("check-ref-format", "--branch", name, cwd=repo_path(db), check=False)
     except (OSError, KeyError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
-
-
-def adopt(s: dict, db: str, row: dict) -> None:
-    """Merge the row's valid `orch` record into the local ticket record (Decision 3)."""
-    record = parse(row)
-    tid = row.get("id") if isinstance(row, dict) else None
-    if not record or not isinstance(tid, str) or not tid:
-        return
-    from .store.tickets import tickets
-
-    repo = tickets(s)
-    before = repo.get(db, tid)
-    fresh = before is None or not before.history
-    rec = repo.ticket(db, tid)
-    k = f"{db}:{tid}"
-    changes: dict = {}
-    for f in _COUNTERS:
-        if f not in record:
-            continue
-        local = getattr(rec, f)
-        local = local if _is_int(local) else 0
-        if record[f] > local:
-            changes[f] = record[f]
-        elif record[f] < local and (k, f) not in _logged:
-            _logged.add((k, f))
-            log(f"state: {tid} {f} in Beads ({record[f]}) below local ({local}); kept {local}")
-    name = record.get("branch")
-    if isinstance(name, str) and name != rec.branch:
-        if rec.branch is None and _branch_ok(db, tid, name):
-            changes["branch"] = name
-        else:
-            from .core.text import one_line
-
-            log(f"state: {tid} branch {one_line(name, 80)!r} in Beads ignored")
-    if fresh:
-        for f in ("history", "findings", "sent_back"):
-            if f in record:
-                changes[f] = (
-                    {"tree": record[f]["tree"], "base": record[f]["base"]}
-                    if f == "sent_back"
-                    else record[f]
-                )
-    from .store.tickets import _thaw
-
-    changes = {f: v for f, v in changes.items() if _thaw(getattr(rec, f)) != v}
-    if changes:
-        repo.put(rec.evolve(**changes))
 
 
 def review_of(row: dict) -> str | None:
@@ -374,7 +233,7 @@ def review_of(row: dict) -> str | None:
     head, dot, tail = rid.rpartition(".") if isinstance(rid, str) else ("", "", "")
     if dot and tail.isdigit() and head == value:
         return value
-    from .core.text import one_line
+    from ..core.text import one_line
 
     log(f"{rid}: review_of {one_line(value, 80)} is not its parent; ignored")
     return None

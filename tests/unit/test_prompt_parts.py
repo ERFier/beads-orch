@@ -238,7 +238,7 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(kinds, "all_issues", lambda db: [])
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket})
-    monkeypatch.setattr(kinds.shared, "adopt", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a: None)
     monkeypatch.setattr(kinds, "worktree", lambda *a, **k: (tmp_path, "feature/x"))
     monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
     monkeypatch.setattr(kinds, "foreign_commits", lambda *a, **k: None)

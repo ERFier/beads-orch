@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, pipeline
+from beads_orch import gitops, pipeline
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import events, reactions
 from beads_orch.app import gate as gates
 from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
@@ -87,7 +88,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(reactions, "repo_format", lambda db: "openspec")
     out.doc = {"follow_ups": {}}
     monkeypatch.setattr(
-        reactions.state, "_rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
+        "beads_orch.store.state._rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
+    )
+    monkeypatch.setattr(
+        "beads_orch.platform.statelock._rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
     )
     monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: out.doc.update(fn(out.doc)))
     monkeypatch.setattr(pipeline, "_read_state_doc", lambda who: out.doc)

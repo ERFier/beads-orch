@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from beads_orch.beads import missing_metadata_flags
+from beads_orch.adapters.beads.bd import missing_metadata_flags
 from beads_orch.doctor import version_of
 
 

@@ -13,8 +13,8 @@ from beads_orch.core import dispatch
 from beads_orch.platform.config import C
 from beads_orch.platform.config import key as config_key
 from beads_orch.services.admission import AdmissionFacts
-from beads_orch.state import is_new
-from beads_orch.state import runs as state_runs
+from beads_orch.store.state import is_new
+from beads_orch.store.state import runs as state_runs
 
 DB = "db"
 HOLD_LINE = "new work waits: {} in review, 0 queued for merge, {} new running, wip_limit {}"

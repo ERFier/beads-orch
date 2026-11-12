@@ -384,7 +384,7 @@ def test_req571_slots_imports():
             mods.add(f"rel:{n.module}" if n.level else (n.module or "").split(".")[0])
     own = {m for m in mods if m.startswith("rel:")}
     assert own <= {
-        "rel:beads",
+        "rel:adapters.beads.bd",
         "rel:platform",  # `from ..platform import schedule`
         "rel:platform.config",
         "rel:core.admission",
@@ -393,7 +393,7 @@ def test_req571_slots_imports():
         "rel:core",  # `from ..core import dispatch`
         "rel:core.dispatch",
         "rel:services.admission",
-        "rel:state",
+        "rel:store.state",
         "rel:store.changes",
         "rel:store.runs",
         "rel:platform.util",

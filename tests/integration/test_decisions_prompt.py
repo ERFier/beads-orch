@@ -6,9 +6,12 @@ import json
 
 import pytest
 
-from beads_orch import agents, decisions
+from beads_orch import agents
+from beads_orch.app import decisions as app_decisions
+from beads_orch.app.state_text import decisions_text
 from beads_orch.platform.config import C, repo_path
-from beads_orch.state import decisions_text, load_state, save_state
+from beads_orch.store import decisions
+from beads_orch.store.state import load_state, save_state
 
 DB = "csaf-toolkit"
 TICKET = {"id": "t-1", "title": "T", "description": "d", "labels": ["area:import"]}
@@ -24,7 +27,7 @@ def ws(workspace):
 
 
 def _record(ws, db, text, **kw):
-    rid, sha = decisions.create(
+    rid, sha = app_decisions.create(
         db, text, source="ticket x", adr=kw.get("adr"), areas=kw.get("areas", []), change=None
     )
     return rid, sha
@@ -67,7 +70,8 @@ def _edit(ws, db, rid, **fields):
 )
 def test_req363_part(ws, monkeypatch, case):
     logs = []
-    monkeypatch.setattr(decisions, "log", logs.append)
+    monkeypatch.setattr("beads_orch.store.decisions.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.decisions.log", logs.append)
     rid, sha = _record(ws, DB, "Imports run in one process", areas=["import"], adr="ADR-0001")
     if case == "System decisions":
         srid, ssha = _record(ws, C.system, "System wide rule")
@@ -83,7 +87,7 @@ def test_req363_part(ws, monkeypatch, case):
         def boom(db):
             raise OSError("bd list failed")
 
-        monkeypatch.setattr(decisions, "records", boom)
+        monkeypatch.setattr(app_decisions, "records", boom)
         text = decisions_text(DB, TICKET)
         assert f"- (decision records of {DB} not readable)" in text
         assert "Imports run" not in text

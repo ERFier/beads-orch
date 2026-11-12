@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, beads
+from beads_orch import agents
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.store.questions import question_from
 
 

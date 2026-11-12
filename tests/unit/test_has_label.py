@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 
 
 def test_list_row_without_labels_does_not_call_show(monkeypatch):

@@ -14,10 +14,10 @@ from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
 from .. import approval
+from ..core.text import OID_RE
 from ..platform import hooks, secrets
 from ..platform.config import C, Config
 from ..platform.util import log, utc_z
-from ..state import OID_RE, approval_of, key
 
 MAX_BYTES = 1024 * 1024
 
@@ -553,67 +553,6 @@ def _baseline(rr: dict) -> tuple[str, frozenset[str]] | None:
     if not all(isinstance(x, str) and LOGIN_RE.fullmatch(x) for x in logins):
         return None
     return tip, frozenset(logins)
-
-
-def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
-    from .. import gitops
-    from ..core.text import one_line
-    from .notify import event, ticket_text
-
-    tid = i["id"]
-    cls = hooks.REVIEW_PROVIDERS.get(table.get("provider", ""))
-    tip = gitops.approval_tip(db, tid, i, s)
-    pushed = rec.get("pushed_tip")
-    if cls is None or tip is None or pushed != tip:
-        return False
-    old = approval_of(s, db, tid)
-    recorded = bool(old and old["tip"] == tip)
-    ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
-    req = Request(rec["number"], rec.get("url"), tip)
-    got = cls().approval(ctx, req)  # validated by the provider through validate_approval
-    if not isinstance(got, Approval):
-        raise ReviewError(NOT_UNDERSTOOD)
-    blocking = sorted(got.changes_requested_by & approvers)
-    if blocking:
-        rec["changes_requested_by"] = blocking
-    else:
-        rec.pop("changes_requested_by", None)
-    if recorded:  # the approval stays; only the change request is shown in orch pending
-        return False
-    counted = got.approved_by
-    if not getattr(cls, "approvals_at_head", True):
-        if got.head != tip:
-            return False
-        base = _baseline(rec)
-        if base is None or base[0] != tip:
-            rec["baseline"] = {"tip": tip, "logins": sorted(got.approved_by)}
-            log(
-                f"review request: {db}/{approval.clean(tid)}: baseline stored at {tip[:12]} "
-                f"({len(got.approved_by)} logins)"
-            )
-            return True
-        kept = base[1] & got.approved_by
-        if kept != base[1]:
-            rec["baseline"] = {"tip": tip, "logins": sorted(kept)}
-        counted = got.approved_by - kept
-    chosen = sorted(counted & approvers)
-    if got.head != tip or not chosen or blocking:
-        return False
-    by = one_line(f"{table.get('provider', '')}:{chosen[0]}", 64)
-    s.setdefault("approvals", {})[key(db, tid)] = {
-        "by": by,
-        "at": utc_z(),
-        "tip": tip,
-    }
-    log(f"review request: {db}/{approval.clean(tid)}: approved by {by} at {tip[:12]}")
-    event(
-        "message",
-        f"{ticket_text(db, tid, str(i.get('title') or ''))}: approved by {by} on the review "
-        "request; it merges at the next pass.",
-        db=db,
-        subject=f"{db}:{tid}:review-approved",
-    )
-    return True
 
 
 def settings(db: str, cfg: Config | None = None) -> dict | None:

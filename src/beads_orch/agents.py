@@ -22,16 +22,12 @@ import beads_orch
 from . import approval, pool, progress
 from .adapters import containers, strategies
 from .adapters.beads import tracker
-from .adapters.gate import run_root
-from .adapters.strategies import Strategy
-from .app import gate as gates
-from .beads import (
+from .adapters.beads.bd import (
     GATE_KEY,
     HOLD_LABELS,
     all_issues,
     bd_env,
     change_members,
-    change_value_ok,
     issue,
     label_add,
     label_value,
@@ -43,8 +39,12 @@ from .beads import (
     set_status,
     unset_metadata,
 )
+from .adapters.gate import run_root
+from .adapters.strategies import Strategy
+from .app import gate as gates
+from .app.state_text import decisions_text, memories_text
 from .core.failures import classify_agent
-from .core.text import one_line
+from .core.text import change_value_ok, one_line
 from .gitops import (
     RESULT_NAME,
     files_paths,
@@ -75,7 +75,6 @@ from .platform.util import (
     temp_env,
 )
 from .pool import pool_need
-from .state import decisions_text, memories_text
 from .store.questions import questions as question_repo
 
 GIT_CHECK_TIMEOUT_S = 30

@@ -2602,7 +2602,7 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
 
 
 def test_sibling_id_with_the_same_digits_does_not_hold_a_ticket():
-    from beads_orch.beads import open_descendants
+    from beads_orch.adapters.beads.bd import open_descendants
 
     issues = [{"id": "x.20", "status": "open"}, {"id": "x.2.1", "status": "closed"}]
     assert open_descendants("x.2", issues) == []
@@ -3908,7 +3908,7 @@ def test_unpause_replaces_non_dict_paused_section(workspace):
 
 def test_unpause_between_two_saves_of_a_running_loop_is_kept(workspace, monkeypatch):
     from beads_orch.platform.config import C
-    from beads_orch.state import load_state, save_state
+    from beads_orch.store.state import load_state, save_state
 
     ws = workspace()
     _seed_paused(ws, {"anthropic": _pause(timedelta(hours=2))})

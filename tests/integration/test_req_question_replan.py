@@ -9,7 +9,7 @@ import pytest
 
 from beads_orch import kinds, loop
 from beads_orch.platform.config import C
-from beads_orch.state import QUESTION_ROUTE_AT, load_state
+from beads_orch.store.state import QUESTION_ROUTE_AT, load_state
 from tests.e2e.test_flow import _state_ticket
 from tests.integration.test_agentcli import run_agentcli
 from tests.integration.test_req_question_triage import HEADER, TRIAGE

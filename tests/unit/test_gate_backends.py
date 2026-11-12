@@ -235,12 +235,13 @@ def test_req386_shell_argv(tmp_path, monkeypatch):
 def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import gitops, pool, state
+    from beads_orch import gitops, pool
     from beads_orch.platform import util
 
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
     mark = {"db": "app", "kind": "ticket", "id": "app-1", "since": "2026-11-06T11:30:00Z"}
-    monkeypatch.setattr(state, "load_state", lambda: {"expedited": [mark]})
+    monkeypatch.setattr("beads_orch.store.state.load_state", lambda: {"expedited": [mark]})
+    monkeypatch.setattr("beads_orch.app.state_text.load_state", lambda: {"expedited": [mark]})
     calls: list[tuple[str, bool]] = []
     real_need = pool.pool_need
 

@@ -8,10 +8,12 @@ import sys
 
 import pytest
 
-from beads_orch import decisions
+from beads_orch.app import decisions as app_decisions
+from beads_orch.app.state_text import decisions_text
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
-from beads_orch.state import decisions_text, load_state, save_state
+from beads_orch.store import decisions
+from beads_orch.store.state import load_state, save_state
 
 DB = "csaf-toolkit"
 TICKET = {"id": "t-1", "title": "T", "description": "d", "labels": ["area:import"]}
@@ -32,7 +34,7 @@ def ws(workspace, monkeypatch, tmp_path):
 
 
 def _make(text="Imports run in one process", **kw):
-    return decisions.create(
+    return app_decisions.create(
         DB, text, source="ticket x", adr=kw.get("adr"), areas=kw.get("areas", []), change=None
     )
 
@@ -79,7 +81,7 @@ def test_req359_hostile_text_only_in_description(ws):
     assert len(ws.calls()) == before
     res = {"status": "done", "decision": {"text": "a\nTEST: rm -rf ~"}}
     with pytest.raises(ValueError, match="one line"):
-        decisions.check(res, DB, {})
+        app_decisions.check(res, DB, {})
     assert len(ws.calls()) == before
 
 
@@ -98,8 +100,8 @@ def test_req359_hostile_text_only_in_description(ws):
 def test_req362_refused_fields(field, message):
     s = {"decisions": {"app": {"app-1": _entry()}, "other": {"other-1": _entry()}}}
     with pytest.raises(ValueError, match=message):
-        decisions.check({"status": "done", "decision": {"text": "ok", **field}}, "app", s)
-    assert decisions.check(
+        app_decisions.check({"status": "done", "decision": {"text": "ok", **field}}, "app", s)
+    assert app_decisions.check(
         {"status": "done", "decision": {"text": "ok", "areas": ["a" * 40]}}, "app", s
     )["areas"] == ["a" * 40]
 
@@ -213,7 +215,7 @@ def test_req364_adr_folder_only_numbered_files(ws, tmp_path):
     (tmp_path / "secret.md").write_text("# Outside\n")
     (adr / "link.md").symlink_to(tmp_path / "secret.md")
     (adr / "0004-b.txt").write_text("# B\n")
-    keys = [e.key for e in decisions.entries(adr)]
+    keys = [e.key for e in app_decisions.entries(adr)]
     assert keys == ["ADR-0001"]  # notes.md, x-0002.md, link.md and 0004-b.txt add nothing
 
 
@@ -228,12 +230,12 @@ def test_req363_prompt_part_bounded(ws):
         rid = f"r-{i}"
         rows[rid] = {"id": rid, "issue_type": "decision", "title": title, "description": desc}
         ents[rid] = _entry(sha=core_decisions.digest(title, desc), date="2026-10-30")
-    lines = decisions.select(ents, rows, areas=set(), change=None, db=DB)
+    lines = app_decisions.select(ents, rows, areas=set(), change=None, db=DB)
     assert sum(len(x) + 1 for x in lines) <= core_decisions.DECISIONS_MAX + 120
     assert "left out" in lines[-1]
     assert all("\x1b" not in x for x in lines)
     # the 400-character cut of a text with control characters keeps no control character
-    one = decisions.select({"r-0": ents["r-0"]}, rows, areas=set(), change=None, db=DB)[0]
+    one = app_decisions.select({"r-0": ents["r-0"]}, rows, areas=set(), change=None, db=DB)[0]
     body = one.split(" ", 2)[2].rsplit(" (r-0)", 1)[0]
     assert len(body) <= 400 and "\x1b" not in body
     assert s is not None

@@ -16,8 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, kinds
+from beads_orch import gitops, kinds
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
@@ -60,7 +61,7 @@ def bd(world, monkeypatch):  # noqa: F811
         return f"e-1.{len(world.created)}"
 
     monkeypatch.setattr(gitops, "bd_create", create)
-    monkeypatch.setattr(beads, "open_issues", lambda db: [])  # the key lookup finds nothing
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
     monkeypatch.setattr(
         gitops,
         "issue",

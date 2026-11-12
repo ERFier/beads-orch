@@ -7,7 +7,8 @@ import sys
 
 import pytest
 
-from beads_orch import beads, cli
+from beads_orch import cli
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import flowdef
 from beads_orch.core import flowdef as core_flowdef
 from beads_orch.platform import util

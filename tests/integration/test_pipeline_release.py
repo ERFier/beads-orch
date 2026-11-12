@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, pipeline, pool
+from beads_orch import gitops, pipeline, pool
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import events, reactions
 from beads_orch.app import gate as gates
 from beads_orch.platform import config as config_module

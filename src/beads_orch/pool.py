@@ -896,7 +896,7 @@ def gate_expedited(db: str, ticket: str) -> bool:
         return False
     try:
         from .app.admission import gate_marked
-        from .state import load_state
+        from .store.state import load_state
 
         return gate_marked(load_state(), db, ticket)
     except Exception:  # noqa: BLE001 - a state read never fails a gate

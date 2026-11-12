@@ -175,8 +175,8 @@ def _taking_flags(edge, rule):
     "edge", core_flowdef.engine_edges("change"), ids=lambda e: f"{e.frm}>{e.to}"
 )
 def test_req688_every_change_edge_is_taken_once(edge, monkeypatch, tmp_path):
-    from beads_orch import state
     from beads_orch.app import events
+    from beads_orch.store import state
 
     seen: list = []
     monkeypatch.setattr(C, "data", tmp_path, raising=False)

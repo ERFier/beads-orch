@@ -57,7 +57,7 @@ def test_req659_same_document(workspace):
 
 
 def test_req660_change_member(env, monkeypatch, capsys):  # noqa: F811
-    from beads_orch import cli, state
+    from beads_orch import cli
     from beads_orch.store.tickets import tickets as ticket_repo
 
     eid, branch, _ = _change(env)
@@ -66,7 +66,8 @@ def test_req660_change_member(env, monkeypatch, capsys):  # noqa: F811
     g(env.repo, "branch", "feature/m", branch)
     repo = ticket_repo(env.s)
     repo.put(repo.ticket(DB, member).evolve(branch="feature/m"))
-    monkeypatch.setattr(state, "load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.store.state.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.state_text.load_state", lambda: env.s)
     monkeypatch.setattr(cli, "load_state", lambda: env.s)
 
     cli.main(["--config", str(env.ws.sys / "orch.toml"), "graph", "--format", "json"])

@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import readmodel as builder
 from beads_orch.platform.config import all_dbs
 from beads_orch.services.flowview import Scope
@@ -117,8 +117,8 @@ def test_req658_graph_build_writes_nothing_and_takes_no_lock(env, monkeypatch): 
     before = json.dumps(env.s, sort_keys=True, default=str)
     files = sorted(p for p in env.ws.root.rglob("*") if p.is_file() and ".beads" not in p.parts)
     stamps = {p: p.stat().st_mtime_ns for p in files}
-    from beads_orch import state
     from beads_orch.platform import util
+    from beads_orch.store import state
 
     def refuse(*a, **k):
         raise AssertionError("a lock was taken")

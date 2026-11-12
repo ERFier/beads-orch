@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.services import archreview as ar
 
 

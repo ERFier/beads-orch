@@ -127,6 +127,51 @@ P2-13 sets `orch = "beads_orch.app.cli:main"`, and `__main__.py` imports from `a
 - After P2-7, the gate test of REQ-596 (no `update-ref` or `commit-tree` outside `adapters/git.py`) must name the `adapters/git` package instead of the file. The step changes that test together with the move.
 - No Feature is added: there is no new orch.toml setting.
 
+## Cut of P2-6
+
+Written 2026-11-12 from `scripts/layer_cut.py` on develop c3f75801. Every top-level name of the four modules, by target; names not listed under a module's other targets go to its main target (the first line).
+
+**`beads`** (775 lines in top-level names):
+
+- → `adapters.beads.bd`: `_run`, `all_issues`, `bd`, `bd_close`, `bd_create`, `bd_env`, `change_members`, `claim`, `claimed`, `closed_with_labels`, `comment_add`, `create_child`, `dep_add`, `depends_transitively`, `ensure_ticket`, `find_backlog`, `find_keyed`, `find_keyed_row`, `flaky_note`, `gc`, `has_label`, `issue`, `label_add`, `label_rm`, `list_issues`, `list_probe`, `memories`, `metadata_support`, `notes_append`, `open_blockers`, `open_issues`, `read_back_metadata`, `ready`, `recover_claim`, `reopen`, `set_assignee`, `set_metadata`, `set_parent`, `set_priority`, `set_role`, `set_status`, `show_many`, `title_set`, `unset_metadata`, `write_gate_command`, `FLAKY_DESC`, `FLAKY_HEADER`, `FLAKY_MAX_TESTS`, `FLAKY_NAME_MAX`, `FLAKY_TAIL_BYTES`, `GATE_KEY`, `GC_ARGV`, `GC_TIMEOUT_S`, `GcResult`, `HOLD_LABELS`, `METADATA_FLAGS`, `ORCH_KEY_PREFIX`, `READ_SUBCOMMANDS`, `RELEASE_AFTER_KEY`, `UNMERGED_LABELS`, `_CLAIMED_BY`, `_DATE`, `_FLAKY_FENCE`, `_FLAKY_FIXED`, `_FLAKY_LEGACY`, `_FLAKY_LINEBREAK`, `_FLAKY_SUMMARY`, `_SUB_RE`, `_cache`, `_cache_owner`, `_claim_logged`, `_count`, `_counting`, `_counts`, `_counts_guard`, `_db_lock`, `_db_locks`, `_db_locks_guard`, `_flaky_name`, `_flaky_parse`, `_flaky_render`, `_fresh_local`, `_fresh_reads`, `_held`, `_holds`, `_metadata_support`, `_no_claim_flag`, `_tree_bytes`, `blocks_ids`, `is_epic`, `key_part`, `label_value`, `labels`, `missing_metadata_flags`, `one`, `open_descendants`, `pass_cache`, `related`, `role_of`, `set_counting`, `take_counts`, `backup_bytes`, `store_bytes`
+- → `app.readmodel`: `find_db`
+- → `core.text`: `change_value_ok`
+
+**`shared`** (334 lines in top-level names):
+
+- → `store.shared`: `_branch_ok`, `_entry_of`, `write`, `HISTORY_KEEP`, `MAX_BYTES`, `METADATA_KEY`, `SHARED_FIELDS`, `_ALWAYS`, `_COUNTERS`, `_dump`, `_field_ok`, `_is_int`, `_last_written`, `_logged`, `_retry`, `_review_of`, `_unsupported`, `parse`, `record_of`, `review_of`
+- → `app.shared`: `adopt`, `migrate`
+- → `platform.instance`: `INSTANCE_RE`, `_cache`, `_read`, `instance_id`, `known_instance_id`
+
+**`state`** (934 lines in top-level names):
+
+- → `store.state`: `save_state`, `load_state`, `ID_GAP`, `ID_PREFIX_RE`, `IdNumber`, `PAUSE_HORIZON`, `PAUSE_STEPS_MAX`, `QUESTION_ROUTE_AT`, `STOP_CAUSES`, `_DICT_SECTIONS`, `_DROPPED_CATEGORIES`, `_FIELD_MERGED_SECTIONS`, `_ID_SET_FIELDS`, `_MALFORMED`, `_MISSING`, `_RUN_SECTIONS`, `_State`, `_WRITE_ONCE_FIELDS`, `_all_lists_ok`, `_aware`, `_field_report`, `_id_conflicts`, `_id_set_merges`, `_is_id_set`, `_item_key`, `_merge_fields`, `_merge_id_sets`, `_merge_lists`, `_merge_record_version`, `_merge_records`, `_merge_version`, `_pause_gen`, `_saver`, `_section`, `add_run`, `counted_top`, `current_job`, `flagged`, `flagged_dbs`, `is_new`, `normalise_question`, `pause_end`, `q_format`, `remove_run`, `run_dbs`, `runs`, `valid_approval`, `_entry_conflicts`, `_merge_list_key`, `_name`, `_names`, `_q_text`, `approval_of`, `dispatch_pause`, `pause_entries`, `q_clean`, `q_display`, `reserve_ids`
+- → `app.state_text`: `_decision_tree`, `add_pending_decision`, `memories_text`, `pending_decisions`, `decisions_text`, `_dbs_for`
+- → `core.text`: `OID_RE`, `clean_reason`
+- → `platform.statelock`: `_read_state_doc`, `_rewrite_state`, `_write_state_doc`, `take_remote_run`
+
+**`decisions`** (541 lines in top-level names):
+
+- → `store.decisions`: `_change_ok`, `entry_ok`, `load_map`, `register`, `ADR_RE`, `AREA_RE`, `_LINE_TEXT_MAX`, `_SHA_RE`, `_TEXT_MAX`, `_today`, `_warned`, `promote_change`, `registry`, `drop_change`, `state_of`
+- → `app.decisions`: `records`, `register_merged`, `supersede`, `_line`, `_text_of`, `accept`, `check`, `create`, `ensure_record`, `entries`, `import_entries`, `list_lines`, `retire`, `select`
+
+
+Why the cut differs from the plan's first sketch (Decision 4) and from ADR-0168's row "`shared` → `adapters/beads`":
+
+- **`shared` splits three ways.** `write`, `adopt` and `migrate` read ticket records through `store.tickets`, and adapters may not import store. The record format and `write` go to `store/shared.py`. The Beads reads of `adopt` and `migrate` go to `app/shared.py`. The instance id, which `beads` needs for every `bd` call, goes to `platform/instance.py`.
+- **`store.shared.write` gets its one Beads call passed in.** `app/shared.py` binds `beads.set_metadata` when it is imported, and every entry point imports it. Unbound, `write` logs once and keeps the keys for a retry; the shared record never stops the loop (ADR-0081 Decision 4).
+- **The state file's I/O goes to `platform/statelock.py`.** `_read_state_doc`, `_write_state_doc` and `_rewrite_state` sit next to the lock. `take_remote_run`, the remote-run counter the gate backends need, goes with them, which breaks the edge `adapters.gatebackends` → `state` without passing anything in.
+- **Pure names go to `core.text`.** `change_value_ok` (needed by the store's decision registry), `OID_RE` (needed by `adapters.reviewreq`) and `clean_reason` (needed by the state reader).
+- **`find_db` goes to `app.readmodel`.** It reads `store.tickets`; its callers are `cli` and `app.readmodel`.
+
+Edges broken in this step:
+
+- `state` → `beads`, `shared`: the Beads functions go to `app.state_text`, and the shared write is passed in.
+- `decisions` registry → `beads`: `change_value_ok` goes to core.
+- `adapters.gatebackends` → `state`: through `platform.statelock`.
+- `adapters.reviewreq` → `state`: `_read_approval` goes to `app.reviewreq`, `OID_RE` to core, and `key` is imported from `platform.config`.
+- `beads` → `shared`: through `platform.instance`.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

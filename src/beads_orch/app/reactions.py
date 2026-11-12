@@ -10,16 +10,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import state
 from ..adapters.notify import event as notify_event
 from ..adapters.notify import safe, ticket_text
 from ..adapters.specs import repo_format
+from ..core import text as core_text
 from ..core.dispatch import check_change_name
 from ..core.events import Event
 from ..core.units import ReleaseTrigger, UnitKind
 from ..platform import journal as journal_log
+from ..platform import statelock
 from ..platform.config import C, base_of, key
 from ..platform.util import log, parse_time, utc_z
+from ..store import state
 from ..store.runs import runs
 from . import archreview, debt
 
@@ -31,7 +33,7 @@ def _write(db: str, source: str, after: str | None) -> None:
         runs(doc).add_trigger(ReleaseTrigger(db, source, after, ""), once=True)
         return doc
 
-    state._rewrite_state(apply, "release-trigger")
+    statelock._rewrite_state(apply, "release-trigger")
 
 
 def release_trigger(event: Event) -> None:
@@ -199,7 +201,7 @@ def _request(db: str, name: str, commit: str) -> None:
             written[0] = True
         return doc
 
-    state._rewrite_state(apply, "follow-up")
+    statelock._rewrite_state(apply, "follow-up")
     if written[0]:
         log(f"follow-up: {name} requested at {commit[:12]}")
 
@@ -220,7 +222,7 @@ def _mark_due(db: str, run: str, tag: str | None) -> None:
                     rec["tag"] = tag
         return doc
 
-    state._rewrite_state(apply, "follow-up")
+    statelock._rewrite_state(apply, "follow-up")
 
 
 def follow_up(event: Event) -> None:
@@ -246,7 +248,7 @@ def follow_up(event: Event) -> None:
         return
     commit = getattr(event, "commit", "")
     if getattr(event, "target", "") != base_of(db) or not (
-        isinstance(commit, str) and state.OID_RE.fullmatch(commit)
+        isinstance(commit, str) and core_text.OID_RE.fullmatch(commit)
     ):
         return
     if not _lists_follow_up(db):

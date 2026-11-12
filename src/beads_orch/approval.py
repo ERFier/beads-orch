@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
 from .adapters.beads import tracker
-from .beads import all_issues, labels
+from .adapters.beads.bd import all_issues, labels
 from .core.approval import (
     _OBJECT_ID,
     FACTORS,

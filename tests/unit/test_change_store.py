@@ -17,9 +17,9 @@ from beads_orch.core.units import (
     UnitRef,
 )
 from beads_orch.platform.config import C
-from beads_orch.state import load_state, save_state
 from beads_orch.store._fields import _LOGGED
 from beads_orch.store.changes import changes
+from beads_orch.store.state import load_state, save_state
 
 DB = "db"
 CHANGE = "openspec/changes/x"
@@ -345,7 +345,8 @@ def test_req609_change_merge_finished(st):
 def test_req687_entry_nodes(monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import beads, candidates, gitops
+    from beads_orch import candidates, gitops
+    from beads_orch.adapters.beads import bd as beads
     from beads_orch.app import events as app_events
     from beads_orch.app import specs
     from beads_orch.core.units import RankingRecord

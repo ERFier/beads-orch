@@ -6,10 +6,11 @@ import json
 
 import pytest
 
-from beads_orch import decisions
+from beads_orch.app import decisions as app_decisions
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
-from beads_orch.state import load_state
+from beads_orch.store import decisions
+from beads_orch.store.state import load_state
 
 SHA = "a" * 64
 
@@ -194,10 +195,10 @@ def _check(field, reason):
     res = {"status": "done"} if field is None else {"status": "done", "decision": field}
     s = {"decisions": _sup()}
     if reason is None or isinstance(reason, dict):
-        assert decisions.check(res, "app", s) == reason
+        assert app_decisions.check(res, "app", s) == reason
         return
     with pytest.raises(ValueError) as e:
-        decisions.check(res, "app", s)
+        app_decisions.check(res, "app", s)
     assert str(e.value).startswith(reason)
 
 
@@ -236,23 +237,23 @@ def test_req363_select(case):
     rows["c"]["description"] = "edited"  # changed since it was recorded
     ents["b"]["adr"] = None
     if case == "no-adr":
-        lines = decisions.select({k: ents[k] for k in "abefg"}, rows, **kw)
+        lines = app_decisions.select({k: ents[k] for k in "abefg"}, rows, **kw)
         assert [ln.rsplit("(", 1)[1] for ln in lines] == ["b)", "a)", "e)"]
         assert lines[1] == f"- 2026-10-01 {long.strip()[:400]} (a)"
         assert len(long.strip()[:400]) == 400
     elif case == "area":
         rows["c"]["description"] = "Text c\n\nSource: x"
         ents["c"]["sha"] = core_decisions.digest("c", rows["c"]["description"])
-        lines = decisions.select({k: ents[k] for k in "cd"}, rows, **kw)
+        lines = app_decisions.select({k: ents[k] for k in "cd"}, rows, **kw)
         assert lines == ["- 2026-10-03 [ADR-0001] Text c (c)"]
     elif case == "control":
         rows["a"]["description"] = ("word\x1b[31m " * 120) + "\n\nSource: x"
         ents["a"]["sha"] = core_decisions.digest("a", rows["a"]["description"])
-        (line,) = decisions.select({"a": ents["a"]}, rows, **kw)
+        (line,) = app_decisions.select({"a": ents["a"]}, rows, **kw)
         body = line.split(" ", 2)[2].rsplit(" (a)", 1)[0]
         assert 0 < len(body) <= 400 and "\x1b" not in body
     else:
-        lines = decisions.select(ents, rows, **{**kw, "areas": set()}, limit=60)
+        lines = app_decisions.select(ents, rows, **{**kw, "areas": set()}, limit=60)
         assert lines[-1] == "- (2 more decisions left out; orch decisions list --repo db)"
         assert sum(len(ln) + 1 for ln in lines[:-1]) <= 60
 
@@ -262,9 +263,9 @@ def test_req372_select_leaves_out_retired():
     entry = _entry(
         rows, "x-1", adr=None, areas=[], retired={"date": "2026-10-30", "reason": "Same rule"}
     )
-    assert decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db") == []
+    assert app_decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db") == []
     del entry["retired"]
-    assert len(decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db")) == 1
+    assert len(app_decisions.select({"x-1": entry}, rows, areas=set(), change=None, db="db")) == 1
 
 
 @pytest.mark.parametrize(
@@ -274,7 +275,8 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
     import hashlib
     from types import SimpleNamespace
 
-    monkeypatch.setattr(decisions, "_today", lambda: "2026-10-30")
+    monkeypatch.setattr("beads_orch.store.decisions._today", lambda: "2026-10-30")
+    monkeypatch.setattr("beads_orch.app.decisions._today", lambda: "2026-10-30")
     if case == "folder":
         (tmp_path / "0015-first.md").write_text("intro\n# Strategies\n# Later\n")
         (tmp_path / "README.md").write_text("# Ignored\n")
@@ -285,15 +287,15 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
             calls.append((args, kw))
             return SimpleNamespace(stdout="2026-10-20\n")
 
-        monkeypatch.setattr(decisions, "git", git)
-        assert decisions.entries(tmp_path) == [
+        monkeypatch.setattr(app_decisions, "git", git)
+        assert app_decisions.entries(tmp_path) == [
             core_decisions.Entry(
                 "ADR-0015", "2026-10-20", "ADR-0015", f"Strategies see {tmp_path / '0015-first.md'}"
             )
         ]
         assert calls == [(("log", "-1", "--format=%cs", "--", "0015-first.md"), {"cwd": tmp_path})]
-        monkeypatch.setattr(decisions, "git", lambda *a, **kw: SimpleNamespace(stdout=""))
-        assert decisions.entries(tmp_path)[0].date == "2026-10-30"
+        monkeypatch.setattr(app_decisions, "git", lambda *a, **kw: SimpleNamespace(stdout=""))
+        assert app_decisions.entries(tmp_path)[0].date == "2026-10-30"
         return
     path = tmp_path / "log.md"
     if case in ("invalid-date", "invalid-adr"):
@@ -301,16 +303,16 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
             "- 2026-02-30 [ADR-0014] Valid text\n" if case == "invalid-date" else "unused"
         )
         entry = (
-            decisions.entries(path)[0]
+            app_decisions.entries(path)[0]
             if case == "invalid-date"
             else core_decisions.Entry("ADR-1000000", "2026-10-30", "ADR-1000000", "Valid text")
         )
         assert entry.date == "2026-10-30"
         calls = []
-        monkeypatch.setattr(decisions, "create", lambda *a, **kw: calls.append(a))
+        monkeypatch.setattr(app_decisions, "create", lambda *a, **kw: calls.append(a))
         if case == "invalid-date":
             entry = core_decisions.Entry(entry.key, "2026-02-30", entry.adr, entry.text)
-        assert decisions.import_entries({}, "db", [entry], [], False, str(path)) == 2
+        assert app_decisions.import_entries({}, "db", [entry], [], False, str(path)) == 2
         assert entry.key in capsys.readouterr().err
         assert not calls
         return
@@ -319,7 +321,7 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
         "# Skipped\nnot a decision\n- 2026-10-12 [ADR-0014] Single-repo mode\n"
         "- 2026-10-20 Dated\n- " + text + "\n"
     )
-    got = decisions.entries(path)
+    got = app_decisions.entries(path)
     key = "log:" + hashlib.sha256(text.encode()).hexdigest()[:12]
     assert got == [
         core_decisions.Entry("ADR-0014", "2026-10-12", "ADR-0014", "Single-repo mode"),
@@ -329,7 +331,7 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
         core_decisions.Entry(key, "2026-10-30", None, text.replace("\x1b", "?")),
     ]
     if case == "dash":
-        assert decisions.import_entries({}, "db", got[-1:], [], False, str(path)) == 2
+        assert app_decisions.import_entries({}, "db", got[-1:], [], False, str(path)) == 2
         assert key in capsys.readouterr().err
 
 
@@ -347,7 +349,7 @@ def test_req357_no_agent_command(st, monkeypatch, capsys, action):
         monkeypatch.setattr(C, "path", st / "orch.toml", raising=False)
         monkeypatch.setattr(cli, "own_agent_workspace", lambda _: True)
         calls = []
-        monkeypatch.setattr(decisions.beads, "bd", lambda *a, **kw: calls.append(a))
+        monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", lambda *a, **kw: calls.append(a))
 
         def forbidden():
             pytest.fail("state or plugins accessed before agent refusal")
@@ -402,7 +404,7 @@ def test_req371_retire_refused_in_agent_run_for_every_shape(st, monkeypatch, cap
     monkeypatch.setattr(C, "path", st / "orch.toml", raising=False)
     monkeypatch.setattr(cli, "own_agent_workspace", lambda _: True)
     calls = []
-    monkeypatch.setattr(decisions.beads, "bd", lambda *a, **kw: calls.append(a))
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", lambda *a, **kw: calls.append(a))
 
     def forbidden():
         pytest.fail("state or plugins accessed before agent refusal")

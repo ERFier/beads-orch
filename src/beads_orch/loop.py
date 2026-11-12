@@ -18,11 +18,28 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from . import approval, archive, beads, candidates, gitops, kinds, pipeline, pool, progress, shared  # noqa: F401 - register the built-in kinds
+from . import approval, archive, candidates, gitops, kinds, pipeline, pool, progress  # noqa: F401 - register the built-in kinds
 from .adapters import containers  # noqa: F401 - register the built-in kinds
 from .adapters import reviewreq as adapters_reviewreq
 from .adapters import specs as adapters_specs
+from .adapters.beads import bd as beads  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
+from .adapters.beads.bd import (
+    HOLD_LABELS,
+    bd_close,
+    has_label,
+    is_epic,
+    issue,
+    label_add,
+    label_rm,
+    labels,
+    open_blockers,
+    open_descendants,
+    open_issues,
+    ready,
+    role_of,
+    set_status,
+)
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import provider_of
@@ -40,26 +57,11 @@ from .app import events as app_events
 from .app import merge as app_merge
 from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates
 from .app.admission import facts as admission_facts
-from .beads import (
-    HOLD_LABELS,
-    bd_close,
-    has_label,
-    is_epic,
-    issue,
-    label_add,
-    label_rm,
-    labels,
-    open_blockers,
-    open_descendants,
-    open_issues,
-    ready,
-    role_of,
-    set_status,
-)
+from .app.shared import adopt, migrate
 from .core import approval as core_approval
 from .core import dispatch
 from .core.admission import StartRequest
-from .core.text import one_line
+from .core.text import clean_reason, one_line
 from .core.units import PendingReview, UnitKind
 from .gitops import (
     change_epic,
@@ -98,14 +100,17 @@ from .platform.config import (
     role_tools,
 )
 from .platform.hooks import KINDS, Feature, emit, load_plugins, register_feature
+from .platform.instance import INSTANCE_RE, instance_id
+from .platform.statelock import _rewrite_state
 from .platform.util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 from .services.admission import AdmissionFacts, Drain, Wip, gate_waits_text
-from .shared import INSTANCE_RE, adopt, instance_id, migrate
-from .state import (
-    _rewrite_state,
+from .store import shared  # noqa: F401 - register the built-in kinds
+from .store.changes import changes as change_repo
+from .store.questions import questions as question_repo
+from .store.ranking import ranking as ranking_repo
+from .store.state import (
     add_run,
     approval_of,
-    clean_reason,
     current_job,
     dispatch_pause,
     load_state,
@@ -115,9 +120,6 @@ from .state import (
     save_state,
     valid_approval,
 )
-from .store.changes import changes as change_repo
-from .store.questions import questions as question_repo
-from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
 

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch.state import flagged
+from beads_orch.store.state import flagged
 
 REPO = "csaf-toolkit"
 RELEASE = (

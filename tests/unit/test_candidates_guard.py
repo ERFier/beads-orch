@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import beads, candidates
+from beads_orch import candidates
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.core import candidates as core_candidates
 
 from .ranking_view import record

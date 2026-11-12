@@ -8,7 +8,7 @@ from beads_orch import gitops
 from beads_orch.adapters import notify, reviewreq
 from beads_orch.app import reviewreq as rr
 from beads_orch.platform import hooks
-from beads_orch.state import approval_of
+from beads_orch.store.state import approval_of
 from beads_orch.store.tickets import tickets as ticket_repo
 
 DB = "db"

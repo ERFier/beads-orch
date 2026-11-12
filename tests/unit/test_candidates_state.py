@@ -10,9 +10,9 @@ from beads_orch import candidates as cand
 from beads_orch import gitops
 from beads_orch.core import candidates
 from beads_orch.platform.config import C
-from beads_orch.state import load_state, save_state
 from beads_orch.store import ranking
 from beads_orch.store.ranking import ranking as ranking_repo
+from beads_orch.store.state import load_state, save_state
 
 from .ranking_view import record, view
 
@@ -333,7 +333,7 @@ def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
 
 
 def test_req146_b_candidates_joins_dict_sections():
-    from beads_orch import state
+    from beads_orch.store import state
 
     assert "candidates" in state._DICT_SECTIONS
 

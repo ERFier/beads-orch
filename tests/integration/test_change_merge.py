@@ -230,10 +230,11 @@ def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
     ticket_repo(e.s).put(ticket_repo(e.s).ticket("db", "epic").evolve(decision={"text": "d"}))
     seen = []
     monkeypatch.setattr(
-        gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])) or a[2]
+        "beads_orch.app.decisions.ensure_record", lambda *a: seen.append(("ensure", a[1])) or a[2]
     )
     monkeypatch.setattr(
-        gitops.decisions, "register_merged", lambda s, db, tid, st, scope, tgt: seen.append(scope)
+        "beads_orch.app.decisions.register_merged",
+        lambda s, db, tid, st, scope, tgt: seen.append(scope),
     )
     assert gitops.do_merge("db", "epic", e.s)[0] is gate_ok
     assert seen == ([("ensure", "epic"), "base"] if gate_ok else [("ensure", "epic")])

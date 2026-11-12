@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+import beads_orch.adapters.beads.bd as beads  # noqa: F401  (register features before fixtures snapshot them)
 import beads_orch.app.reviewreq  # noqa: F401
-import beads_orch.beads  # noqa: F401  (register features before fixtures snapshot them)
 import beads_orch.kinds  # noqa: F401
 import beads_orch.platform.layers  # noqa: F401
 from beads_orch import doctor

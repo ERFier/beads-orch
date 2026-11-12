@@ -949,7 +949,7 @@ KNOWN_SITES: KnownSites = {
         ("role:", "awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"),
         "puts back the guarded labels an agent changed; configured approval labels join them",
     ),
-    ("beads", "create_child"): (
+    ("bd", "create_child"): (
         ("role:", "review", "change:"),
         "the labels are the caller's list: a role, `review` and the change label",
     ),
@@ -990,7 +990,7 @@ KNOWN_SITES: KnownSites = {
         "the security review ticket gets the change label",
     ),
     ("specs", "_change_ticket"): (("change:",), "the change ticket gets `change:<name>`"),
-    ("state", "add_pending_decision"): (("change:",), "the decision ticket joins the change"),
+    ("state_text", "add_pending_decision"): (("change:",), "the decision ticket joins the change"),
 }
 
 # Names a LABEL-named constant holds that are not Beads labels: module -> names.
@@ -1063,14 +1063,14 @@ def test_req307_label_reference() -> None:
 
 #: Layer modules that only pass labels on: the Beads adapter's writes, the merge service's
 #: label removal for its caller, and the question store's keyed create.
-LABEL_PASS_THROUGH = frozenset({"adapters/beads.py", "app/merge.py", "app/questions.py"})
+LABEL_PASS_THROUGH = frozenset({"app/merge.py", "app/questions.py"})  # and every __init__.py
 
 
 def test_req308_labels_match_code() -> None:
     scan = scan_dir(CODE, KNOWN_SITES)
     # every module of a layer folder (ADR-0168), under its own name, except the pass-through
     # modules: they forward labels their callers chose, so no literal is theirs to check
-    for file in sorted(CODE.glob("*/*.py")):
+    for file in sorted(CODE.glob("*/**/*.py")):  # subpackages too (adapters/beads/)
         rel = file.relative_to(CODE).as_posix()
         if file.name != "__init__.py" and rel not in LABEL_PASS_THROUGH:
             scan_text(file.read_text(encoding="utf-8"), file.stem, KNOWN_SITES, scan)

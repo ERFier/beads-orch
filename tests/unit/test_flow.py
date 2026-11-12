@@ -8,12 +8,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from beads_orch import state
 from beads_orch.app import dispatch as app_dispatch
 from beads_orch.app.admission import count_wip
 from beads_orch.app.dispatch import order, stage, trees
 from beads_orch.core import dispatch
 from beads_orch.core.dispatch import STAGES, Candidate
+from beads_orch.store import state
 from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)

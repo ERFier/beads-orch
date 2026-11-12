@@ -12,7 +12,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
-from beads_orch.state import IdNumber
+from beads_orch.store.state import IdNumber
 
 
 @pytest.fixture

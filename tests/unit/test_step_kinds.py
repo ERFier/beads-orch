@@ -8,7 +8,7 @@ from beads_orch import agents as _agents
 from beads_orch.app import events, reactions
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
-from beads_orch.state import load_state, save_state
+from beads_orch.store.state import load_state, save_state
 
 
 @pytest.fixture(autouse=True)

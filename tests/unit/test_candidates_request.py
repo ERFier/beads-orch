@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import beads
 from beads_orch import candidates as cand
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.platform.config import C
 
 NOW = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)

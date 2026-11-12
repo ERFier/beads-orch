@@ -11,9 +11,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, loop, pool, state
+from beads_orch import cli, loop, pool
 from beads_orch.platform import schedule
 from beads_orch.platform.config import C
+from beads_orch.store import state
 
 REPO = "csaf-toolkit"
 BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
