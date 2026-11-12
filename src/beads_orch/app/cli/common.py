@@ -41,6 +41,7 @@ QUEUE_REASONS = {
     "provider-paused": "provider paused",
     "sub-tickets": "open sub-tickets",
     "change-held": "change held",
+    "plan-running": "created by the running plan or replan",
     "change-slot": "waiting for a change slot",
     "drain": "drain",
     "ancestor-running": "waiting for the running job of",

@@ -20,8 +20,9 @@ from ...platform.config import (
     C,
 )
 from ...platform.hooks import KINDS
-from ...platform.util import log
+from ...platform.util import log, utc_z
 from ...store.state import (
+    add_plan_hold,
     add_run,
     current_job,
     load_state,
@@ -76,6 +77,12 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = Fal
                 **({"new": True} if new else {}),
             },
         )
+        hold_kind = C.roles[role].get("kind")
+        if hold_kind in ("plan", "replan"):
+            # the tickets this run creates wait until its result is applied (psvkl)
+            from ..kinds.plan import plan_hold_anchors
+
+            add_plan_hold(s, db, i["id"], utc_z(), plan_hold_anchors(db, i["id"], hold_kind))
         save_state(s)
         current_job.set(job_id)
         rc = C.roles[role]
