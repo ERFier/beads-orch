@@ -29,6 +29,7 @@ from ..adapters import gate as gate_adapter
 from ..adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
 from ..adapters.beads import bd as beads
 from ..adapters.beads import tracker
+from ..adapters.git.ops import _tree_file
 from ..adapters.strategies import Strategy
 from ..platform import agent_env, confkeys, journal, secrets
 from ..platform.config import (
@@ -64,6 +65,7 @@ from ..platform.util import (
     sh,
     temp_usage,
 )
+from ..services import sizebudget
 from .pipeline import run as _pipeline  # noqa: F401  (registers the built-in features)
 
 STATUSES = ("ok", "warn", "fail")
@@ -1556,6 +1558,53 @@ def _flaky_debt(ctx: Context) -> list[Result]:
     ]
 
 
+def _size_budget(ctx: Context) -> list[Result]:
+    """A repo's size budget can run: the journal is on and the file parses at the base tip.
+
+    The budget file is agent-written repo content: it is read as one regular blob at the base
+    branch tip (ADR-0150) and parsed by the size-budget service, never trusted further (ADR-0169).
+    """
+    db = _item(ctx)
+    rel = _cfg(ctx).repos[db].get("size_budget")
+    if rel is None:
+        return [Result("ok", "no size budget")]
+    base = base_of(db)
+    warns: list[Result] = []
+    if not _cfg(ctx).general.get("journal", True):
+        warns.append(
+            Result(
+                "warn",
+                "size_budget is set but the journal is off; the size-debt check has no data",
+                f"set [general] journal = true or remove size_budget from [repos.{db}]",
+            )
+        )
+    kind, text = _tree_file(repo_path(db), f"refs/heads/{base}", rel)
+    if kind != "text":
+        why = "absent" if kind == "absent" else "not a regular file"
+        warns.append(
+            Result(
+                "warn",
+                f"size_budget file {rel} is {why} at the tip of {base} in repo {db}",
+                f"commit {rel} to {base} or remove size_budget from [repos.{db}]",
+            )
+        )
+    else:
+        try:
+            sizebudget.parse(text or "")
+        except ValueError as exc:
+            warns.append(
+                Result(
+                    "warn",
+                    f"size_budget file {rel} at the tip of {base} in repo {db} does not parse: "
+                    f"{_clean(str(exc), 200)}",
+                    f"fix {rel} on {base} or remove size_budget from [repos.{db}]",
+                )
+            )
+    if warns:
+        return warns
+    return [Result("ok", f"size budget {rel} parses at the tip of {base}")]
+
+
 def _review_requests(ctx: Context) -> list[Result]:
     """Local setup of `[repos.<db>.review_requests]`; with --live also the remote and access.
 
@@ -2051,6 +2100,12 @@ _BUILTINS: tuple[Check, ...] = (
         "repo",
         _flaky_debt,
         doc="A repo's flaky-debt check has journal and rerun data.",
+    ),
+    Check(
+        "size-budget",
+        "repo",
+        _size_budget,
+        doc="A repo's size budget has journal data and parses at its base branch tip.",
     ),
     Check(
         "review-requests",
