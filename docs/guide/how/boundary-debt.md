@@ -3,7 +3,7 @@ Features: `boundary-debt`
 
 ## What it does
 
-Keeps the layer boundaries of a repo from eroding unnoticed. The repo owns a boundary budget file; the detector compares the violations of the layer import rules with it. It is off until you set `boundary_budget`, and it is a detector of the [debt framework](debt.md).
+Planned: keeps the layer boundaries of a repo from eroding unnoticed. The repo owns a boundary budget file; the detector will compare the violations of the layer import rules with it. It is off unless `boundary_budget` is set, and it will be a detector of the [debt framework](debt.md). The detector is not implemented yet; setting the keys only configures them.
 
 ## When it acts
 
