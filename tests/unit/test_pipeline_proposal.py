@@ -182,7 +182,9 @@ def propose_env(monkeypatch):
         lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
     monkeypatch.setattr(
-        propose, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+        propose,
+        "_proposal_target",
+        lambda ctx, b: ("openspec", "openspec/changes/b-1", "true", "b-1"),
     )
     monkeypatch.setattr(
         "beads_orch.app.pipeline.run.issue", lambda db, tid: _issue(int(tid[2:]), id=tid)
@@ -585,3 +587,56 @@ def test_req626_proposal_states_through_a_run(propose_env, monkeypatch):
     monkeypatch.setattr(propose, "_proposal_state", lambda c: "merged")
     assert propose._propose(ctx).state == "done"
     assert states() == [("ct-1.1", ProposalState.OPEN), ("ct-1.1", ProposalState.PROPOSED)]
+
+
+def _holders(history=(), parked=(), in_flight=(), proposal=None):
+    return SimpleNamespace(
+        history=[SimpleNamespace(change=c) for c in history],
+        parked_proposals=[SimpleNamespace(proposal=SimpleNamespace(change=c)) for c in parked],
+        in_flight=[SimpleNamespace(name=n) for n in in_flight],
+        proposal=SimpleNamespace(change=proposal) if proposal else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("folders", "archived", "holders", "reused", "want"),
+    [
+        (set(), set(), _holders(), False, "again"),
+        ({"again"}, set(), _holders(), False, None),  # never proposed: the folder fails it
+        ({"again"}, set(), _holders(), True, "again-2"),
+        (set(), {"again"}, _holders(), True, "again-2"),  # a dated archive entry
+        (set(), {"again"}, _holders(parked=["again-2"]), True, "again-3"),
+        (set(), {"again"}, _holders(in_flight=["again-2"]), True, "again-3"),
+        (set(), {"again"}, _holders(history=["again", "again-2"]), True, "again-3"),
+        ({"again", "again-2"}, set(), _holders(), True, "again-3"),
+    ],
+)
+def test_change_name_of_a_reused_batch_collides_with_nothing(
+    monkeypatch, folders, archived, holders, reused, want
+):
+    monkeypatch.setattr(propose, "_folder_exists", lambda db, f: f.rsplit("/", 1)[-1] in folders)
+    monkeypatch.setattr(propose, "change_archived", lambda db, n: n in archived)
+    reserved = propose._reserved_names(holders)
+    assert (
+        propose._change_name("sys", "openspec", "again", reused=reused, reserved=reserved) == want
+    )
+
+
+def test_reserved_names_cover_every_holder():
+    rec = _holders(["h"], ["p"], ["f"], "cur")
+    assert propose._reserved_names(rec) == {"h", "p", "f", "cur"}
+
+
+def test_a_reused_batch_gets_its_change_epic_label_and_title(propose_env, monkeypatch):
+    env = propose_env
+    monkeypatch.setattr(
+        propose,
+        "_proposal_target",
+        lambda ctx, b: ("openspec", "openspec/changes/b-1-2", "true", "b-1-2"),
+    )
+    propose._propose(env.ctx(env.entry))
+    title, desc, lbls, parent, itype = env.created[0]
+    assert (title, lbls, itype) == ("Change b-1-2", ["change:b-1-2"], "epic")
+    assert "b-1-2" in desc and "b-1" in desc
+    assert env.entry["proposal"]["change"] == "b-1-2" and env.entry["batch"] == "b-1"
+    assert env.children == [("Propose b-1", "ct-1")]

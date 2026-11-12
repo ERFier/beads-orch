@@ -395,6 +395,24 @@ def parked_drop_reason(db: str, x: dict) -> str | None:
     return None
 
 
+def change_archived(db: str, change: str) -> bool:
+    """True when base holds a dated archive folder of an OpenSpec change of this name.
+
+    Any failure to read the base counts as "not archived".
+    """
+    try:
+        ref = f"refs/heads/{base_of(db)}"
+        out = git("ls-tree", "--name-only", ref, "--", _ARCHIVE, cwd=repo_path(db), check=False)
+    except Exception:  # noqa: BLE001 - an unreadable base means "not archived"
+        return False
+    if out.returncode != 0:
+        return False
+    return any(
+        re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}}-{re.escape(change)}", line.rsplit("/", 1)[-1])
+        for line in out.stdout.splitlines()
+    )
+
+
 def _batch_skip(
     db: str, batch: dict, where: dict, proposed: Iterable[ProposalRecord], *, live: bool
 ) -> str | None:

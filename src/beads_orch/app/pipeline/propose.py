@@ -81,6 +81,7 @@ from .run import (
     _prune_in_flight,
     _run_closed,
     _step_event,
+    change_archived,
     next_batch,
     next_choice,
     parked_drop_reason,
@@ -252,23 +253,52 @@ def _folder_exists(db: str, folder: str) -> bool:
     return out.returncode == 0 and bool(out.stdout.strip())
 
 
-def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str] | Outcome:
-    """The format, folder and validation command of a proposal, or the failure."""
+def _reserved_names(rec: RunRecord) -> set[str]:
+    """Change names held by an earlier, parked or in-flight proposal of this repo."""
+    names = {p.change for p in rec.history}
+    names.update(x.proposal.change for x in rec.parked_proposals if x.proposal is not None)
+    names.update(x.name for x in rec.in_flight)
+    if rec.proposal is not None and rec.proposal.change:
+        names.add(rec.proposal.change)
+    return names
+
+
+def _change_name(db: str, fmt: str, batch: str, *, reused: bool, reserved: set[str]) -> str | None:
+    """The change name of a batch: the batch name, or, for a batch proposed before, the first
+    `<batch>-<n>` with no folder on base, no dated archive entry (OpenSpec) and no holder among
+    `reserved`. A batch never proposed keeps its name and fails when the folder exists."""
+    for n in range(1, 100 if reused else 2):
+        suffix = "" if n == 1 else f"-{n}"
+        name = batch[: 40 - len(suffix)] + suffix
+        folder = f"openspec/changes/{name}" if fmt == "openspec" else f"specs/{name}"
+        if _folder_exists(db, folder):
+            continue
+        if reused and (name in reserved or (fmt == "openspec" and change_archived(db, name))):
+            continue
+        return name
+    return None
+
+
+def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str, str] | Outcome:
+    """The format, folder, validation command and change name of a proposal, or the failure."""
     db = ctx.db
     fmt = repo_format(db)
     if fmt is None:
         return Outcome("fail", f"no OpenSpec or Spec Kit layout in {db}")
-    folder = f"openspec/changes/{batch}" if fmt == "openspec" else f"specs/{batch}"
-    if _folder_exists(db, folder):
-        return Outcome("fail", f"{folder} exists on {base_of(db)}")
+    reused = any(p.batch == batch for p in ctx.record.history)
+    change = _change_name(db, fmt, batch, reused=reused, reserved=_reserved_names(ctx.record))
+    base_folder = f"openspec/changes/{batch}" if fmt == "openspec" else f"specs/{batch}"
+    if change is None:
+        return Outcome("fail", f"{base_folder} exists on {base_of(db)}")
+    folder = f"openspec/changes/{change}" if fmt == "openspec" else f"specs/{change}"
     template = ctx.cfg.get("validate_command")
     if fmt == "speckit" and template == C_DEFAULT_VALIDATE:
         return Outcome("fail", "validate_command is needed for Spec Kit proposals")
     try:
-        cmd = render(str(template), {"change": batch})
+        cmd = render(str(template), {"change": change})
     except ValueError as ex:
         return Outcome("fail", str(ex))
-    return fmt, folder, cmd
+    return fmt, folder, cmd, change
 
 
 def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
@@ -277,7 +307,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     target = _proposal_target(ctx, batch)
     if isinstance(target, Outcome):
         return target
-    fmt, folder, cmd = target
+    fmt, folder, cmd, change = target
     ranks = ranking_repo(ctx.s).ranking()
     ranked = next((b for b in thaw(ranks.batches) if b["name"] == batch), None)
     if ranked is None:
@@ -329,16 +359,16 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     if change_ticket is None:
         # Candidate text stays out of the description, which must hold no `Spec:`/`TEST:` line.
         desc = (
-            f"The change ticket of batch {batch}: pipeline run {run}, "
+            f"The change ticket of change {change} (batch {batch}): pipeline run {run}, "
             f"spec folder {folder}.\nCandidates: {', '.join(linkable) or 'none'}."
         )
         try:
             change_ticket = ensure_ticket(
                 db,
                 f"change:{run}:{batch}",
-                f"Change {batch}",
+                f"Change {change}",
                 desc,
-                [f"change:{batch}"] if change_value_ok(batch) else [],
+                [f"change:{change}"] if change_value_ok(change) else [],
                 flags.first_priority(
                     carry_policy.CHANGE_TICKET,
                     carry_policy.Parent(None),
@@ -399,7 +429,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         repo.put(repo.ticket(db, tid).evolve(human_approval="approve-proposal"))
     ctx.record = rec.proposed(
         ProposalRecord(
-            change=batch,
+            change=change,
             ticket=tid,
             folder=folder,
             candidates=tuple(kept),
