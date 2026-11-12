@@ -4,9 +4,9 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 ## 1. Decision record and tooling
 
-- [ ] 1.1 Decision record: ADR-0168 is the record and stays unedited. Record the refinements of design Decision 4 (`pool` → platform, `agentcli` → app, the `state` and `decisions` splits) as notes on tickets `beads-orch-gvnro.6`, `.8` and `.9`. Verified by `bd show` of each ticket.
-- [ ] 1.2 Add `scripts/layer_cut.py`, the dependency classifier of design Decision 2. It reports each top-level name with the outer modules it reaches transitively, and whether it starts a process. Verified by a unit test in `tests/unit` on a small fixture module, plus ruff and mypy.
-- [ ] 1.3 Add the layer test of REQ-722 in report-only form: it lists modules outside the layers and reads the legacy list as allowed. Verified by a unit test that fails for a fixture `extra.py` (tests/unit).
+- [x] 1.1 Decision record: ADR-0168 is the record and stays unedited. Record the refinements of design Decision 4 (`pool` → platform, `agentcli` → app, the `state` and `decisions` splits) as notes on tickets `beads-orch-gvnro.6`, `.8` and `.9`. Verified by `bd show` of each ticket.
+- [x] 1.2 Add `scripts/layer_cut.py`, the dependency classifier of design Decision 2. It reports each top-level name with the outer modules it reaches transitively, and whether it starts a process. Verified by a unit test in `tests/unit` on a small fixture module, plus ruff and mypy.
+- [x] 1.3 Add the layer test of REQ-722 in report-only form: it lists modules outside the layers and reads the legacy list as allowed. Verified by a unit test that fails for a fixture `extra.py` (tests/unit).
 
 ## 2. P2-6: beads, shared, state, decisions (beads-orch-gvnro.6)
 
