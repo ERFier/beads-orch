@@ -51,7 +51,10 @@ def env(monkeypatch):
 
     def issue(db, tid):
         out.calls.append((db, tid))
-        return out.issues.get(tid, {"status": "open"})
+        row = out.issues.get(tid, {"status": "open"})
+        if isinstance(row, Exception):
+            raise row
+        return row
 
     monkeypatch.setattr("beads_orch.app.pipeline.run.issue", issue)
     monkeypatch.setattr("beads_orch.app.pipeline.human.issue", issue)
@@ -157,6 +160,73 @@ def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_clos
     ]
     env.issues.update({"c-2": {}, "c-3": {"status": "closed"}})
     assert next_batch(s, "sys", live=live) == ("first", [])
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(
+    ("change_row", "archived", "skipped"),
+    [
+        ({"status": "closed"}, False, False),
+        ({"status": "open"}, True, False),
+        ({"status": "open"}, False, True),
+        ({}, True, True),  # a failed read of the change ticket keeps the change in flight
+        (RuntimeError("bd failed"), True, True),  # a raised read error does too
+    ],
+)
+def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
+    env, monkeypatch, live, change_row, archived, skipped
+):
+    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: archived)
+    s = state(batch("again", "c-1"))
+    s["pipeline"]["sys"]["proposed"] = [
+        {
+            "batch": "again",
+            "change": "again",
+            "ticket": "p-1",
+            "candidates": ["c-1"],
+            "change_ticket": "ct-1",
+        }
+    ]
+    env.issues["ct-1"] = change_row  # c-1 stays open as partly covered
+    out = next_batch(s, "sys", live=live)
+    if skipped:
+        assert out == (
+            None,
+            [
+                "pipeline sys: batch again skipped: already proposed in p-1",
+                "no batch left in the ranking",
+            ],
+        )
+    else:
+        assert out == ("again", [])
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_req156_g_finished_change_with_a_run_still_to_come_stays_skipped(env, monkeypatch, live):
+    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: False)
+    env.issues["ct-1"] = {"status": "closed"}
+    proposed = [
+        propose.ProposalRecord(
+            batch="again", change="again", ticket="p-1", candidates=("c-1",), change_ticket="ct-1"
+        )
+    ]
+    args = ("sys", batch("again", "c-1"), {"c-1": "sys"}, proposed)
+    assert pipeline._batch_skip(*args, live=live) is None
+    assert pipeline._batch_skip(*args, pending={"again"}, live=live) == "already proposed in p-1"
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(("archived", "expected"), [(True, ("again", [])), (False, None)])
+def test_req156_g_legacy_proposal_without_change_ticket_finishes_by_its_archive(
+    env, monkeypatch, live, archived, expected
+):
+    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: archived)
+    s = state(batch("again", "c-1"))
+    s["pipeline"]["sys"]["proposed"] = [
+        {"batch": "again", "change": "again", "ticket": "p-1", "candidates": ["c-1"]}
+    ]
+    out = next_batch(s, "sys", live=live)
+    assert (out == expected) if expected else out[0] is None
 
 
 @pytest.mark.req("REQ-160")
