@@ -188,7 +188,7 @@ def _propose(ws, monkeypatch, prios):
     monkeypatch.setattr(
         pipeline_propose,
         "_proposal_target",
-        lambda c, b: ("openspec", "openspec/changes/x", "true"),
+        lambda c, b: ("openspec", "openspec/changes/x", "true", "x"),
     )
     monkeypatch.setattr("beads_orch.app.pipeline.propose.metadata_support", lambda db: False)
     monkeypatch.setattr("beads_orch.app.pipeline.propose.write_gate_command", lambda *a: None)

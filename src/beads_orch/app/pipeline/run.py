@@ -14,7 +14,7 @@ import string
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -338,12 +338,23 @@ def _ranking_choice(
     if not ranking.ticket:
         return None, ["no candidate ranking yet"], None
 
+    # Changes that still have a run to come: their candidates are not closed yet.
+    pending: set[str] = set()
+    for queued in run.queue:
+        try:
+            pending.add(change_name_of(queued))
+        except ValueError:
+            continue
+    if run.run_state is not RunState.DONE and run.name:
+        pending.add(run.name)
+    pending.update(x.name for x in run.in_flight)
+
     lines: list[str] = []
     for row in candidates.rows(ranking, s.get("expedited", [])):
         if not row.key.startswith("batch:"):
             continue
         batch = row.item
-        why = _batch_skip(db, batch, dict(ranking.where), run.history, live=live)
+        why = _batch_skip(db, batch, dict(ranking.where), run.history, pending=pending, live=live)
         if why is None:
             rank = _mark_rank(s, db, batch["candidates"]) if row.expedited else None
             return batch["name"], lines, rank
@@ -395,8 +406,54 @@ def parked_drop_reason(db: str, x: dict) -> str | None:
     return None
 
 
+class BaseUnreadable(RuntimeError):
+    """The base branch could not be read, so a folder or archive lookup has no answer."""
+
+
+def change_archived(db: str, change: str) -> bool:
+    """True when base holds a dated archive folder of an OpenSpec change of this name.
+
+    Raises BaseUnreadable when base cannot be read: that is no answer, not "not archived".
+    """
+    ref = f"refs/heads/{db}"
+    try:
+        ref = f"refs/heads/{base_of(db)}"
+        out = git("ls-tree", "--name-only", ref, "--", _ARCHIVE, cwd=repo_path(db), check=False)
+    except Exception as ex:  # noqa: BLE001 - any read failure is "no answer"
+        raise BaseUnreadable(f"cannot read {ref} of {db}: {ex}") from ex
+    if out.returncode != 0:
+        raise BaseUnreadable(f"cannot read {ref} of {db}: {one_line(out.stderr)}")
+    return any(
+        re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}}-{re.escape(change)}", line.rsplit("/", 1)[-1])
+        for line in out.stdout.splitlines()
+    )
+
+
+def _change_finished(db: str, p: ProposalRecord) -> bool:
+    """True when the change of an earlier proposal merged (change ticket closed) or was
+    archived on base. A change ticket that cannot be read, or has no row, does not count as
+    closed; the archive then decides. A base that cannot be read keeps the change in flight."""
+    if p.change_ticket:
+        try:
+            ticket = issue(db, p.change_ticket)
+        except Exception:  # noqa: BLE001 - an unreadable change ticket is not "closed"
+            ticket = None
+        if ticket and ticket.get("status") == "closed":
+            return True
+    try:
+        return change_archived(db, p.change)
+    except BaseUnreadable:
+        return False
+
+
 def _batch_skip(
-    db: str, batch: dict, where: dict, proposed: Iterable[ProposalRecord], *, live: bool
+    db: str,
+    batch: dict,
+    where: dict,
+    proposed: Iterable[ProposalRecord],
+    *,
+    pending: Collection[str] = frozenset(),
+    live: bool,
 ) -> str | None:
     if any(where.get(tid) != db for tid in batch["candidates"]):
         return "candidates in other repos"
@@ -404,6 +461,10 @@ def _batch_skip(
         if p.batch == batch["name"] and any(
             (i := issue(db, tid)) and i.get("status") != "closed" for tid in p.candidates
         ):
+            # A finished change (merged or archived): a candidate kept open as partly
+            # covered may be proposed again.
+            if p.change not in pending and _change_finished(db, p):
+                continue
             return f"already proposed in {p.ticket or '?'}"
     if not live:
         return None
