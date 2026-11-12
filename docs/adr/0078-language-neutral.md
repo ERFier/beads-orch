@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-1ig9` · Spec `openspec/changes/language-neutral`
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0082](0082-gate-command-field.md) (D1): planner TEST: format line dropped; examples move to result field test_commands.
+
 ## Context
 
 - **The question.** On 2026-10-23 the user asked whether orch is ready for non-Python projects (`beads-orch-1ig9`). orch's core is language-neutral: a gate is any shell command, and the gate data files `ORCH_GATE_CHANGED` and `ORCH_GATE_REPORT` are plain files. The Python assumptions sit in the examples, the detection and the docs.

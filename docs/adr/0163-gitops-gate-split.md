@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-09 · Candidate `beads-orch-6p7e` (coverage: full) · Ticket `beads-orch-uvae7.3` · Spec `openspec/changes/gitops-gate-split` · Capability `gate-layers` (ADDED REQ-691 to REQ-695); `test-budget` (MODIFIED "The candidate's text cannot inject a gate command", wording only) · Implements [ADR-0119](0119-target-architecture.md) Decision 4 (ports and adapters) for the gate and the `GateRunner` port, and its Decision 6 (layers) · Keeps the rules of [ADR-0028](0028-gate-scope-and-test-debt.md) (gate scopes) and [ADR-0061](0061-path-gates.md) (gate rules) · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0168](0168-legacy-dissolution.md) (D3): gatebackends moved to adapters/ with no shim; D3 kept beads_orch.gatebackends public.
+
 ## Context
 
 **The candidate and its narrowed scope.** `beads-orch-6p7e` was split from `beads-orch-1lgy` (module-contracts, candidate ranking `beads-orch-ghs6`) on 2026-11-04. Its user decision of 2026-11-01 asked to split `gitops` into a git part and a gate part behind contracts. The architecture rework the user approved on 2026-11-05 ([ADR-0119](0119-target-architecture.md)) narrowed it: move the gate (gate selection, `run_gate`, the wiring of the gate backends) out of `gitops` behind the `GateRunner` port. The merge part was done by the merge-service candidates ([ADR-0133](0133-merge-service.md), ADR-0137, [ADR-0140](0140-merge-service-rest.md)), and the branch mover by P1 ([ADR-0125](0125-ports-tracker-vcs.md)).

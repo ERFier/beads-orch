@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-skqr` · Spec `openspec/changes/flow-show` · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md), [ADR-0035](0035-secrets.md) and [ADR-0058](0058-docs-site.md) (no runtime tool or dependency beyond the standard library) and ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0139](0139-flow-engine-shadow.md) (D1): shadow flow engine reads the definition while the flow runs; [ADR-0144](0144-flow-engine-tickets.md) (D1, D2): engine runs ticket and review levels; drift check leaves them; [ADR-0161](0161-flow-engine-changes.md) (D1, D2): engine runs change and archive levels; drift check leaves change level.
+
 ## Context
 
 - **The user asked for the flow as a graph.** On 2026-10-28, watching orch's output, the user asked to see the path a change takes as a flow graph or BPMN process (`beads-orch-skqr`): propose, plan, architecture, security, tickets with implement, attempt gate, review, merge gate, merge into the feature branch, archive, change merge, release. The GUI and TUI of orch-ui (`beads-orch-izs`) are the main readers. The first step is to make today's flow data and show it.

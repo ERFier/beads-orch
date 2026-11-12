@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-17 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0006 (state lock in `save_state`), ADR-0013 (gate stages, reuse and rerun), ADR-0015 (strategies and failure classes), ADR-0016 (Codex)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0026](0026-change-pipeline.md) (D1, D2): new journal line type pipeline; stage release on gate lines; [ADR-0028](0028-gate-scope-and-test-debt.md) (D2, D6): gate lines gain scope and tests; orch metrics gains scope table and --tests; [ADR-0049](0049-gate-profile-journal.md) (D2): gate lines gain profile and resource fields (peak_rss_mb, cpu_s); [ADR-0064](0064-host-in-journal.md) (D2): journal fields host and effective workers; [ADR-0079](0079-gate-backends.md) (D2): gate lines gain backend, steps, fallback_of; [ADR-0113](0113-flaky-debt.md) (D1): journal accepts a debt line type beside agent/gate.
+
 ## Context
 
 orch keeps no structured record of what it ran (`openspec/changes/run-journal/proposal.md`, "Why"). Every question about time, cost or progress is answered by reconstructing it from file names, file times and agent transcripts.

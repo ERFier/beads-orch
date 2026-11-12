@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-qdz1` · Spec `openspec/changes/notification-routing` · Amends ADR-0035 (`[notify] events` may hold tables), ADR-0045 (a profile's `notify` table in `machine.toml`) and ADR-0065 (the `notifications` feature counts `[notify] channels` and checks channel names) · Builds on ADR-0004 (standard library only), ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0129](0129-event-reactions.md) (D9): merge and run info events sent by domain-event subscribers, not inline.
+
 ## Context
 
 - **A notification has no type.** `notify.notify(text, title)` takes free text only. Its 15 callers in `cli.py`, `kinds.py`, `gitops.py`, `loop.py` and `pipeline.py` (counted on 2026-10-29) send questions, human tasks, "Ticket needs you", "Ready to merge", "Merge blocked", "Merge blocked (env)", "Approval void", "Provider paused", the pipeline's unconfirmed close and the start of a release gate. Nothing can be filtered, prioritised or routed by kind.

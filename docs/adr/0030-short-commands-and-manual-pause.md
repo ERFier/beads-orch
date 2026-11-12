@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-21 · Builds on ADR-0007 (Decision 4: dispatcher commands refused inside an agent run), ADR-0015 (Decision 4: provider pauses, `orch unpause`), ADR-0019 (integration branches, the change merge, `merge_into`), ADR-0020 (test tiers, no wall-clock assertions), ADR-0024 (approval policy, REQ-130 `decided=<tip>`), ADR-0026 (pipeline holds, `human_approval`), ADR-0029 (format). Supersedes in part ADR-0024 and ADR-0026 only where they say that `orch approve` merges (see Decision 2)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0045](0045-office-hours.md) (D3): a schedule hold skips the merge pass, approved merges included; [ADR-0047](0047-threat-model-measures.md) (D2, D6): approve and pending output show the bound tip; [ADR-0090](0090-review-requests.md) (D2): a provider approval of a review request also writes the approvals record; [ADR-0138](0138-admission-manager.md) (D5): drain beside pause --all; pauses answered by AdmissionManager.hold. Edited in place: 2026-11-06: D5 note on the drain of ADR-0138.
+
 ## Context
 
 On 2026-10-20 the user ran `orch approve beads-orch-c3xj` in a second terminal while `orch run` ran in the first. The command ran the whole merge in the calling process: base sync, the full merge gate of about 7 minutes, `merge_into`, a possible send-back. The user expected it to record the approval and let `orch run` do the work (`openspec/changes/short-commands/proposal.md`, "Why", candidates `beads-orch-ubxf` and `beads-orch-kgmg`):

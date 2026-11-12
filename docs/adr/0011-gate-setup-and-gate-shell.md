@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-11 · Amends the security-model sentence on the gate shell (`docs/architecture.md`, `AGENTS.md`) · Builds on ADR-0006 (environment failures, preflight)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0013](0013-gate-stages-reuse-and-rerun.md) (D4): merge gate may be skipped when gate_ok matches tree and fingerprint; [ADR-0028](0028-gate-scope-and-test-debt.md) (D4): merges into integration branches use integration_test_command; [ADR-0040](0040-type-check.md) (D2): ORCH_GATE_STATUS also set for attempt_check_command, value check; [ADR-0042](0042-per-run-temp-dirs.md) (D2): status file in the gate's run dir, not the system temp dir (REQ-27 only); [ADR-0061](0061-path-gates.md) (D4): gate_rules may replace the base merge gate command by changed paths; [ADR-0082](0082-gate-command-field.md) (D4): ticket gate command from Beads metadata `test`, TEST: line legacy.
+
 ## Context
 
 The acceptance gate decides whether work is committed, reviewed and merged. Today (`src/beads_orch/gitops.py`):

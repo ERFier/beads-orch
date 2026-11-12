@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-08 · Candidate `beads-orch-xz66u` (coverage: full) · Ticket `beads-orch-4q9du.3` · Spec `openspec/changes/flow-shadow-followup` · Capability `flow-engine` (MODIFIED REQ-651) · Amends [ADR-0139](0139-flow-engine-shadow.md) Decision 5 · Extends [ADR-0148](0148-flow-shadow-drift.md) · Builds on [ADR-0119](0119-target-architecture.md) (layers) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Withdrawn: stopgap for the flow shadow that ADR-0144 removed.
+
 ## Context
 
 **The shadow reports drift for normal work** (candidate `beads-orch-xz66u`, filed 2026-11-07 while working on `beads-orch-brk4x.8`). `app.flowshadow.observe(db, unit, before, outcome, after)` is called after the code made a transition ([ADR-0139](0139-flow-engine-shadow.md) Decision 3). It remembers the node each ticket was last seen at, `_seen[(db, unit)]`, **in this process only** (ADR-0139 Decision 5). When `before` differs from that node it reports `out-of-step` and checks nothing else. Otherwise it asks the engine which edge the definition takes and reports `no-edge`, `no-rule` or `other-target` on a mismatch.

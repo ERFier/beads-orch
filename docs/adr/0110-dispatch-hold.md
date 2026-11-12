@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-03 · Candidates `beads-orch-7zwk`, `beads-orch-bhyi` · Spec `openspec/changes/dispatch-hold` · Amends [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 (the WIP count adds running new work; new work starts only below the limit; the hold budget is spent within a pass) · Amends [ADR-0046](0046-parallel-dispatch.md) Decision 5 (a key without history falls back to the same work with any tool, then the same type in the repo) and Decision 6 (only a repo without a measured line of the type keeps "waits until nothing else runs") · Builds on [ADR-0049](0049-gate-profile-journal.md) (gate profile fallback), [ADR-0098](0098-pool-admission.md) (parked admission) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) · Amended by [ADR-0117](0117-work-limits.md) (Decision 1: the ticket being merged does not count toward `wip_limit`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0117](0117-work-limits.md) (D1): the ticket a running merge job merges does not count toward wip_limit.
+
 ## Context
 
 Two rules of the dispatcher failed under load on 2026-11-02 (proposal "Why").

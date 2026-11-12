@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-05 · Candidate `beads-orch-2c40` · Spec `openspec/changes/events-outbox` (capability `domain-events`, REQ-581 to REQ-586) · Amends [ADR-0119](0119-target-architecture.md) Decision 2 (provisional version rule until unit records exist, Decision 4 below) · Builds on [ADR-0119](0119-target-architecture.md) (step A1 of the target architecture), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (merges only through `merge_into`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0129](0129-event-reactions.md) (D6, D7): more reactions become subscribers; event fields data, change, target/commit, finished; [ADR-0133](0133-merge-service.md) (D4): ticket events carry the saved record version; outbox rule only for version 0.
+
 ## Context
 
 This is step A1 of the architecture rework. The user approved the rework on 2026-11-05 (~08:20 UTC, ADR-0119). ADR-0119 Decision 2 says that every transition others react to emits a typed domain event, which is written to a persisted outbox and delivered to each subscriber at most once. The groundwork (`beads-orch-7eqh`) added only the types in `src/beads_orch/core/events.py`: `Event` (`unit`, `version`, `at`, idempotency key `<name>@<unit>#<version>`), six subclasses and `EVENT_TYPES`. Nothing writes, stores or delivers them yet (`beads-orch-2c40`).

@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-20 · Amended by ADR-0034 (Decisions 5–7 and 9: the estimate `est_s`, the noise `noise_s`, the candidate choice, the `Test debt measured` note, the candidate text, two `budget` columns) and ADR-0049 (Decision 3: the wall delta `added_s` and the noise `noise_s` from like gates) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0019 (integration branches, the change merge), ADR-0020 (test tiers), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor check registry), ADR-0025 (candidate ranking), ADR-0027 (role catalog), ADR-0028 (gate scopes, the `tests` summary, `gate-debt`, the reviewer coverage sentence; format)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0034](0034-test-budget-measurement.md) (D5, D6, D7, D9): exceed rule uses est_s; noise_s; candidate choice and text; two budget columns; [ADR-0049](0049-gate-profile-journal.md) (D5): added_s and noise from like gates (same gate profile) only; [ADR-0164](0164-architecture-review.md) (D7): a newly filed test-debt ticket also requests an architecture review; [ADR-0166](0166-debt-framework.md) (D6, D7): check is a debt-framework detector on UnitMerged; candidate frame, priority 1. Edited in place: 2026-11-09: new test-debt ticket calls app.archreview.request_review (ADR-0164); note pointing at ADR-0166.
+
 > **Note (2026-11-09):** The test-debt check is now a detector of the debt framework ([ADR-0166](0166-debt-framework.md)).
 
 *Amendment 2026-11-09:* when the test-debt check creates a new ticket (not when it reuses an open one), it also calls `app.archreview.request_review(db, reason)`; see [ADR-0164](0164-architecture-review.md).

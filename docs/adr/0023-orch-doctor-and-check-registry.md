@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-17 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing command, refusals in an agent run), ADR-0011 (gate setup, gate shell, preflight), ADR-0015 (strategies), ADR-0016 (tool lists, Codex) · Amended by ADR-0065 (check `config-coverage`, feature registry), ADR-0068 (a static completion loader in the wheel), ADR-0077 (Decisions 6 and 10: completion through argcomplete, no `orch __complete`, a cache file per kind)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0027](0027-role-catalog-and-cross-family-review.md) (D1): built-in checks role-catalog, role-escalation; resolve_program body moves to util; [ADR-0042](0042-per-run-temp-dirs.md) (D10): --gate probe temp dir under [workspace] temp_root, not only system temp; [ADR-0065](0065-config-coverage.md) (D1): built-in check config-coverage and a feature registry for plugins; [ADR-0068](0068-completion-autoload.md) (D6): bash completion loads through a static loader in the wheel; [ADR-0077](0077-completion-ids.md) (D6, D10): completion via argcomplete, no orch __complete, one cache file per kind.
+
 ## Context
 
 Whether orch can run on a host or in a container shows up today only as failed attempts (`openspec/changes/orch-doctor/proposal.md`, "Why"). Each problem cost agent runs before a human found it:

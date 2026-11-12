@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-05 · Candidates `beads-orch-rfya`, `beads-orch-rz8u` · Spec `openspec/changes/propose-free-slot` · Amends [ADR-0075](0075-parallel-changes.md) Decision 1 (the worked example), Decision 4 (early runs become runs for a free slot; no start at `n = max_changes`) and Decision 6 (`propose_early` is removed and ignored; the REQ-369 rule names only `max_changes`) · Amends [ADR-0111](0111-expedite-ranking.md) Decision 4 and Decision 7 (the run that begins after a park, and the run for a parked proposal, is a run for a free slot) · Builds on ADR-0117 (`work-limits`, in flight) (`slots.count`, REQ-571, REQ-575), [ADR-0026](0026-change-pipeline.md) (one run at a time per repo), [ADR-0103](0103-release-pipeline.md) (the release pipeline) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0151](0151-refuse-propose-early.md) (D5, D6): propose_early and release after propose refused at load instead of warned/ignored.
+
 ## Context
 
 Observations (proposal "Why" of `openspec/changes/propose-free-slot`, all times UTC):

@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-b6fw` · Spec `openspec/changes/path-gates` · Builds on ADR-0011 (gate shell, `gate_setup`), ADR-0013 (reuse, `gate_rerun`), ADR-0028 Decisions 1, 2, 5 and 6 and its docs-only-gate amendment, ADR-0029 (test budget), ADR-0040 (attempt check) and ADR-0049
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Edited in place: 2026-10-29 (beads-orch-1ojq): measured saving of the docs rule recorded; 2026-11-09: note that the code moved to services/adapters/app gate modules (ADR-0163).
+
 > **Note (2026-11-09):** These rules stand unchanged; their code now lives in `services/gate.py`, `adapters/gate.py` and `app/gate.py` ([ADR-0163](0163-gitops-gate-split.md)).
 
 ## Context

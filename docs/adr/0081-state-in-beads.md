@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-1t6` · Spec `openspec/changes/state-in-beads` · Builds on [ADR-0046](0046-parallel-dispatch.md) (job records in `runs`, lock order), [ADR-0041](0041-change-ticket-tree.md) (reviews below their ticket), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency), [ADR-0006](0006-loop-safeguards.md) (loop safeguards), [ADR-0012](0012-change-label-and-ticket-hierarchy.md) (dotted ids), [ADR-0013](0013-gate-stages-reuse-and-rerun.md) (gate reuse) and [ADR-0005](0005-ci-rebuild-and-compare-of-fake-bd-binaries.md) (fake `bd` binaries); ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0082](0082-gate-command-field.md) (D2): orch writes and unsets a second metadata key `test`, against 'never another key'.
+
 ## Context
 
 - **Per-ticket state lives in one machine's file.** Measured on 2026-10-30, `.orchestra/state.json` of this repo has 524 KB. Of that, `tickets` has 438 KB in 649 ticket records (median 205 bytes, largest 7.5 KB, of which 6.4 KB is `history`; at most 8 history entries) and `index` has 23 KB in 652 entries. `reviews` has 1 entry. The rest is spec records (31 KB), candidates (15 KB), the pipeline (6 KB), decisions (5 KB) and ids (4 KB).
