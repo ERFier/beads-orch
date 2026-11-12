@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import agents
-from beads_orch.agents import render
+from beads_orch.app import agents
+from beads_orch.app.agents import render
 from beads_orch.platform.config import C
 from tests.conftest import CONFIG, roles_toml
 from tests.integration.test_prompts import (
@@ -63,7 +63,7 @@ def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
 
 def test_small_role_asks_for_names(tmp_path, monkeypatch):
     """Scenario "Small role asks for names": the default impl-simple line asks for names, not paste."""
-    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", lambda prog: f"/bin/{prog}")
     rendered = _render_in_process(tmp_path, "planner.md")
     line = next(x for x in rendered.splitlines() if x.startswith("- `role:impl-simple`"))
     for phrase in (
@@ -670,7 +670,7 @@ def test_worker_and_planner_ask_for_one_test_per_behaviour(tmp_path, name, rule)
 def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
     tmp_path, monkeypatch, name
 ):
-    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", lambda prog: f"/bin/{prog}")
     rendered = _render_in_process(tmp_path, name)
     m = re.search(r"^## Roles\n(.*?)(?=^## )", rendered, re.S | re.M)
     assert m, name
@@ -691,7 +691,7 @@ def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
 @pytest.mark.req("REQ-163")
 @pytest.mark.parametrize("name", ["planner.md", "replanner.md"])
 def test_req163_b_section_holds_catalog_lines_then_the_label_sentence(tmp_path, monkeypatch, name):
-    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", lambda prog: f"/bin/{prog}")
     rendered = _render_in_process(tmp_path, name)
     m = re.search(r"^## Roles\n(.*?)(?=^## )", rendered, re.S | re.M)
     assert m, name
@@ -719,7 +719,7 @@ def test_req163_d_prompts_dir_override_without_roles_makes_no_lookup(tmp_path, m
         calls.append(prog)
         return f"/bin/{prog}"
 
-    monkeypatch.setattr(agents, "program_path", spy)
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", spy)
     ws = tmp_path / "sys"
     ws.mkdir()
     (ws / "orch.toml").write_text(

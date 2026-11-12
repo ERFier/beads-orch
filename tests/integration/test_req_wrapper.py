@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch.agents import agent_wrapper_files
+from beads_orch.adapters.agents import agent_wrapper_files
 
 SRC = Path(beads_orch.__file__).parent.parent
 WINDOWS = os.name == "nt"

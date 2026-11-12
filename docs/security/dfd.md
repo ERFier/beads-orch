@@ -61,7 +61,7 @@ Trust-boundary crossing of interest: `BIN` is produced on a developer host, stor
 
 ### Data flow of an agent run
 
-`orch run` (P1) writes the wrapper (D1) from a fixed template at start, then for each ticket: snapshots the run's ticket in Beads (D2) and its install fingerprint (D5), starts the agent (E1) with the rendered prompt (`$ORCH` = `orch-agent`) and the scrubbed environment (`ORCH_AGENT_CONFIG`, `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_RUN_ID`, `<data_dir>/bin` first on `PATH`). The agent calls back through the wrapper into `beads_orch.agentcli` (P2), which reads the run's `orch.toml` (D7) and either files a question/finding in Beads (D2) or writes the result file (D3). If the agent starts `orch` itself, the refusal guard in `cli.main` (P3) decides. After the agent exits, orch scans `/proc/*/environ` (D6) for the run marker and signals matches, restores the ticket, re-checks the install, reads the result file, and appends failures to the ticket history (D4), which the next prompt contains. `orch pending`/`status` (P4) list closed tickets that still carry hold labels to the operator.
+`orch run` (P1) writes the wrapper (D1) from a fixed template at start, then for each ticket: snapshots the run's ticket in Beads (D2) and its install fingerprint (D5), starts the agent (E1) with the rendered prompt (`$ORCH` = `orch-agent`) and the scrubbed environment (`ORCH_AGENT_CONFIG`, `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_RUN_ID`, `<data_dir>/bin` first on `PATH`). The agent calls back through the wrapper into `beads_orch.app.agentcli` (P2), which reads the run's `orch.toml` (D7) and either files a question/finding in Beads (D2) or writes the result file (D3). If the agent starts `orch` itself, the refusal guard in `cli.main` (P3) decides. After the agent exits, orch scans `/proc/*/environ` (D6) for the run marker and signals matches, restores the ticket, re-checks the install, reads the result file, and appends failures to the ticket history (D4), which the next prompt contains. `orch pending`/`status` (P4) list closed tickets that still carry hold labels to the operator.
 
 ```mermaid
 flowchart LR
@@ -80,7 +80,7 @@ flowchart LR
     D8[("D8 agent's cwd: worktree code and data (agent input)")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli: ask, backlog, ids (ADR-0051), result"]
+    P2["P2 beads_orch.app.agentcli: ask, backlog, ids (ADR-0051), result"]
     P3["P3 cli.main refusal guard (orch started by an agent)"]
   end
   D2[("D2 Beads DB of the run's repo (written by orch and by agents)")]
@@ -353,7 +353,7 @@ flowchart LR
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI (planner, security reviewer, answerer, any role)"/]
-    P2["P2 beads_orch.agentcli ask (runs cli.cmd_ask)"]
+    P2["P2 beads_orch.app.agentcli ask (runs cli.cmd_ask)"]
     D3[(".orch-result.json = D3")]
   end
   D2[("D2 Beads DB of each repo in [repos]")]
@@ -408,7 +408,7 @@ flowchart LR
     D15[("D15 agent tool session store")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli result"]
+    P2["P2 beads_orch.app.agentcli result"]
   end
   E4[/"E4 Notification channel (ntfy URL or notify hook)"/]
 
@@ -527,7 +527,7 @@ flowchart LR
     D17[("D17 any other path the agent can write (/tmp copies, wrong dir)")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli result"]
+    P2["P2 beads_orch.app.agentcli result"]
   end
 
   P1 -->|"F114 RESULT_PATH = str(result_path(cwd)) · CLEAR"| P27
@@ -1646,7 +1646,7 @@ flowchart LR
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI and every descendant (any agent with bd)"/]
-    P2["P2 beads_orch.agentcli result (depends_on type check)"]
+    P2["P2 beads_orch.app.agentcli result (depends_on type check)"]
     P125["P125 cli.cmd_ask deferral (runs in the agent's process via orch-agent ask)"]
     D2[("D2 Beads DB: TEST:/Files: text, titles, blocks dependencies, labels, close reasons")]
     D3[(".orch-result.json = D3: status, summary, depends_on")]
@@ -1969,7 +1969,7 @@ flowchart LR
     D22[("D22 ticket, docs/, release branches: agent commits, unreviewed")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli: ask, backlog, ids, result"]
+    P2["P2 beads_orch.app.agentcli: ask, backlog, ids, result"]
     P147["P147 cli.cmd_ids: check, scan, reserve"]
   end
 

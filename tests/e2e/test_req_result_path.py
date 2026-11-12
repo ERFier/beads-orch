@@ -13,7 +13,7 @@ import re
 from importlib import resources
 from pathlib import Path
 
-from beads_orch.agents import result_path
+from beads_orch.app.agents import result_path
 
 RECORD = (
     "import json, os, sys\n"
@@ -196,7 +196,8 @@ def test_req77_g_symlinked_cwd_gives_the_resolved_path_and_drops_a_stale_file(wo
 
 ELSEWHERE = """
 from pathlib import Path
-from beads_orch import agents
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 
 agents.result_path = lambda cwd: Path({elsewhere!r}) / ".orch-result.json"
 """

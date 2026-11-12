@@ -37,7 +37,7 @@ def ask(ws, log, blocks, *extra, data=b""):
         "FAKE_BD_LOG": str(log),
     }
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.agentcli", "ask", "--blocks", blocks]
+        [sys.executable, "-m", "beads_orch.app.agentcli", "ask", "--blocks", blocks]
         + ["--answerer", "opus", *extra],
         cwd=ws.root,
         env=env,

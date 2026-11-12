@@ -4,6 +4,7 @@ Plugins import orch's modules from their new layer packages (ADR-0168, phase 2).
 - `beads_orch.strategies` (`Strategy`), `beads_orch.gatebackends` (`LocalBackend`, `RemoteBackend`), `beads_orch.notify` → `beads_orch.adapters.<name>`.
 - `beads_orch.reviewreq` (`Provider`, `http_json`) → `beads_orch.adapters.reviewreq`.
 - `beads_orch.beads` (`bd_close` and the other `bd` wrappers) → `beads_orch.adapters.beads.bd`.
+- `beads_orch.agents` → `beads_orch.app.agents` (`run_agent`, prompts, ticket context) and `beads_orch.adapters.agents` (the process side of a run); `beads_orch.agentcli` → `beads_orch.app.agentcli`.
 - `beads_orch.gitops` → `beads_orch.app.gitops` (holds, merges, `needs_human`) and `beads_orch.adapters.git.ops` (git mechanics such as `push_review_branch`).
 
 docs/extending.md shows the new imports. orch.toml and the result file do not change.

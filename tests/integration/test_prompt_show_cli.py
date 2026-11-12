@@ -159,7 +159,7 @@ def test_req332_same_as_run(ws, inproc, monkeypatch):
     monkeypatch.setattr(kinds, "run_agent", run_agent)
     with pytest.raises(_Stop):
         kinds.process_work(REPO, issue(REPO, tid), "noter", inproc.roles["noter"], load_state())
-    from beads_orch.agents import result_path
+    from beads_orch.app.agents import result_path
 
     branch = subprocess.run(
         ["git", "-C", sent["path"], "branch", "--show-current"],

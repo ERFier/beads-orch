@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agentcli, cli
+from beads_orch import cli
+from beads_orch.app import agentcli
 
 
 def test_tty_requires_status(tmp_path, monkeypatch, capsys):

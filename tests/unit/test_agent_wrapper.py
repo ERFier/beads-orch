@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch.agents import agent_wrapper_files, write_agent_wrapper
+from beads_orch.adapters.agents import agent_wrapper_files, write_agent_wrapper
 
 SRC = str(Path(beads_orch.__file__).parent.parent)
 WINDOWS = os.name == "nt"
@@ -20,12 +20,12 @@ DIR_PART = "package directory (beads_orch import path)"
 def test_templates_exact_bytes():
     assert agent_wrapper_files("/v/bin/python", "/s/src", windows=False) == {
         "orch-agent": "#!/bin/sh\nPYTHONPATH='/s/src' exec '/v/bin/python' "
-        '-P -m beads_orch.agentcli "$@"\n'
+        '-P -m beads_orch.app.agentcli "$@"\n'
     }
     files = agent_wrapper_files(r"C:\v\python.exe", r"C:\s\src", windows=True)
     assert files["orch-agent.cmd"] == (
         '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH=C:\\s\\src"\r\n'
-        '@"C:\\v\\python.exe" -P -m beads_orch.agentcli %*\r\n'
+        '@"C:\\v\\python.exe" -P -m beads_orch.app.agentcli %*\r\n'
     )
     assert set(files) == {"orch-agent", "orch-agent.cmd"}
     for text in files.values():

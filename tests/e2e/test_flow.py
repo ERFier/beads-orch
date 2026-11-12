@@ -2122,7 +2122,8 @@ def test_detached_leftover_is_ended_and_reported(workspace, tmp_path):
 
 FINGERPRINT_PLUGIN = """
 import os
-from beads_orch import agents
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 
 _real = agents.install_fingerprint
 _calls = [0]
@@ -2142,6 +2143,7 @@ def _wrapped(*a, **kw):
 
 
 agents.install_fingerprint = _wrapped
+_adapter_agents.install_fingerprint = _wrapped
 """
 
 

@@ -22,6 +22,7 @@ from . import approval, archive, candidates, kinds, pipeline, pool, progress  # 
 from .adapters import containers  # noqa: F401 - register the built-in kinds
 from .adapters import reviewreq as adapters_reviewreq
 from .adapters import specs as adapters_specs
+from .adapters.agents import InstallChanged, write_agent_wrapper
 from .adapters.beads import bd as beads  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .adapters.beads.bd import (
@@ -44,7 +45,6 @@ from .adapters.git.ops import ensure_excludes
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import provider_of
-from .agents import InstallChanged, write_agent_wrapper
 from .app import (
     archreview,
     gitops,  # noqa: F401 - register the built-in kinds

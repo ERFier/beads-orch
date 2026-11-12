@@ -9,10 +9,10 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import cli
-from .adapters.git.ops import RESULT_NAME
-from .platform import hooks, util
-from .platform.config import C, ConfigError
+from .. import cli
+from ..adapters.git.ops import RESULT_NAME
+from ..platform import hooks, util
+from ..platform.config import C, ConfigError
 
 SUBCOMMANDS = ("ask", "backlog", "ids", "result")
 OUTSIDE_RUN = (

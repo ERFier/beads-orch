@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from beads_orch.agents import render
+from beads_orch.app.agents import render
 from beads_orch.platform.config import C
 from tests.e2e.test_flow import _next_ticket_in_process, _parent_with_children, _state_ticket
 

@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, kinds, pool
-from beads_orch.agents import Part, result_path
-from beads_orch.app import specs
+from beads_orch import kinds, pool
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.app import agents, specs
+from beads_orch.app.agents import Part, result_path
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 
@@ -166,8 +167,9 @@ def test_req269_run_once_deletes_only_its_own_result(two_slots, monkeypatch):
     def stop(*a, **k):
         raise RuntimeError("stop after the result was removed")
 
-    monkeypatch.setattr(agents, "install_fingerprint", stop)
-    with pytest.raises(agents.InstallChanged):
+    monkeypatch.setattr("beads_orch.adapters.agents.install_fingerprint", stop)
+    monkeypatch.setattr("beads_orch.app.agents.install_fingerprint", stop)
+    with pytest.raises(adapters_agents.InstallChanged):
         agents._run_once("repo", "t1", "tool", own, [], {}, own, False, "", "starting")
     assert not result_path(own).exists()
     assert json.loads(result_path(other).read_text()) == {"status": "done"}

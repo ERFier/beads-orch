@@ -77,7 +77,7 @@ def test_req79_c_orch_agent_lists_exactly_ask_backlog_result(workspace, tmp_path
     ws, _, _ = _paused_workspace(workspace, tmp_path, monkeypatch)
     monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
     r = subprocess.run(
-        [sys.executable, "-m", "beads_orch.agentcli", "--help"],
+        [sys.executable, "-m", "beads_orch.app.agentcli", "--help"],
         cwd=ws.sys,
         capture_output=True,
         text=True,

@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import agents
-from beads_orch.agents import install_fingerprint
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.adapters.agents import install_fingerprint
 
 EDITABLE = json.dumps({"url": "file:///x", "dir_info": {"editable": True}})
 
@@ -100,9 +100,9 @@ def test_req19_a_own_package_under_50_ms(monkeypatch):
     worst case the budget is about; an editable install returns metadata only.
     """
     monkeypatch.setattr(
-        agents.importlib.metadata,
+        adapters_agents.importlib.metadata,
         "distribution",
-        lambda n: (_ for _ in ()).throw(agents.importlib.metadata.PackageNotFoundError(n)),
+        lambda n: (_ for _ in ()).throw(adapters_agents.importlib.metadata.PackageNotFoundError(n)),
     )
     root = Path(beads_orch.__file__).parent
     expected = sum(
@@ -152,9 +152,9 @@ def test_req19_a_never_reads_package_file_content(pkg, monkeypatch):
     assert dict(install_fingerprint(FakeDist("{}"), pkg))["files"]
     assert "files" not in dict(install_fingerprint(FakeDist(EDITABLE), pkg))
     monkeypatch.setattr(
-        agents.importlib.metadata,
+        adapters_agents.importlib.metadata,
         "distribution",
-        lambda n: (_ for _ in ()).throw(agents.importlib.metadata.PackageNotFoundError(n)),
+        lambda n: (_ for _ in ()).throw(adapters_agents.importlib.metadata.PackageNotFoundError(n)),
     )
     assert dict(install_fingerprint(pkg_dir=pkg))["files"]
 
@@ -163,7 +163,8 @@ def test_req19_a_never_reads_package_file_content(pkg, monkeypatch):
 
 PLUGIN = """
 import os
-from beads_orch import agents
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 from beads_orch.platform.hooks import on
 
 _real = agents.install_fingerprint
@@ -184,6 +185,7 @@ def _wrapped(*a, **kw):
 
 
 agents.install_fingerprint = _wrapped
+_adapter_agents.install_fingerprint = _wrapped
 
 
 @on("needs_human")

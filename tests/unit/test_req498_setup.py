@@ -46,7 +46,7 @@ def test_req498_setup_owned_by_implementing_module():
     owners = {
         "secrets": "beads_orch.platform.secrets",
         "plugins": "beads_orch.platform.hooks",
-        "prompt-overrides": "beads_orch.agents",
+        "prompt-overrides": "beads_orch.app.agents",
         "notifications": "beads_orch.adapters.notify",
         "container-engine": "beads_orch.adapters.containers",
         "team-config": "beads_orch.platform.layers",

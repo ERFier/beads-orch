@@ -1882,7 +1882,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
-The ticket section of every role's prompt (`agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
+The ticket section of every role's prompt (`app.agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
 
 **Prompt parts and the budget ([ADR-0107](adr/0107-prompt-budget.md)).** A prompt is a list of parts, each with a kind; a prompt override and a plugin see these kinds. The prompt sent is their concatenation, cut to the run's budget (see "Prompt budget" in [architecture.md](architecture.md#prompt-budget)). `orch prompts show` prints `<bytes> B, ~<tokens> tok` per part and, for a cut part, `cut from <orig> B`; its last line shows the budget, the tool, its `context_tokens` and the share. `--tool T` picks one of the role's tools and `--json` adds `bytes`, `tokens`, `cut` and `budget`. The journal line of an agent run carries `prompt` (`bytes`, `tokens`, `budget`, `context_tokens`, `cut`). The budget shown and journaled is the argv-clamped one for argv tools (REQ-657).
 
@@ -2057,7 +2057,7 @@ def echo(db, issue, role, rc, state):
     bd_close(db, issue["id"], "echoed")
 ```
 
-A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.app.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
+A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.app.gitops`, `beads_orch.app.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
 
 ### Plugin strategies
 

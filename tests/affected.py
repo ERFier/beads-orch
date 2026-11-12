@@ -133,7 +133,7 @@ def _imports(tree: ast.AST, module: str) -> set[str]:
     return names
 
 
-_CLI_ROOTS = ("beads_orch.cli", "beads_orch.__main__", "beads_orch.agentcli")
+_CLI_ROOTS = ("beads_orch.cli", "beads_orch.__main__", "beads_orch.app.agentcli")
 _DRIVER_NAMES = frozenset({"workspace", "Workspace", "subprocess"})
 
 

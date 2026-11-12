@@ -339,7 +339,8 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
 def test_req357_no_agent_command(st, monkeypatch, capsys, action):
     import argparse
 
-    from beads_orch import agentcli, cli
+    from beads_orch import cli
+    from beads_orch.app import agentcli
 
     if action is not None:
         before = '{"decisions": {"db": {}}}'

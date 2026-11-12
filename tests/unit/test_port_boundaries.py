@@ -126,7 +126,7 @@ def tree_findings(check: Callable[[str, str], list[Finding]], root: Path = SOURC
     ids=["from-import", "alias", "attribute", "aliased-module", "dotted"],
 )
 def test_req594_raw_bd_call_found(source):
-    found = raw_bd_calls("beads_orch.agents", source)
+    found = raw_bd_calls("beads_orch.app.agents", source)
     assert [line for line, _ in found] == [3]
     assert raw_bd_calls("beads_orch.adapters.beads.bd", source) == []
 

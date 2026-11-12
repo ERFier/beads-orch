@@ -3243,7 +3243,7 @@ def cmd_graph(a):
 
 def cmd_prompts_show(a):
     """Print the next-run prompt of a role or ticket part by part; writes nothing (ADR-0063)."""
-    from . import agents
+    from .app import agents
 
     if a.ticket is None and a.role is None:
         print("prompts show: pass a role or --ticket", file=sys.stderr)

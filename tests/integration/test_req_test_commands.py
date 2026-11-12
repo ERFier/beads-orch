@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import kinds
-from beads_orch.agents import Part
 from beads_orch.app import gate as gates
+from beads_orch.app.agents import Part
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"

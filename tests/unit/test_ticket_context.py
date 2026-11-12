@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import agents
 from beads_orch.store.questions import question_from
 
 
@@ -197,7 +197,9 @@ def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, 
     monkeypatch.setattr(agents, "question_repo", lambda: _question_repo(q))
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: dec)
     monkeypatch.setattr(agents, "memories_text", lambda db, ticket=None: mem)
-    monkeypatch.setattr(agents, "C", type("C", (), {"repos": {"db": {"decisions_file": "D.md"}}}))
+    _patched = type("C", (), {"repos": {"db": {"decisions_file": "D.md"}}})
+    monkeypatch.setattr("beads_orch.app.agents.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", _patched)
     i = {"id": "x-1.2", "title": "me", "description": "body", "labels": ["change:c"], **issue}
     parts = agents.ticket_context_parts("db", i, st, change_tickets=change)
     assert [p.kind for p in parts] == kinds

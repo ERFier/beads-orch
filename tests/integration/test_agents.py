@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import agents
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.app import agents
 
 # --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
 
@@ -14,19 +15,19 @@ from beads_orch import agents
 
 def test_worktree_changed_untracked_and_clean(tmp_path):
     repo = _repo(tmp_path / "repo")
-    assert agents.worktree_changed(repo) is False
+    assert adapters_agents.worktree_changed(repo) is False
     (repo / "f.txt").write_text("x")
-    assert agents.worktree_changed(repo) is True
+    assert adapters_agents.worktree_changed(repo) is True
 
 
 def test_worktree_changed_subdir_and_plain_dir_are_not_changed(tmp_path):
     repo = _repo(tmp_path / "repo")
     (repo / "sub").mkdir()
     (repo / "sub" / "f.txt").write_text("x")
-    assert agents.worktree_changed(repo / "sub") is False
+    assert adapters_agents.worktree_changed(repo / "sub") is False
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert agents.worktree_changed(plain) is False
+    assert adapters_agents.worktree_changed(plain) is False
 
 
 def _repo(path):

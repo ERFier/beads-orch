@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, kinds
+from beads_orch import kinds
 from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import agents, specs
 from beads_orch.app import gate as gates
-from beads_orch.app import specs
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform import config
 from beads_orch.platform.config import Config

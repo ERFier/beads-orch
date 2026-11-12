@@ -7,7 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, kinds
+from beads_orch import kinds
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.app import agents
 from beads_orch.core import budget as core_budget
 from beads_orch.platform import config, journal
 from beads_orch.platform.config import Config
@@ -65,7 +67,8 @@ def cfg(tmp_path, monkeypatch):
     (tmp_path / "orch.toml").write_text(TOML)
     (tmp_path / "p").mkdir()
     c = Config().load(tmp_path / "orch.toml")
-    monkeypatch.setattr(agents, "C", c)
+    monkeypatch.setattr("beads_orch.app.agents.C", c)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", c)
     monkeypatch.setattr(config, "C", c)
     return c
 
@@ -75,9 +78,11 @@ def lines(cfg, monkeypatch):
     got, logged = Lines(), []
     monkeypatch.setattr(agents.journal, "append_agent", lambda **kw: got.append(kw) or True)
     monkeypatch.setattr(agents.journal, "enabled", lambda: True)
-    monkeypatch.setattr(agents, "tool_model", lambda tool: "m")
+    monkeypatch.setattr("beads_orch.app.agents.tool_model", lambda tool: "m")
+    monkeypatch.setattr("beads_orch.adapters.agents.tool_model", lambda tool: "m")
     monkeypatch.setattr(agents.strategies, "provider_of", lambda tool: "prov")
-    monkeypatch.setattr(agents, "log", logged.append)
+    monkeypatch.setattr("beads_orch.app.agents.log", logged.append)
+    monkeypatch.setattr("beads_orch.adapters.agents.log", logged.append)
     got.logged = logged
     return got
 
@@ -92,7 +97,9 @@ def _run(**kw):
 
 
 def _journal(strat, tmp_path=None):
-    agents._journal_run("r", "r-1", "t", strat, "impl", 1, "sess", tmp_path, _run(), "agent", False)
+    adapters_agents._journal_run(
+        "r", "r-1", "t", strat, "impl", 1, "sess", tmp_path, _run(), "agent", False
+    )
 
 
 def _file(tmp_path):
@@ -208,7 +215,7 @@ def test_req532_run_without_cuts_has_an_empty_cut_list(lines, monkeypatch):
     prompt = "".join(p.text for p in fitted.parts)
     info = kinds._prompt_info("claude-haiku", prompt, fitted)
     assert info["cut"] == []
-    agents._journal_run(
+    adapters_agents._journal_run(
         "r", "app-24", "claude-haiku", Strat(), "impl", 1, "s", None, _run(), "agent", False, info
     )
     assert lines[0]["prompt"] == info
@@ -220,7 +227,7 @@ def test_req532_run_with_cut_notes(lines, monkeypatch):
     fitted = _fitted(big)
     prompt = "".join(p.text for p in fitted.parts)
     info = kinds._prompt_info("claude-haiku", prompt, fitted)
-    agents._journal_run(
+    adapters_agents._journal_run(
         "r", "app-24", "claude-haiku", Strat(), "impl", 1, "s", None, _run(), "agent", False, info
     )
     got = lines[0]["prompt"]
@@ -317,7 +324,8 @@ def work_run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(agents, "_run_once", run_once)
     seq = iter(h.kinds)
     monkeypatch.setattr(agents, "_classify_run", lambda *a: (next(seq), None, None))
-    monkeypatch.setattr(agents, "_starting", lambda *a: "")
+    monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: "")
+    monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: "")
     h.notes = ""
     h.go = lambda: kinds.process_work(
         "r", {"id": "app-24", "title": "T", "notes": h.notes}, "dev",
@@ -384,7 +392,7 @@ def test_req547_rank_runs_journal_step_and_prompt_bytes_other_kinds_do_not(lines
     cfg.roles = {"ranker": {"kind": "rank"}, "impl": {"kind": "work"}}
     prompt = "rank é prompt"
     for role, step in (("ranker", "bugs"), ("ranker", "final"), ("impl", "bugs")):
-        agents._journal_run(
+        adapters_agents._journal_run(
             "r",
             "r-1",
             "t",
@@ -423,7 +431,8 @@ def test_req547_rank_rerun_without_sessions_journals_the_full_rerun_prompt(lines
     monkeypatch.setattr(agents.hooks, "STRATEGIES", {"ns": strat})
     monkeypatch.setattr(agents, "guarded_state", lambda *a, **k: None)
     monkeypatch.setattr(agents, "issue", lambda *a, **k: {})
-    monkeypatch.setattr(agents, "_starting", lambda *a: "start")
+    monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: "start")
+    monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: "start")
     sent = []
     runs = iter(
         [
