@@ -151,13 +151,10 @@ RELEASED_KEEP_S = 600
 
 
 def _prune_released_holds(s) -> None:
-    """Drop the released `plan_holds` entries older than `RELEASED_KEEP_S` s (or unreadable)."""
+    """Drop released `plan_holds` entries older than `RELEASED_KEEP_S` s (or unreadable)."""
     holds = s.get("plan_holds")
-    if not isinstance(holds, dict):
-        return
     now = datetime.now(UTC)
-    for k in list(holds):
-        e = holds[k]
+    for k, e in list(holds.items()) if isinstance(holds, dict) else []:
         if not (isinstance(e, dict) and "released" in e):
             continue
         at = parse_time(e["released"]) if isinstance(e["released"], str) else None
@@ -166,10 +163,9 @@ def _prune_released_holds(s) -> None:
 
 
 def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
-    """Hold the tickets a plan or replan of `tid` creates until its result is applied (psvkl).
+    """Hold tickets a plan or replan of `tid` creates until its result is applied (psvkl).
 
-    A well-formed existing hold keeps its `since` and anchors: a retry keeps the window of the
-    first attempt."""
+    A well-formed existing hold is kept: a retry keeps the first attempt's window."""
     if not isinstance(s.get("plan_holds"), dict):
         s["plan_holds"] = {}
     _prune_released_holds(s)
@@ -198,23 +194,17 @@ def plan_holds(s, released: bool = False) -> list[dict]:
     Only the active holds; with `released` the holds released within `RELEASED_KEEP_S` s."""
     out = []
     for e in _section(s, "plan_holds").values():
-        if not (
-            isinstance(e, dict)
-            and all(isinstance(e.get(f), str) for f in ("db", "tid", "since"))
-            and isinstance(e.get("anchors"), list)
-            and all(isinstance(a, str) for a in e["anchors"])
-        ):
+        ok = isinstance(e, dict) and all(isinstance(e.get(f), str) for f in ("db", "tid", "since"))
+        if not (ok and isinstance(e.get("anchors"), list)):
+            continue
+        if not all(isinstance(a, str) for a in e["anchors"]):
             continue
         if "released" not in e:
             if not released:
                 out.append(e)
             continue
         at = parse_time(e["released"]) if isinstance(e["released"], str) else None
-        if (
-            released
-            and at is not None
-            and (datetime.now(UTC) - at).total_seconds() < RELEASED_KEEP_S
-        ):
+        if released and at and (datetime.now(UTC) - at).total_seconds() < RELEASED_KEEP_S:
             out.append(e)
     return out
 
