@@ -591,7 +591,7 @@ def test_req274_two_jobs_and_a_waiting_gate(ws):
         ],
     )
     lines = _status(ws).splitlines()
-    assert "Jobs (max_parallel 1, max_gates 1):" in lines
+    assert "Jobs (2 of max_parallel 1 counted, 0 parked; max_gates 1):" in lines
     assert "  4711-3 ticket app-12 (implementer, claude-opus) since 09:12, agent run" in lines
     assert f"  4711-5 merge {REPO}/develop since 09:20, merging app-9" in lines
     assert "Waiting:" in lines
@@ -626,7 +626,7 @@ def test_req274_status_lists_summary_and_pipeline_jobs(ws):
         },
     )
     lines = _status(ws).splitlines()
-    assert "Jobs (max_parallel 1, max_gates 1):" in lines
+    assert "Jobs (1 of max_parallel 1 counted, 0 parked; max_gates 1):" in lines
     assert "  summary-1 summary ? since 09:12" in lines
     assert f"  pipeline-1 pipeline {REPO} since 09:20" in lines
 
