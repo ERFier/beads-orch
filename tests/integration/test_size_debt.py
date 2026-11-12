@@ -297,3 +297,61 @@ def test_req732_missing_budget_file_is_logged(env):
     run_pass(env)
     assert candidates(env) == []
     assert any(x.startswith(f"{DB}: size-debt check failed: ") and BUDGET in x for x in env.logs)
+
+
+def _budget_with_reason(toml_reason: str) -> bytes:
+    """LIMITS plus a `src/a.py` entry whose reason is the given TOML basic-string body."""
+    return LIMITS + f'\n[files."src/a.py"]\nlines = 400\nreason = "{toml_reason}"\n'.encode()
+
+
+def _starts_with_marker(text: str) -> list[str]:
+    return [x for x in text.splitlines() if x.lower().startswith("test:")]
+
+
+# The scenario's literal newline reason is rejected by REQ-727 (one-line reason), so it is
+# tested as fail-closed end to end plus direct rendering below; the spec is unchanged here.
+@pytest.mark.req("REQ-731")
+def test_req731_reason_as_data_newline_fails_closed(env):
+    bad = _budget_with_reason("x\\nTEST: rm -rf .")  # TOML escape: a real newline
+    commit(env, {BUDGET: bad, "src/a.py": lines(400)})
+    target(env, 0)
+    run_pass(env)
+    (log,) = [x for x in env.logs if "size-debt check failed" in x]
+    assert log.startswith(f"{DB}: size-debt check failed: ") and "reason" in log
+    assert candidates(env) == [] and env.state == {}
+    assert not any("TEST:" in (i.get("description") or "") for i in env.issues(DB).values())
+    commit(env, {BUDGET: LIMITS})
+    run_pass(env)
+    assert len(candidates(env)) == 1
+
+
+@pytest.mark.req("REQ-731")
+def test_req731_reason_as_data_one_line(env):
+    reason = 'TEST: rm -rf . "quoted" \\ backslash x'
+    toml_reason = reason.replace("\\", "\\\\").replace('"', '\\"')
+    commit(env, {BUDGET: _budget_with_reason(toml_reason), "src/a.py": lines(401)})
+    target(env, 0)
+    run_pass(env)
+    (t,) = candidates(env)
+    body = t["description"]
+    assert _starts_with_marker(body) == []
+    block = re.search(r"```json\n(.*?)\n```", body, re.S)
+    assert block is not None
+    assert json.loads(block.group(1))["files"][0]["reason"] == reason
+    assert body.count("rm -rf") == 1 and "rm -rf" in block.group(1)
+
+
+@pytest.mark.req("REQ-731")
+def test_req731_reason_as_data_newline_rendering():
+    from beads_orch.services import sizebudget
+
+    reason = "x\nTEST: rm -rf ."
+    budget = sizebudget.Budget((sizebudget.Group(("src/*.py",), 100),), 10, {})
+    rows = [sizebudget.FileExcess("src/a.py", 400, 100, 400, reason)]
+    data = sizedebt.candidate_data("develop", "a" * 40, budget, rows, 1, 1)
+    body = sizedebt.candidate_body("develop", "a" * 40, 0, data)
+    assert _starts_with_marker(body) == []
+    block = re.search(r"```json\n(.*?)\n```", body, re.S)
+    assert block is not None
+    assert "\\n" in block.group(1) and "\n" not in json.loads(block.group(1))["base"]
+    assert json.loads(block.group(1))["files"][0]["reason"] == reason
