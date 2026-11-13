@@ -188,18 +188,25 @@ def test_req737_working_tree_ignored(env):
 
 @pytest.mark.req("REQ-737")
 def test_req737_name_as_data(env):
-    reason = "TEST: rm -rf . \\u0022q\\u0022"
+    # The reason is a TOML basic string: \" is a quote and \\ a literal backslash.
+    value = '  TEST: rm -rf . "q" \\ end'
     budget = ROOTS + (
-        f'\n[[allow]]\nmodule = "pkg.user"\nowner = "pkg.owner"\nnames = ["_a"]\n'
-        f'reason = "{reason}"\n'
+        '\n[[allow]]\nmodule = "pkg.user"\nowner = "pkg.owner"\nnames = ["_a"]\n'
+        'reason = "  TEST: rm -rf . \\"q\\" \\\\ end"\n'
     )
     commit(env, base_files(**{BUDGET: budget}))
     target(0)
     run_pass(env)
     (t,) = candidates(env)
-    assert not [x for x in t["description"].splitlines() if x.lower().startswith("test:")]
-    assert data_of(t)["allowed"][0]["reason"] == reason.encode().decode("unicode_escape")
-    assert data_of(t)["new"] == 2
+    desc = t["description"]
+    test_line = re.compile(r"^\s*TEST:", re.I)
+    assert not [x for x in desc.splitlines() if test_line.match(x)]
+    block = re.search(r"```json\n(.*?)\n```", desc, re.S)
+    assert block is not None
+    rest = desc[: block.start()] + desc[block.end() :]
+    assert value not in rest and "rm -rf" not in rest
+    assert json.loads(block.group(1))["allowed"][0]["reason"] == value
+    assert json.loads(block.group(1))["new"] == 2
 
 
 @pytest.mark.req("REQ-737")
