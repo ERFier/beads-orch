@@ -38,8 +38,8 @@ lines = 1008
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/merge.py"]
-lines = 1041
-reason = "beads-orch-bdpnz.11 (REQ-749) _note_base_gate counts standalone merges beside the merge results it reads, and beads-orch-bdpnz.10 (REQ-748) chooses the scope in _ticket_spec; neither can move in this change; reduce through the size-debt candidate"
+lines = 1081
+reason = "beads-orch-bdpnz.11.6 (REQ-749) _TestedGate and _reset_base_gate reset the base gate count beside the merge results they read, and beads-orch-bdpnz.11 counts standalone merges there; neither can move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1788
