@@ -279,10 +279,14 @@ def run_gate(
     A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
     With `st`, a gate that passed on the same tree and command is skipped and a green run is
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
-    `scope` and `changed_base` apply to merge gates only; an attempt gate is always scope
-    "attempt". A merge scope other than "integration" or "full" raises ValueError.
-    `changed_base` names the ref the changed-paths file (ORCH_GATE_CHANGED, merge gates only)
-    and the choice by `gate_rules` are taken against (ADR-0061); an attempt gate gets no file.
+    `scope` applies to merge gates only; an attempt gate is always scope "attempt". A merge
+    scope other than "integration" or "full" raises ValueError.
+    `changed_base` names the ref (the ticket's merge target) the changed-paths file
+    (ORCH_GATE_CHANGED, every gate, ADR-0175 Decision 5) and the choice by `gate_rules` are
+    taken against (ADR-0061). A merge gate lists the paths since the merge base; an attempt gate
+    lists the paths that differ between the target tree and HEAD (two-tree diff). Without
+    `changed_base`, or when the diff fails, the file holds `*`. Only merge gates get a report
+    directory.
     """
     plan = gate_plan(db, i, path, merge=merge, scope=scope, changed_base=changed_base)
     scope = plan.scope
@@ -355,10 +359,11 @@ def run_gate(
             files = gate_adapter.gate_files(
                 path,
                 scope,
-                changed=merge,
+                changed=True,
                 changed_base=changed_base,
                 report=merge,
-                **({} if paths is gate_policy.NOT_COMPUTED else {"paths": paths}),
+                direct=not merge,
+                **({} if not merge or paths is gate_policy.NOT_COMPUTED else {"paths": paths}),
             )
         except OSError as e:
             return [False, f"gate data files not created: {e}", "env", None]
@@ -509,13 +514,16 @@ def replay_gate(
     if not plan.cmd:
         return None
     path = str(path)
+    replay_paths: dict[str, Any] = (
+        {} if plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}
+    )
     files = gate_adapter.gate_files(
         path,
         plan.scope,
         changed=merge,
         changed_base=base,
         report=merge,
-        **({} if plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}),
+        **replay_paths,
     )
     out: list[Replay] = []
     try:

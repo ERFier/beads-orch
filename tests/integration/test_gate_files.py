@@ -118,13 +118,67 @@ def test_release_gate_empty_file_and_scope_full(env, tmp_path):
     assert not os.path.exists((out / "path").read_text().strip())
 
 
+def attempt_gate(env, base="refs/heads/develop", **kw):
+    return gates.run_gate("db", {"id": "t1"}, str(env), changed_base=base, **kw)
+
+
 @pytest.mark.req("REQ-170")
-def test_attempt_gate_scope_only(env, tmp_path):
+def test_attempt_gate_gets_changed_paths_without_report(env, tmp_path):
+    g(env, "branch", "feature/x", "develop")
+    (env / "$(touch pwned).py").unlink()
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "only a")
     out = setup_cmd(env, tmp_path)
-    assert gates.run_gate("db", {"id": "t1"}, str(env))[0]
+    C.repos["db"]["test_command"] = (
+        COPY.format(d=out) + f"; env | grep -c ORCH_GATE_REPORT > {out}/report; true"
+    )
+    assert attempt_gate(env, "refs/heads/feature/x")[0]
     assert (out / "scope").read_text().strip() == "attempt"
-    assert (out / "path").read_text().strip() == ""
-    assert not (out / "changed").exists()
+    assert (out / "changed").read_bytes() == b"a.py\0"
+    assert (out / "report").read_text().strip() == "0"
+    assert not os.path.exists((out / "path").read_text().strip())
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_file_removed_after_failure(env, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    C.repos["db"]["test_command"] = COPY.format(d=out) + "; exit 1"
+    assert not attempt_gate(env)[0]
+    assert (out / "changed").exists()
+    assert not os.path.exists((out / "path").read_text().strip())
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_missing_target_or_none_writes_star(env, tmp_path):
+    out = setup_cmd(env, tmp_path)
+    for base in ("refs/heads/missing", None):
+        assert attempt_gate(env, base)[0]
+        assert (out / "changed").read_bytes() == b"*\0"
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_diffs_two_trees_merge_gate_from_merge_base(env, tmp_path):
+    g(env, "checkout", "-q", "develop")
+    g(env, "checkout", "-q", "-b", "feature/x")
+    (env / "src").mkdir()
+    (env / "src" / "b.py").write_text("b\n")
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "target moved")
+    g(env, "checkout", "-q", "feature/t")
+    out = setup_cmd(env, tmp_path)
+    assert attempt_gate(env, "refs/heads/feature/x")[0]
+    assert sorted((out / "changed").read_bytes().decode().split("\0")[:-1]) == [
+        "$(touch pwned).py",
+        "a.py",
+        "src/b.py",
+    ]
+    assert merge_gate(env, "refs/heads/feature/x")[0]
+    assert sorted((out / "changed").read_bytes().decode().split("\0")[:-1]) == [
+        "$(touch pwned).py",
+        "a.py",
+    ]
+    assert not (env / "pwned").exists()
 
 
 @pytest.mark.req("REQ-170")
@@ -332,11 +386,11 @@ def test_req170_e_gate_shell_argv_same_with_and_without_file(env, tmp_path, monk
         return real(c, *a, **k)
 
     monkeypatch.setattr(util, "sh", spy)
-    assert gates.run_gate("db", {"id": "t1"}, str(env))[0]  # attempt: no file
+    assert attempt_gate(env)[0]  # attempt: with file too
     assert merge_gate(env)[0]  # merge: with file
     (a, ea), (m, em) = calls
     assert a == m == [*C.gate_shell, cmd]
-    assert "ORCH_GATE_CHANGED" not in (ea or {}) and "ORCH_GATE_CHANGED" in em
+    assert "ORCH_GATE_CHANGED" in ea and "ORCH_GATE_CHANGED" in em
     for name in ("pwned", "a.py"):
         assert not any(name in part for part in m)
 
