@@ -649,3 +649,32 @@ def test_req599_a_flag_written_between_the_read_and_the_close_triggers(env, monk
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
     assert list(triggers(env)) == ["app:app-7"]
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_flag_written_before_the_close_survives_a_failed_post_close_read(env, monkeypatch):
+    state_ = {"closed": False, "failed": False}
+
+    def close(db, tid, why):
+        state_["closed"] = True  # the flag lands just before bd closes the ticket
+        env.events.append(("close", tid))
+
+    def issue(db, tid):
+        if state_["closed"] and not state_["failed"]:
+            state_["failed"] = True
+            raise OSError("bd is down")
+        return {"id": tid, "title": "t", "metadata": dict(FLAG) if state_["closed"] else {}}
+
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", close)
+    monkeypatch.setattr("beads_orch.app.gitops.issue", issue)
+    ticket_branch(env, "app-7", "develop")
+    gitops.do_merge("app", "app-7", env.s)
+    assert state_["failed"] and triggers(env) == {}
+    from beads_orch.app import merge as app_merge
+
+    assert app_merge.resume_all(env.s, busy=set())
+    assert env.events.count(("close", "app-7")) == 1
+    assert list(triggers(env)) == ["app:app-7"]
+    e = release_tick(env)
+    assert e["by"] == ["app-7"]
+    assert any("started by app-7" in x for x in env.logs)
