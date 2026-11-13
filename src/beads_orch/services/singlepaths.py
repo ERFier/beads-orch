@@ -8,8 +8,10 @@ bounds, never imported, compiled or run.
 
 from __future__ import annotations
 
+import ast
 import re
 import tomllib
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -28,6 +30,7 @@ __all__ = [
     "module_of",
     "parse",
     "second_paths",
+    "sites",
 ]
 
 MAX_ROOTS = 20
@@ -227,6 +230,101 @@ def parse(text: str) -> Registry:
         pairs.add(pair)
         allows.append(entry)
     return Registry(parsed_roots, tuple(operations), tuple(allows))
+
+
+def _dotted_name(node: ast.expr) -> list[str] | None:
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return parts[::-1]
+
+
+def _bindings(tree: ast.Module, package: list[str]) -> dict[str, set[str]]:
+    """Every import binding anywhere in the module: local name -> dotted targets."""
+    found: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    found.setdefault(alias.asname, set()).add(alias.name)
+                else:
+                    top = alias.name.split(".")[0]
+                    found.setdefault(top, set()).add(top)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                if node.level - 1 > len(package):
+                    continue
+                base = package[: len(package) - (node.level - 1)]
+                prefix = ".".join([*base, *(node.module.split(".") if node.module else [])])
+            else:
+                prefix = node.module or ""
+            for alias in node.names:
+                if alias.name != "*" and prefix:
+                    found.setdefault(alias.asname or alias.name, set()).add(
+                        f"{prefix}.{alias.name}"
+                    )
+    return found
+
+
+def _lines_in(tree: ast.Module, package: list[str], registry: Registry) -> dict[str, set[int]]:
+    tables: dict[str, dict[str, list[str]]] = {"calls": {}, "methods": {}, "literals": {}}
+    for op in registry.operations:
+        for kind, table in tables.items():
+            for matcher in getattr(op, kind):
+                table.setdefault(matcher, []).append(op.name)
+    bound = _bindings(tree, package)
+    found: dict[str, set[int]] = {}
+
+    def hit(names: list[str], line: int) -> None:
+        for name in names:
+            found.setdefault(name, set()).add(line)
+
+    def literal(node: ast.expr) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            hit(tables["literals"].get(node.value, []), node.lineno)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            parts = _dotted_name(node.func)
+            if parts:
+                for target in bound.get(parts[0], ()):
+                    hit(tables["calls"].get(".".join([target, *parts[1:]]), []), node.lineno)
+            if isinstance(node.func, ast.Attribute):
+                hit(tables["methods"].get(node.func.attr, []), node.lineno)
+            for arg in node.args:
+                literal(arg)
+        elif isinstance(node, ast.List | ast.Tuple):
+            for elt in node.elts:
+                literal(elt)
+    return found
+
+
+def sites(sources: Mapping[str, str], registry: Registry, packages: Collection[str] = ()) -> Sites:
+    """Call sites of the declared operations, by AST; unparsable sources are skipped (REQ-740).
+
+    Import resolution is flow- and scope-insensitive and over-approximates: every import
+    anywhere in a module adds a target to its local name, and a call matches every target.
+    `packages` names the modules that are a package's `__init__.py`; relative imports of
+    those resolve against the module itself. A module that is the prefix of another supplied
+    module counts as a package too.
+    """
+    found: list[Site] = []
+    skipped: list[str] = []
+    for module in sorted(sources):
+        try:
+            tree = ast.parse(sources[module])
+        except (SyntaxError, ValueError):
+            skipped.append(module)
+            continue
+        is_package = module in packages or any(o.startswith(module + ".") for o in sources)
+        package = module.split(".") if is_package else module.split(".")[:-1]
+        for name, lines in _lines_in(tree, package, registry).items():
+            found.append(Site(name, module, tuple(sorted(lines))))
+    return Sites(tuple(sorted(found)), tuple(skipped))
 
 
 def is_owner(module: str, op: Operation) -> bool:

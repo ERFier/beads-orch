@@ -151,3 +151,81 @@ def test_by_operation_lists_sorted_second_path_modules_only():
         ("atomic-replace", ["pkg.app.x", "pkg.app.y"]),
         ("bd-create", ["pkg.app.z"]),
     ]
+
+
+def _found(module: str, src: str, **kw: object) -> list[tuple[str, tuple[int, ...]]]:
+    found = sp.sites({module: src}, reg(), **kw)  # type: ignore[arg-type]
+    return [(s.operation, s.lines) for s in found.sites]
+
+
+def test_req740_call_through_an_import_alias():
+    found = sp.sites({"pkg.app.x": "import os as o\no.replace(a, b)\n"}, reg())
+    assert [(s.operation, s.module) for s in found.sites] == [("atomic-replace", "pkg.app.x")]
+    assert sp.second_paths(found, reg()) == 1
+
+
+def test_req740_owner_submodule_and_command_word():
+    found = sp.sites({"pkg.adapters.git.ops": 'git("update-ref", ref)\n'}, reg())
+    assert [s.operation for s in found.sites] == ["git-ref"]
+    assert sp.second_paths(found, reg()) == 0
+
+
+@pytest.mark.parametrize(
+    ("module", "src", "expected"),
+    [
+        ("pkg.a", "from os import replace\nreplace(a, b)\n", "atomic-replace"),
+        ("pkg.a", "from pkg.adapters.beads import bd_create\nbd_create(x)\n", "bd-create"),
+        ("pkg.app.a", "from ..adapters.beads import bd_create\nbd_create(x)\n", "bd-create"),
+        ("pkg.a", "x.merge_into(b)\n", "branch-move"),
+        ("pkg.a", 'x = ["update-ref", y]\n', "git-ref"),
+        ("pkg.a", 'x = ("update-ref", y)\n', "git-ref"),
+    ],
+)
+def test_req740_matchers(module: str, src: str, expected: str):
+    assert [op for op, _ in _found(module, src)] == [expected]
+
+
+def test_req740_package_initializer_without_children():
+    src = "from .adapters.beads import bd_create\nbd_create(x)\n"
+    assert _found("pkg", src, packages=["pkg"]) == [("bd-create", (2,))]
+    assert _found("pkg", src) == []
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "from os import *\nreplace(a, b)\n",
+        'import os\ngetattr(os, "replace")(a, b)\n',
+        'f = {"update-ref": 1}\n',
+        'f(key="update-ref")\n',
+        "f = os.replace\nf(a, b)\n",
+    ],
+)
+def test_req740_not_matched(src: str):
+    assert _found("pkg.a", src) == []
+
+
+def test_req740_same_call_twice_counts_once():
+    found = sp.sites({"pkg.a": "import os\nos.replace(a, b)\nos.replace(c, d)\n"}, reg())
+    assert len(found.sites) == 1
+    assert found.sites[0].lines == (2, 3)
+
+
+def test_req740_unparsable_source_is_skipped_others_found():
+    found = sp.sites({"pkg.z": "def (:\n", "pkg.a": "import os\nos.replace(a, b)\n"}, reg())
+    assert found.skipped == ("pkg.z",)
+    assert [s.module for s in found.sites] == ["pkg.a"]
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "import os\ndef f(x: os.replace(a, b)): pass\n",
+        "import os\n[x for os in os.replace(a, b)]\n",
+        "import os\nos = None\nos.replace(a, b)\n",
+        "def f():\n    import os\ndef g():\n    os.replace(a, b)\n",
+        "os.replace(a, b)\nimport os\n",
+    ],
+)
+def test_req740_imports_are_flow_insensitive(src: str):
+    assert [op for op, _ in _found("pkg.a", src)] == ["atomic-replace"]
