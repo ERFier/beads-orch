@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-09 · Epic `beads-orch-gvnro` · Done interactively (user decision 2026-11-09, orch drained while it runs) · Builds on [ADR-0119](0119-target-architecture.md) (target architecture, layers, strangler rules) · Replaces the intent of the closed candidate `beads-orch-92at` (module-split)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Code differs, the code stands: D3 names adapters/agentcli for agentcli; the module is app/cli/agent.py (user decision 2026-11-13: the wrapper bytes of ADR-0009/0010 stay).
+
 ## Context
 
 - **Phase 1 built the new layers beside the old code.** The 17 candidates of ADR-0119 added `core`, `ports`, `services`, `store`, `adapters` and `app` (about 13,500 lines on 2026-11-09). ADR-0119 kept every existing module in place ("Existing modules stay where they are until a candidate moves them"), and no candidate moves one.
