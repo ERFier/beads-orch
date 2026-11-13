@@ -197,7 +197,7 @@ def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, 
     monkeypatch.setattr(agents, "question_repo", lambda: _question_repo(q))
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: dec)
     monkeypatch.setattr(agents, "memories_text", lambda db, ticket=None: mem)
-    _patched = type("C", (), {"repos": {"db": {"decisions_file": "D.md"}}})
+    _patched = type("C", (), {"repos": {"db": {}}})
     monkeypatch.setattr("beads_orch.app.agents.C", _patched)
     monkeypatch.setattr("beads_orch.adapters.agents.C", _patched)
     i = {"id": "x-1.2", "title": "me", "description": "body", "labels": ["change:c"], **issue}
@@ -211,7 +211,7 @@ def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, 
     assert parts[0].source == "ticket x-1.2 (Beads, untrusted)"
     if dec:
         assert [p.source for p in parts if p.kind == "decisions"] == [
-            "project decisions (Beads decision records) and D.md"
+            "project decisions (Beads decision records)"
         ]
     if change:
         assert [p.source for p in parts if p.kind == "change-tickets"] == [

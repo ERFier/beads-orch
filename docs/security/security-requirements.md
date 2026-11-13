@@ -264,7 +264,7 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-363 | spec | decision-records: The project decisions part selects decisions |
 | REQ-364 | spec | decision-records: orch decisions import creates records idempotently |
 | REQ-365 | spec | decision-records: orch decisions list and accept show and vouch for records |
-| REQ-366 | spec | decision-records: The decisions file is deprecated |
+| REQ-366 | spec | decision-records: The decisions file is deprecated (removed, ADR-0074 Decision 10) |
 | REQ-367 | spec | change-pipeline: The plan step waits for a change slot |
 | REQ-368 | spec | change-pipeline: orch starts a run for a free change slot |
 | REQ-369 | spec | change-pipeline: Parallel changes need integration branches and a plan step |

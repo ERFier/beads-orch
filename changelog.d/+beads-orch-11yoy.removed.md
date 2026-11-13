@@ -1,0 +1,1 @@
+The deprecated `repos.<db>.decisions_file` key and the prompt placeholders `$DECISIONS` and `$SYS_DECISIONS` are removed (ADR-0074); `orch ids` no longer counts the file, and `orch doctor` tells a workspace that still sets the key to run `orch decisions import --repo <db> <path>` and delete it.

@@ -650,8 +650,8 @@ def test_req366_doctor_warns(workspace):
     C.repos[db]["decisions_file"] = "docs/decisions.md"
     (warn,) = [r for r in doctor._decisions_file(ctx) if r.status == "warn"]
     assert warn.message == (
-        "decisions_file is deprecated (ADR-0074): import it with "
-        f"orch decisions import --repo {db} docs/decisions.md and remove the key"
+        "decisions_file removed (ADR-0074): import it with "
+        f"orch decisions import --repo {db} docs/decisions.md and delete the key"
     )
 
 
