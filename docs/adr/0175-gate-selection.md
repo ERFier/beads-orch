@@ -4,6 +4,8 @@ Status: Accepted · Date: 2026-11-12
 Amends: ADR-0028 D1, D2, D3, D8 and the non-goal "Narrowing the attempt gate"
 Supersedes: none
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0180](0180-attempt-pass-reuse.md) (D2, D3).
+
 Builds on [ADR-0119](0119-target-architecture.md) and [ADR-0168](0168-legacy-dissolution.md)
 (layers), [ADR-0163](0163-gitops-gate-split.md) (gate layers),
 [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (owned checkouts),
