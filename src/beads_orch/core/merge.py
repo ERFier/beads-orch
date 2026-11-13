@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .units import UnitRef
 
-GATE_SCOPES = ("full", "integration", "none")
+GATE_SCOPES = ("full", "integration", "standalone", "none")
 SYNC_RULES = ("base", "integration", "release", "none")
 
 
@@ -69,7 +69,7 @@ class MergeStep:
 
 @dataclass(frozen=True)
 class MergeSpec:
-    """One merge. `gate_scope` is "full", "integration" or "none" (no gate before the move).
+    """One merge. `gate_scope` is "full", "integration", "standalone" or "none" (no gate).
 
     `sync` is "base", "integration" (the integration sync of a change record), "release" (the
     release sync of a release step) or "none".

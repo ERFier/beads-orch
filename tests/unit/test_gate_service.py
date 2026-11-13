@@ -73,3 +73,12 @@ def test_one_line_equals_flow_one_line(text):
 
 def test_id_pattern_equals_gatebackends():
     assert gate_policy._ID_OK.pattern == gatebackends._ID_OK.pattern
+
+
+def test_req748_standalone_scope_plan_and_fingerprint():
+    plan = gate_policy.plan(_inputs(scope="standalone", rules=[]), lambda: ())
+    assert (plan.stage, plan.scope) == ("base", "standalone")
+    args = (["bash", "-lc"], "s", "pytest")
+    full, alone = (gate_policy.fingerprint(*args, scope=s) for s in ("full", "standalone"))
+    assert full != alone  # same command: a standalone pass is never reused by a full gate
+    assert full == gate_policy.fingerprint(*args)

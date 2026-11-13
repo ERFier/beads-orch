@@ -38,8 +38,8 @@ lines = 1008
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/merge.py"]
-lines = 1023
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1028
+reason = "beads-orch-bdpnz.10 (REQ-748) the standalone gate scope is chosen in _ticket_spec, which owns the ticket merge spec and cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1788

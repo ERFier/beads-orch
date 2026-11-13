@@ -94,12 +94,14 @@ def test_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> s
 def selected_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> str:
     """Merge: the scope's command, else test_command, else the TEST: line.
 
-    The scope's command is `integration_test_command` for scope "integration" when it is a
-    non-empty string. Attempt: TEST: line, attempt_test_command, test_command; `scope` is
-    ignored when merge is False.
+    The scope's command is `integration_test_command` for scope "integration" and
+    `standalone_test_command` for scope "standalone" when it is a non-empty string.
+    Attempt: TEST: line, attempt_test_command, test_command; `scope` is ignored when merge
+    is False.
     """
     if merge:
-        scoped = C.repos[db].get("integration_test_command") if scope == "integration" else None
+        names = {"integration": "integration_test_command", "standalone": "standalone_test_command"}
+        scoped = C.repos[db].get(names[scope]) if scope in names else None
         if isinstance(scoped, str) and scoped:
             return scoped
         if C.repos[db].get("test_command"):
@@ -280,7 +282,7 @@ def run_gate(
     With `st`, a gate that passed on the same tree and command is skipped and a green run is
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
     `scope` applies to merge gates only; an attempt gate is always scope "attempt". A merge
-    scope other than "integration" or "full" raises ValueError.
+    scope other than "integration", "standalone" or "full" raises ValueError.
     `changed_base` names the ref (the ticket's merge target) the changed-paths file
     (ORCH_GATE_CHANGED, every gate, ADR-0175 Decision 5) and the choice by `gate_rules` are
     taken against (ADR-0061). A merge gate lists the paths since the merge base; an attempt gate
