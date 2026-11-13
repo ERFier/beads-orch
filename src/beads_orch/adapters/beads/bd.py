@@ -99,6 +99,9 @@ def _fresh_reads() -> Iterator[None]:
         _fresh_local.on = before
 
 
+fresh_reads = _fresh_reads  # the public name for callers outside this module
+
+
 @contextlib.contextmanager
 def pass_cache() -> Iterator[None]:
     """Serve repeated bd reads of the entering thread from stored output until the block ends."""
