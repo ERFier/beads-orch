@@ -253,3 +253,34 @@ def test_member_attempt_gate_gets_changed_paths_against_the_integration_branch(w
     assert all(x in member_files or x.startswith("fake-change-") for x in listed), listed
     assert not (run / "report").exists()
     assert not Path((run / "path").read_text(encoding="utf-8")).exists()
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_ticket_merge_into_base_runs_the_standalone_command(workspace):
+    ws = workspace()
+    runs = ws.root / "gate-runs"
+    runs.mkdir()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    standalone = f'echo "$ORCH_GATE_SCOPE" >> "{runs}/standalone"'
+    text = text.replace(
+        old,
+        'require_approval = false\ntest_command = "true"\n'
+        f"standalone_test_command = {json.dumps(standalone)}\n"
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+    plain = ws.bd(
+        REPO, "create", "Plain task", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+    )["id"]
+    for _ in range(12):
+        ws.orch("run", "--once")
+        if ws.issues(REPO)[plain]["status"] == "closed":
+            break
+    assert ws.issues(REPO)[plain]["status"] == "closed"
+    merges = [g for g in _gates(ws) if g["ticket"] == plain]
+    assert [g["scope"] for g in merges] == ["standalone"]
+    assert (runs / "standalone").read_text(encoding="utf-8").split() == ["standalone"]
