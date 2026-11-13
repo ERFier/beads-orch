@@ -34,8 +34,8 @@ lines = 1031
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/review.py"]
-lines = 1012
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-qhd0x: the checklist size log belongs to _process_review, which parses the review result here; reduce through the size-debt candidate"
+lines = 1064
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-qhd0x: the checklist size log belongs to _process_review, which parses the review result here, and the earlier-findings section and the reviewed commit belong to the review prompt built here; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/merge.py"]
 lines = 1023

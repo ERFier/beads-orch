@@ -221,3 +221,19 @@ def test_req657_core_over_clamped_budget_reports_clamped_m():
         "ticket context 122.1 KiB over the budget 117.2 KiB of tool argv; "
         "split or compact the ticket"
     )
+
+
+@pytest.mark.parametrize("kind", ["memory", "ticket-notes", "findings", "history"])
+def test_huge_backtick_line_does_not_make_the_prompt_unfittable(kind):
+    body = "intro\n" + "`" * 200_000 + "\n" + "x\n" * 50
+    parts = [part(kind, body)]
+    fitted = core_budget.fit(parts, 30000, {}, "app-1")
+    assert not fitted.over and fitted.core_tokens < 1000
+
+
+@pytest.mark.parametrize("kind", ["ticket-notes", "answers", "history", "memory"])
+@pytest.mark.parametrize("cap", [100, 200, 500])
+def test_cut_unclosed_fence_stays_within_cap(kind, cap):
+    body = "```` text\n".replace("````", "`" * 8) + "payload line\n" * 2000
+    kept, change = core_budget.cut(part(kind, body), cap, core_budget.where_of(kind, "app-1"))
+    assert change is not None and core_budget.estimate(kept.text) <= cap
