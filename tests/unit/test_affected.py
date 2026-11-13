@@ -301,20 +301,37 @@ def test_req175_syntax_error_module_is_kept(tmp_path):
 
 
 @pytest.mark.req("REQ-175")
-def test_req175_deterministic(tmp_path):
+@pytest.mark.parametrize("via_selection", [False, True])
+def test_req175_deterministic(tmp_path, via_selection):
     _tree(tmp_path)
     changed = [SRC_JOURNAL, "tests/e2e/test_e.py"]
-    assert select_affected(changed, tmp_path) == select_affected(list(changed), tmp_path)
+    if via_selection:
+        file = tmp_path / "changed"
+        file.write_bytes(("\0".join(changed) + "\0").encode())
+        env = {"ORCH_GATE_CHANGED": str(file), "ORCH_GATE_SCOPE": "integration"}
+
+        def run():
+            return selection(env, tmp_path)
+    else:
+
+        def run():
+            return select_affected(list(changed), tmp_path)
+
+    first = run()
+    assert first is not None
+    assert first == run()
 
 
 @pytest.mark.req("REQ-175")
-@pytest.mark.parametrize("scope", [None, "full", "other", "Integration"])
+@pytest.mark.parametrize(
+    "scope", [None, "full", "other", "Integration", " integration", "INTEGRATION", ""]
+)
 def test_req175_scope_that_never_narrows_selects_everything(tmp_path, scope):
     _tree(tmp_path)
     changed = tmp_path / "changed"
     changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
     env = {"ORCH_GATE_CHANGED": str(changed)}
-    if scope:
+    if scope is not None:
         env["ORCH_GATE_SCOPE"] = scope
     assert selection(env, tmp_path) is None
 
@@ -523,16 +540,6 @@ def test_req175_changelog_and_source_keep_importers_contract_items_and_reader(
 
 
 @pytest.mark.req("REQ-175")
-@pytest.mark.parametrize("scope", [" integration", "INTEGRATION", "full", ""])
-def test_req175_scope_spelling_variants_select_everything(tmp_path, scope):
-    _tree(tmp_path)
-    changed = tmp_path / "changed"
-    changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
-    env = {"ORCH_GATE_CHANGED": str(changed), "ORCH_GATE_SCOPE": scope}
-    assert selection(env, tmp_path) is None
-
-
-@pytest.mark.req("REQ-175")
 @pytest.mark.parametrize(
     "path",
     [
@@ -570,13 +577,23 @@ def test_req175_changed_test_module_that_fails_to_parse_is_kept(tmp_path):
 
 @pytest.mark.req("REQ-175")
 @pytest.mark.parametrize(
-    "arg",
+    "arg, retained",
     [
-        "gate",  # a name computed at runtime, e.g. NAMES[0]
-        "GATE",
-        42,
+        ("telemetry", True),  # a runtime-computed name that matches an affected component
+        *[
+            pytest.param(
+                a,
+                True,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    reason="beads-orch-12zbb: non-literal marker argument is not retained",
+                ),
+            )
+            for a in ("gate", "GATE", 42)
+        ],
         pytest.param(
             [1],
+            True,
             marks=pytest.mark.xfail(
                 strict=True, reason="beads-orch-wegfd: unhashable marker argument crashes"
             ),
@@ -584,7 +601,7 @@ def test_req175_changed_test_module_that_fails_to_parse_is_kept(tmp_path):
     ],
 )
 def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
-    tmp_path, monkeypatch, arg
+    tmp_path, monkeypatch, arg, retained
 ):
     base = tmp_path / "tests" / "integration"
     base.mkdir(parents=True)
@@ -605,16 +622,4 @@ def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
     item = _Marked(base / "test_dyn.py")
     items = [item]
     conftest._deselect_unaffected(_Config(), items)  # must not raise
-    assert items in ([], [item])
-
-
-@pytest.mark.req("REQ-175")
-def test_req175_selection_is_identical_across_calls_in_order(tmp_path):
-    _tree(tmp_path)
-    changed = tmp_path / "changed"
-    changed.write_bytes(f"{SRC_JOURNAL}\0tests/e2e/test_e.py\0".encode())
-    env = {"ORCH_GATE_CHANGED": str(changed), "ORCH_GATE_SCOPE": "integration"}
-    first = selection(env, tmp_path)
-    second = selection(env, tmp_path)
-    assert first is not None and first == second
-    assert sorted(first) == sorted(second)
+    assert items == [item]
