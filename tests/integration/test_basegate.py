@@ -117,7 +117,8 @@ def test_req750_failure_files_one_p1_bug_and_resets_the_count(bg):
     sha = g(bg.repo, "rev-parse", "develop")
     assert title == f"Full gate fails on develop at {sha[:12]}"
     assert (labels, prio, kw) == (["base-gate"], 1, {"itype": "bug"})
-    assert sha in desc and "tests/unit/test_a.py::test_x" in desc and "t2, t3" in desc
+    assert sha in desc and "tests/unit/test_a.py::test_x" in desc
+    assert '"t2"' in desc and '"t3"' in desc
     assert count(bg) == 0
     basegate.run_due()  # nothing is due any more
     assert len(bg.bugs) == 1
@@ -208,7 +209,7 @@ def test_req750_a_failed_filing_is_kept_and_retried_without_a_second_gate(bg):
     assert basegate.due_dbs() == ["db"]  # the filing is still due
     basegate.run_due()
     [(title, desc, *_)] = bg.bugs
-    assert "tests/unit/test_a.py::test_x" in desc and "t2, t3" in desc
+    assert "tests/unit/test_a.py::test_x" in desc and '"t2"' in desc and '"t3"' in desc
     assert basegate.due_dbs() == []
 
 
@@ -292,9 +293,8 @@ def test_req750_hostile_base_and_ticket_ids_reach_only_one_argument(bg, monkeypa
     title, desc = create[1], create[create.index("-d") + 1]
     assert title == f"Full gate fails on {HOSTILE_BASE} at {title.rsplit(' ', 1)[1]}"
     assert create.count(title) == 1 and create.count(desc) == 1  # one argument each
-    assert hostile_id in desc and HOSTILE_BASE in desc
-    # the counted id is only in the description argument, never another bd argument
-    assert [i for i, x in enumerate(create) if hostile_id in x] == [create.index(desc)]
+    assert HOSTILE_BASE in desc and hostile_id not in desc  # REQ-95 (k): not a valid id
+    assert not any(hostile_id in x for x in create)
     assert not any(hostile_id in x for a in bd_calls if a is not create for x in a)
     shell = list(C.gate_shell)
     for argv in calls:  # never split or run through the gate shell
