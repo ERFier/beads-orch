@@ -353,3 +353,37 @@ def test_req748_release_specs_keep_no_gate_scope(monkeypatch):
     ):
         spec = app_merge.release_spec(_release_ctx(), {}, kind, source, target)
         assert spec.gate_scope == "none"
+
+
+@pytest.mark.req("REQ-748")
+@pytest.mark.xfail(strict=True, reason="beads-orch-br3zb: blank standalone command is truthy")
+def test_req748_whitespace_only_standalone_command_is_unset(stub, monkeypatch):
+    for blank in (" ", "\t\n", "   "):
+        repo = {"test_command": "pytest", "standalone_test_command": blank}
+        monkeypatch.setattr(C, "repos", {DB: repo}, raising=False)
+        spec = app_merge.ticket_spec(DB, "t-2", {}, None, decided=None, approved=False)
+        assert spec.gate_scope == "full", repr(blank)
+
+
+@pytest.mark.req("REQ-748")
+@pytest.mark.parametrize(
+    "target",
+    [
+        "feature/c",
+        pytest.param(
+            "develop",
+            marks=pytest.mark.xfail(
+                strict=True, reason="beads-orch-ny7u1: base-target resolution gets standalone"
+            ),
+        ),
+    ],
+)
+def test_req748_resolution_ticket_never_gets_standalone(stub, monkeypatch, target):
+    _standalone(monkeypatch)
+    spec = app_merge._ticket_spec(
+        DB, {}, target, "fix/t-2", None, f"{DB}:openspec/changes/c",
+        decided=None, approved=False, resolution=True,
+    )  # fmt: skip
+    assert spec.gate_scope != "standalone"
+    if target == "feature/c":
+        assert spec.kind is MergeKind.RESOLUTION and spec.gate_scope == "integration"

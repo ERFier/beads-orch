@@ -82,3 +82,12 @@ def test_req748_standalone_scope_plan_and_fingerprint():
     full, alone = (gate_policy.fingerprint(*args, scope=s) for s in ("full", "standalone"))
     assert full != alone  # same command: a standalone pass is never reused by a full gate
     assert full == gate_policy.fingerprint(*args)
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_standalone_and_integration_records_are_never_reused_across_scopes():
+    args = (["bash", "-lc"], "s", "pytest")
+    fps = {
+        s: gate_policy.fingerprint(*args, scope=s) for s in ("full", "integration", "standalone")
+    }
+    assert len(set(fps.values())) == 3  # a gate_ok of one scope never matches another

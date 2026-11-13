@@ -6,6 +6,7 @@ and the journal are real.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -246,3 +247,107 @@ def test_req749_the_changed_baseline_is_the_last_commit_even_after_a_failure(bg)
         merge_ticket(bg, f"t{n}", "develop")
     basegate.run_due()
     assert seen == [first]
+
+
+HOSTILE_BASE = "feat/$(touch${IFS}pwned);`touch${IFS}pwned2`"
+
+
+def remotes_and_tags(e):
+    cfg = subprocess.run(
+        ["git", "config", "--get-regexp", "^remote\\."], cwd=e.repo, capture_output=True, text=True
+    )
+    return g(e.repo, "remote"), g(e.repo, "tag"), cfg.stdout
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_hostile_base_and_ticket_ids_reach_only_one_argument(bg, monkeypatch, tmp_path):
+    from beads_orch.adapters.beads import bd as beads_bd
+    from beads_orch.platform import util
+
+    g(bg.repo, "branch", HOSTILE_BASE, "develop")
+    standalone_merges(bg)
+    hostile_id = "t9; touch pwned $(touch pwned)"
+    basegate._atomic(lambda d: basegate.count(d, "db", hostile_id, "f" * 40))
+    bg.cmds["test_command"] = "echo 'FAILED tests/unit/test_a.py::test_x'; exit 1"
+    monkeypatch.setattr(basegate, "base_of", lambda db: HOSTILE_BASE)
+    # the real ticket-creation adapter; only its process boundary (bd) is an offline recorder
+    monkeypatch.setattr(basegate, "ensure_ticket", beads_bd.ensure_ticket)
+    bd_calls = []
+
+    def fake_bd(db, *args, js=False, check=True, fresh=False):
+        bd_calls.append(list(args))
+        return {"id": "bug-9"} if args and args[0] == "create" else []
+
+    monkeypatch.setattr(beads_bd, "bd", fake_bd)
+    calls = []
+    real = util.sh
+
+    def spy(cmd, *a, **k):
+        calls.append(list(cmd))
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(util, "sh", spy)
+    basegate.run_due()
+    [create] = [a for a in bd_calls if a[0] == "create"]
+    title, desc = create[1], create[create.index("-d") + 1]
+    assert title == f"Full gate fails on {HOSTILE_BASE} at {title.rsplit(' ', 1)[1]}"
+    assert create.count(title) == 1 and create.count(desc) == 1  # one argument each
+    assert hostile_id in desc and HOSTILE_BASE in desc
+    # the counted id is only in the description argument, never another bd argument
+    assert [i for i, x in enumerate(create) if hostile_id in x] == [create.index(desc)]
+    assert not any(hostile_id in x for a in bd_calls if a is not create for x in a)
+    shell = list(C.gate_shell)
+    for argv in calls:  # never split or run through the gate shell
+        assert not any(hostile_id in part for part in argv)
+        if argv[: len(shell)] == shell:
+            assert not any("touch" in part for part in argv[len(shell) :])
+    assert any(HOSTILE_BASE in part for argv in calls for part in argv)
+    assert not list(tmp_path.glob("**/pwned*")) and not (Path.cwd() / "pwned").exists()
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_a_timeout_files_a_bug_and_resets_the_count(bg):
+    bg.cmds["test_command"] = "echo 'FAILED tests/unit/test_a.py::test_x'; sleep 30"
+    bg.cmds["gate_rerun"] = "exit 1"
+    C.general["timeout_s"] = 1
+    standalone_merges(bg)
+    basegate.run_due()
+    [(title, desc, labels, prio, kw)] = bg.bugs
+    assert (labels, prio) == (["base-gate"], 1) and count(bg) == 0
+
+
+def _raising_gate(bg, seen):
+    def boom(db, path, since):
+        seen.append(path)
+        raise RuntimeError("gate blew up")
+
+    bg.monkeypatch.setattr(basegate, "_gate", boom)
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_the_worktree_is_removed_when_the_gate_raises(bg):
+    standalone_merges(bg)
+    seen = []
+    _raising_gate(bg, seen)
+    basegate.run_due()  # does not raise
+    [path] = seen
+    assert not Path(path).exists()
+    assert "worktree " + str(path) not in g(bg.repo, "worktree", "list", "--porcelain")
+    assert bg.bugs == [] and any("base gate error: RuntimeError" in x for x in bg.logs)
+
+
+@pytest.mark.req("REQ-750")
+@pytest.mark.parametrize("outcome", ["pass", "fail", "env", "raise"])
+def test_req750_no_ref_tag_or_remote_changes_in_any_outcome(bg, outcome):
+    g(bg.repo, "tag", "v0.0.1")
+    standalone_merges(bg)
+    if outcome == "fail":
+        bg.cmds["test_command"] = "exit 1"
+    elif outcome == "env":
+        bg.cmds["gate_setup"] = "false"
+    elif outcome == "raise":
+        _raising_gate(bg, [])
+    before, others = refs(bg), remotes_and_tags(bg)
+    basegate.run_due()
+    assert refs(bg) == before and remotes_and_tags(bg) == others
+    assert g(bg.repo, "status", "--porcelain") == ""
