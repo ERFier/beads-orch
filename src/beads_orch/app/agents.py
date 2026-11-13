@@ -753,6 +753,18 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     }
 
 
+def _last_line(stdout: str, stderr: str) -> str | None:
+    """The last non-blank line of stderr, else of stdout: printable, at most 200 characters.
+
+    Agent-controlled text: only ever used as one log line or a needs-human cause.
+    """
+    for text in (stderr, stdout):
+        lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+        if lines:
+            return "".join(c if c.isprintable() else "?" for c in lines[-1])[:200]
+    return None
+
+
 def _classify_run(db, tid, cwd, strategy, run):
     """(class, Failure|None, detail|None) of one run; a readable result is "agent"/"tool"."""
     res = run["res"]
@@ -788,7 +800,11 @@ def _classify_run(db, tid, cwd, strategy, run):
             detail = f"timeout after {n} s, worktree changed" if run["timed_out"] else None
             detail = detail or "no result file"
         elif kind == "agent":
-            detail = f"timeout after {n} s" if run["timed_out"] else "no result file"
+            if run["timed_out"]:
+                detail = f"timeout after {n} s"
+            else:
+                line = _last_line(run["stdout"], run["stderr"])
+                detail = f"no result file: {line}" if line else "no result file"
         if detail:
             log(f"{tid}: {kind} — {detail}")
     return kind, failure, detail
