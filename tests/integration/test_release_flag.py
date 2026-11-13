@@ -448,8 +448,10 @@ def _merge_kind(env, kind: str) -> tuple[str, str | None]:
         g(env.repo, "worktree", "remove", "--force", str(wt))
         assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
         return "app:app-9", None
-    tid = {"ticket": "app-7", "mini-change": "app-9.2", "resolution": "app-7.r1"}[kind]
-    if kind == "mini-change":  # a change without an integration branch merges into the base
+    tid = {"ticket": "app-7", "change-ticket-into-base": "app-9.2", "resolution": "app-7.r1"}[kind]
+    if (
+        kind == "change-ticket-into-base"
+    ):  # a change without an integration branch merges into the base
         env.s["specs"][CHANGE_KEY] = {"epic": "app-9", "tickets": {tid: {}}, "done": False}
     ticket_branch(env, tid, "develop")
     assert gitops.do_merge("app", tid, env.s)[0] is True
@@ -458,7 +460,7 @@ def _merge_kind(env, kind: str) -> tuple[str, str | None]:
 
 @pytest.mark.req("REQ-599")
 @pytest.mark.parametrize(
-    "kind", ["ticket", "change-branch", "change-merge", "mini-change", "resolution"]
+    "kind", ["ticket", "change-branch", "change-merge", "change-ticket-into-base", "resolution"]
 )
 def test_req599_every_merge_kind_writes_one_trigger(env, kind):
     env.meta.update(FLAG)
@@ -551,3 +553,205 @@ def test_req599_the_passes_save_state_keeps_the_trigger_the_subscriber_wrote(env
     assert list(statelock._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
     assert list(s["release_triggers"]) == ["app:app-7"]
     assert release_tick(env)["by"] == ["app-7"] and env.calls == ["release"]
+
+
+def bd_cli(e, *args):
+    r = subprocess.run(["bd", *args, "--json"], cwd=e.repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+@pytest.fixture
+def fake_bd(env, monkeypatch, tmp_path):
+    """The real bd adapter over the fake bd: tickets, flags and the pass cache are real."""
+    from beads_orch.adapters.beads import bd as bd_adapter
+    from tests.conftest import install_fakes
+
+    install_fakes(tmp_path / "bin", fallback=True)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("BEADS_DIR", str(env.repo / ".beads"))
+    monkeypatch.setattr(bd_adapter, "repo_path", lambda db: env.repo)
+    monkeypatch.setattr("beads_orch.app.gitops.issue", bd_adapter.issue)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", bd_adapter.bd_close)
+    return env
+
+
+@pytest.mark.req("REQ-599")
+@pytest.mark.parametrize("kind", ["ticket", "change-merge"])
+def test_req599_a_flag_set_after_the_merge_job_started_still_triggers(fake_bd, monkeypatch, kind):
+    """The epilogue reads the ticket afresh: the row cached when the job started has no flag."""
+    from beads_orch.adapters.beads import bd as bd_adapter
+
+    env = fake_bd
+    tid = bd_cli(env, "create", "t")["id"]
+
+    def flag_during_the_gate(*a, **k):
+        # another process (`orch release after`) writes it: this pass's cache is not cleared
+        db = env.repo / ".beads" / "db.json"
+        doc = json.loads(db.read_text())
+        doc["i"][tid]["metadata"] = {"release_after_merge": True}
+        db.write_text(json.dumps(doc))
+        return True, "", "code"
+
+    monkeypatch.setattr(gates, "run_gate", flag_during_the_gate)
+    if kind == "change-merge":
+        add_change(env)
+        env.s["specs"][CHANGE_KEY]["epic"] = tid
+        env.s["specs"][CHANGE_KEY]["change_merge"] = "pending"
+        wt = env.repo.parent / "change-wt"
+        g(env.repo, "worktree", "add", "-q", str(wt), "feature/x")
+        commit(wt, "x.py")
+        g(env.repo, "worktree", "remove", "--force", str(wt))
+    else:
+        ticket_branch(env, tid, "develop")
+    with bd_adapter.pass_cache():
+        assert not bd_adapter.issue("app", tid).get("metadata")  # cached before the flag exists
+        assert gitops.do_merge("app", tid, env.s)[0] is True
+    ((got, trig),) = triggers(env).items()
+    assert got == f"app:{tid}" and trig["after"] is None
+    e = release_tick(env)
+    assert e["by"] == [tid] and env.calls == ["release"]
+    assert any(f"run {e['run']} started by {tid}" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-599")
+@pytest.mark.parametrize("when", ["before-the-job", "during-the-gate"])
+def test_req599_a_flagged_replanned_ticket_merging_through_its_mini_change_triggers_once(
+    fake_bd, monkeypatch, when
+):
+    from beads_orch.adapters.beads import bd as bd_adapter
+
+    env = fake_bd
+    tid = bd_cli(env, "create", "t")["id"]
+    member = f"{tid}.1"
+    monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
+    monkeypatch.setattr(
+        C, "roles", {"impl": {"kind": "work"}, "replan": {"kind": "replan"}}, raising=False
+    )
+    repos = {"app": {"base_branch": "develop", "integration_branches": True}}
+    monkeypatch.setattr(C, "repos", repos, raising=False)
+    patched = SimpleNamespace(
+        wt_root=env.repo.parent / "wt", repos=repos, general=C.general, roles=C.roles
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.C", patched)
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.C",
+        patched,
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.open_issues",
+        lambda db: [
+            {"id": m, "status": "open", "labels": ["role:impl"]} for m in (member, f"{tid}.2")
+        ],
+    )
+
+    def flag():
+        db = env.repo / ".beads" / "db.json"
+        doc = json.loads(db.read_text())
+        doc["i"][tid]["metadata"] = {"release_after_merge": True}
+        db.write_text(json.dumps(doc))
+
+    key = f"app:replan/{tid}"
+    parent = {"id": tid, "title": "Parent", "issue_type": "bug", "labels": []}
+    assert gitops.open_replan_change("app", parent, env.s) == key
+    rec = env.s["specs"][key]
+    assert rec["format"] == "replan" and rec["integration"] is True and rec["epic"] == tid
+    path, _ = gitops.ticket_worktree("app", {"id": member, "title": "one"}, env.s)
+    commit(path, "member.py")
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.gitops.issue", lambda db, t: {"id": t, "metadata": {}})
+    assert gitops.do_merge("app", member, env.s) == (True, "", "")
+    monkeypatch.setattr("beads_orch.app.gitops.issue", bd_adapter.issue)
+    assert triggers(env) == {}
+
+    if when == "before-the-job":
+        flag()
+    else:
+
+        def gate(*a, **k):
+            flag()
+            return True, "", "code"
+
+        monkeypatch.setattr(gates, "run_gate", gate)
+    path, _ = gitops.ticket_worktree("app", {"id": tid, "title": "Parent"}, env.s)
+    commit(path, "own.py")
+    with bd_adapter.pass_cache():
+        assert bool(bd_adapter.issue("app", tid).get("metadata")) == (when == "before-the-job")
+        assert gitops.do_merge("app", tid, env.s)[0] is True
+    assert env.s["specs"][key]["done"] is True  # the mini-change effect ran
+    assert f"fix/replan-{tid}" not in g(env.repo, "branch", "--format=%(refname:short)").split()
+    files = g(env.repo, "ls-tree", "--name-only", "develop").split()
+    assert {"member.py", "own.py"} <= set(files)
+    ((got, trig),) = triggers(env).items()
+    assert got == f"app:{tid}" and trig["after"] is None
+    e = release_tick(env)
+    assert e["by"] == [tid] and env.calls == ["release"]
+    assert any(f"run {e['run']} started by {tid}" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_failed_fresh_read_is_retried_not_closed_with_a_stale_row(env, monkeypatch):
+    from beads_orch.adapters.beads import bd as bd_adapter
+
+    state_ = {"down": True}
+
+    def issue(db, tid):
+        if getattr(bd_adapter._fresh_local, "on", False) and state_["down"]:
+            raise OSError("bd is down")
+        return {"id": tid, "title": "t", "metadata": dict(FLAG)}
+
+    monkeypatch.setattr("beads_orch.app.gitops.issue", issue)
+    ticket_branch(env, "app-7", "develop")
+    gitops.do_merge("app", "app-7", env.s)
+    assert ("close", "app-7") not in env.events and triggers(env) == {}
+    state_["down"] = False
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert ("close", "app-7") in env.events
+    assert list(triggers(env)) == ["app:app-7"]
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_flag_written_between_the_read_and_the_close_triggers(env, monkeypatch):
+    flagged = {"on": False}
+
+    def close(db, tid, why):
+        flagged["on"] = True  # `orch release after` wrote it just before bd closed the ticket
+        env.events.append(("close", tid))
+
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", close)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.issue",
+        lambda db, tid: {"id": tid, "title": "t", "metadata": dict(FLAG) if flagged["on"] else {}},
+    )
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert list(triggers(env)) == ["app:app-7"]
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_flag_written_before_the_close_survives_a_failed_post_close_read(env, monkeypatch):
+    state_ = {"closed": False, "failed": False}
+
+    def close(db, tid, why):
+        state_["closed"] = True  # the flag lands just before bd closes the ticket
+        env.events.append(("close", tid))
+
+    def issue(db, tid):
+        if state_["closed"] and not state_["failed"]:
+            state_["failed"] = True
+            raise OSError("bd is down")
+        return {"id": tid, "title": "t", "metadata": dict(FLAG) if state_["closed"] else {}}
+
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", close)
+    monkeypatch.setattr("beads_orch.app.gitops.issue", issue)
+    ticket_branch(env, "app-7", "develop")
+    gitops.do_merge("app", "app-7", env.s)
+    assert state_["failed"] and triggers(env) == {}
+    from beads_orch.app import merge as app_merge
+
+    assert app_merge.resume_all(env.s, busy=set())
+    assert env.events.count(("close", "app-7")) == 1
+    assert list(triggers(env)) == ["app:app-7"]
+    e = release_tick(env)
+    assert e["by"] == ["app-7"]
+    assert any("started by app-7" in x for x in env.logs)
