@@ -942,8 +942,9 @@ _BATCH = "the `batch:` labels are written only through candidates._add_label"
 # (module, function) -> (labels or prefixes, reason); explicit, no wildcard (ADR-0058 Decision 8).
 KNOWN_SITES: KnownSites = {
     ("debt", "file_findings"): (
-        ("openspec-candidate", "gate-debt", "size-debt", "role:"),
-        "the labels are the detector's name (gate-debt, size-debt), plus openspec-candidate or a role",
+        ("openspec-candidate", "gate-debt", "size-debt", "boundary-debt", "role:"),
+        "the labels are the detector's name (gate-debt, size-debt, boundary-debt), plus "
+        "openspec-candidate or a role",
     ),
     ("agents", "restore_ticket"): (
         ("role:", "awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"),
