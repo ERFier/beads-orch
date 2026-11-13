@@ -204,3 +204,5 @@ Strangler order (tasks.md of the change, rule of ADR-0119): this ADR; then `serv
 - **Users:** gate debt now appears as a P1 `openspec-candidate` with the label `gate-debt` (a `changed` fragment of the implementation tickets says so).
 
 *Amendment 2026-11-12:* `size-debt` is a fourth detector of this framework ([ADR-0169](0169-size-debt.md), MODIFIED REQ-712).
+
+*Amendment 2026-11-12:* `boundary-debt` is a fifth detector of this framework ([ADR-0170](0170-boundary-debt.md), MODIFIED REQ-712).

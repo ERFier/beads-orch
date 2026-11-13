@@ -22,8 +22,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2141
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 2196
+reason = "ratchet start 2141; +55 for the REQ-736 boundary_budget check (beads-orch-bdne1.10), which the ticket places in doctor.py next to the flaky-debt check; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
@@ -50,8 +50,8 @@ lines = 1302
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
-lines = 1765
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1769
+reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1484
