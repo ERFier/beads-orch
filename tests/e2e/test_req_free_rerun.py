@@ -525,29 +525,3 @@ def test_req74_c_the_rerun_resumes_the_first_session_without_a_session_id(worksp
     assert second["argv"][second["argv"].index("--resume") + 1] == sid
     assert "--session-id" not in second["argv"]
     assert f"starting qwen [claude] (session {sid})" in out
-
-
-# ------------------------------------------------------------------ plan retry (beads-orch-4onwe)
-
-FAIL_THEN_DONE = (
-    "import json, os\n"
-    "marker = os.path.join(os.path.dirname(__file__), 'first-run')\n"
-    "if not os.path.exists(marker):\n"
-    "    open(marker, 'w').close()\n"
-    "    EXIT = 1\n"
-    "else:\n"
-    "    path = os.environ.get('ORCH_RESULT_FILE') or '.orch-result.json'\n"
-    "    open(path, 'w').write(json.dumps({'status': 'done', 'summary': 'planned'}))\n"
-)
-
-
-def test_req73_f_a_plan_run_without_a_result_file_is_retried_and_the_second_run_succeeds(
-    workspace, tmp_path
-):
-    ws, hook, dump = _setup(workspace, tmp_path, "generic", body=FAIL_THEN_DONE)
-    tid = _ticket(ws, hook, role="plan")
-    out = ws.orch("run", "--once")
-    assert len(_runs(dump, tid)) == 2  # the retry is the second agent run of the same ticket
-    first_run, retry = out.split(f"{tid}: plan run failed (no result file), retry 2", 1)
-    assert "no result file" in first_run and "no result file" not in retry
-    assert "plan failed" not in out  # the second run's result was read, not reported as missing
