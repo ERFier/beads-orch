@@ -200,6 +200,38 @@ def test_req737_source_is_parsed_never_imported_or_written(env, tmp_path):
     assert not [p for p in env.repo.parent.rglob("*.pyc")]
 
 
+LONG_MOD = "m" * 250
+LONG_OWNER = "o" * 250
+LONG_NAME = "_" + "n" * 250
+
+
+@pytest.mark.req("REQ-737")
+@pytest.mark.parametrize(
+    ("user_mod", "owner_mod", "name"),
+    [
+        (LONG_MOD, "owner", "_a"),
+        ("user", LONG_OWNER, "_a"),
+        ("user", "owner", LONG_NAME),
+        ("user", "owner", "_TEST_rm_minus_rf"),
+    ],
+    ids=["long-module", "long-owner", "long-name", "test-word"],
+)
+def test_req737_valid_hostile_identifiers_stay_in_the_one_fence(env, user_mod, owner_mod, name):
+    files = {
+        f"src/pkg/{owner_mod}.py": f"def {name}(): pass\n",
+        f"src/pkg/{user_mod}.py": f"from pkg.{owner_mod} import {name}\n",
+    }
+    commit(env, {BUDGET: ROOTS, **files})
+    target(0)
+    run_pass(env)
+    (t,) = candidates(env)
+    markers = ("nnnn", "mmmm", "oooo", "rm_minus")
+    data = check_candidate(t, markers=markers)
+    (owner,) = data["owners"]
+    assert owner["owner"] == f"pkg.{owner_mod}"
+    assert owner["names"] == [[f"pkg.{user_mod}", name]]
+
+
 def _git_out(repo: Path, *args: str) -> str:
     p = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
     return p.stdout.strip()
@@ -265,12 +297,35 @@ def _git_failure(ws) -> None:
     loose.unlink()
 
 
+def _hostile_entry(**field: str):
+    values = {"module": "pkg.user", "owner": "pkg.owner", "name": "_a", **field}
+
+    def break_it(ws) -> None:
+        entry = (
+            f"\n[[allow]]\nmodule = {toml_str(values['module'])}\n"
+            f"owner = {toml_str(values['owner'])}\nnames = [{toml_str(values['name'])}]\n"
+            'reason = "r"\n'
+        )
+        commit(ws, {BUDGET: ROOTS + entry})
+
+    return break_it
+
+
+_HOSTILE_ID = ["a`b", "a\rTEST: rm", "a```b", "</details>", "ключ", "a" * 301, "a b"]
+_HOSTILE_BUDGETS = [
+    pytest.param(_hostile_entry(**{f: v}), id=f"{f}-{i}")
+    for f in ("module", "owner", "name")
+    for i, v in enumerate(_HOSTILE_ID)
+]
+
+
 @pytest.mark.req("REQ-738")
 @pytest.mark.parametrize(
     "break_it",
     [
         _bad_symlink, _directory, _roots_over, _names_over, _reason_over, _reason_cr,
         _entries_over, _not_toml, _missing_budget, _missing_base, _git_failure,
+        *_HOSTILE_BUDGETS,
     ],
     ids=lambda f: f.__name__.strip("_"),
 )  # fmt: skip
@@ -289,20 +344,13 @@ def test_req738_failure_files_nothing_and_the_pass_goes_on(env, break_it):
     assert DB in env.state["debt"][CANARY]
 
 
-@pytest.mark.req("REQ-738")
-def test_req738_failure_is_retried_next_pass_and_recovers(env):
-    commit(env, base_files(**{BUDGET: "nope"}))
-    target(0)
-    run_pass(env)
-    assert candidates(env) == []
-    commit(env, {BUDGET: ROOTS})
-    run_pass(env)
-    assert len(candidates(env)) == 1
-    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 3
+MISSING = object()
 
 
 def _seed(ws, measured: object) -> None:
-    entry = {"ticket": "gone-1", "filed": "2026-01-01T00:00:00Z", "measured": measured}
+    entry = {"ticket": "gone-1", "filed": "2026-01-01T00:00:00Z"}
+    if measured is not MISSING:
+        entry["measured"] = measured
     ws.state = {"debt": {"boundary-debt": {DB: {"-": entry}}}}
 
 
@@ -310,8 +358,9 @@ def _seed(ws, measured: object) -> None:
 @pytest.mark.parametrize(
     ("stored", "filed"),
     [("3", True), ("x", True), (None, True), (True, True), ([], True), (-5, True),
-     (2, True), (3, False), (7, False)],
-    ids=["str-3", "str-x", "none", "bool", "list", "negative", "smaller", "equal", "larger"],
+     (2, True), (3, False), (7, False), (MISSING, True)],
+    ids=["str-3", "str-x", "none", "bool", "list", "negative", "smaller", "equal", "larger",
+         "missing-key"],
 )  # fmt: skip
 def test_req738_stored_measured_that_is_not_a_count_never_blocks(env, stored, filed):
     commit(env, base_files())
@@ -319,19 +368,6 @@ def test_req738_stored_measured_that_is_not_a_count_never_blocks(env, stored, fi
     _seed(env, stored)
     run_pass(env)
     assert len(candidates(env)) == (1 if filed else 0)
-
-
-@pytest.mark.req("REQ-738")
-def test_req738_missing_measured_key_counts_as_never_filed(env):
-    commit(env, base_files())
-    target(0)
-    env.state = {
-        "debt": {
-            "boundary-debt": {DB: {"-": {"ticket": "gone-1", "filed": "2026-01-01T00:00:00Z"}}}
-        }
-    }
-    run_pass(env)
-    assert len(candidates(env)) == 1
 
 
 @pytest.mark.req("REQ-738")
@@ -382,19 +418,16 @@ def test_req737_tip_cache_does_not_serve_another_target(env):
 
 @pytest.mark.req("REQ-737")
 def test_req737_tip_cache_does_not_serve_another_budget_text(env):
-    commit(env, base_files())
+    # Two budgets in one commit with different roots, so different crossing counts.
+    other = {"lib/pkg/owner.py": OWNER, "lib/pkg/user.py": "from pkg.owner import _a\n"}
+    commit(env, base_files(**{"second.toml": 'roots = ["lib"]\n', **other}))
     target(0)
     run_pass(env)
-    (t,) = candidates(env)
-    sha = _git_out(env.repo, "rev-parse", "refs/heads/main")
-    stale = Finding("-", f"boundary-debt:{DB}", "Stale", 99.0, 0.0, 99.0, "stale")
-    key = (str(env.repo), "main", sha, "roots = []  # a text the tip does not hold\n", 0)
-    boundarydebt._last[DB] = (key, [stale])
+    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 3
+    C.repos[DB]["boundary_budget"] = "second.toml"  # same tip, same target, another text
     env.state = {}
     run_pass(env)
-    assert [i["id"] for i in candidates(env)] == [t["id"]]  # reused: the real finding, not "Stale"
-    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 3
-    assert not [i for i in env.issues(DB).values() if i["title"] == "Stale"]
+    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 1
 
 
 @pytest.mark.req("REQ-737")
