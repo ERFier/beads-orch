@@ -479,12 +479,18 @@ class _SafeSteps:
 
 
 def _service(
-    db: str, tid: str, s: dict, issue: dict, target: str, effects: GitMergeEffects | None = None
+    db: str,
+    tid: str,
+    s: dict,
+    issue: dict,
+    target: str,
+    effects: GitMergeEffects | None = None,
+    gate: Any = None,
 ) -> MergeService:
     repo = tickets(s)
     return MergeService(
         gitops.vcs(db),
-        gates.TicketGate(s, db, tid, issue, target),
+        gate or gates.TicketGate(s, db, tid, issue, target),
         _GitopsTracker(db, issue),
         _SafeTickets(repo),  # type: ignore[arg-type]
         effects or GitMergeEffects(s, db, tid, issue),
@@ -495,6 +501,33 @@ def _service(
         allowed=lambda b: gitops.movable(db, b, s),
         trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
     )
+
+
+class _TestedGate:
+    """Wrap a gate runner; remember the commit a passed full-scope gate tested (REQ-749)."""
+
+    def __init__(self, inner: Any, db: str) -> None:
+        self.inner, self.db = inner, db
+        self.tested: str | None = None
+
+    def run(self, request: Any) -> Any:
+        out = self.inner.run(request)
+        if out.passed and request.scope == "full":
+            try:
+                self.tested = gitops.vcs(self.db).head(at=request.checkout)
+            except Exception as e:  # noqa: BLE001 - the reset never stops a merge
+                gitops.log(f"{self.db}: tested commit not read: {type(e).__name__}: {e}")
+        return out
+
+
+def _reset_base_gate(db: str, tid: str, tested: str | None) -> None:
+    """A passed full gate resets the count by the commit it tested. Never raises."""
+    if not tested:
+        return
+    try:
+        basegate.reset_covered_saved(db, tested)
+    except Exception as e:  # noqa: BLE001 - the reset never stops the loop
+        gitops.log(f"{tid}: base gate count not reset: {type(e).__name__}: {e}")
 
 
 def _note_base_gate(spec: MergeSpec, tid: str, result: MergeResult) -> None:
@@ -526,8 +559,11 @@ def merge_ticket(
     effects.preflown = True  # `check` does not repeat them
     spec = ticket_spec(db, tid, s, target, decided=decided, approved=approved)
     unit = UnitRef(UnitKind.TICKET, db, tid)
-    result = _service(db, tid, s, i, target, effects).merge(unit, spec)
+    tested = _TestedGate(gates.TicketGate(s, db, tid, i, target), db)
+    result = _service(db, tid, s, i, target, effects, gate=tested).merge(unit, spec)
     _note_base_gate(spec, tid, result)
+    if result.ok and spec.gate_scope == "full":
+        _reset_base_gate(db, tid, tested.tested)
     return result.as_tuple()
 
 
@@ -543,7 +579,11 @@ def merge_change(
         raise ValueError(f"{base} is not a branch orch may move in {db}.")
     spec = change_spec(db, tid, s, rec, decided=decided, approved=approved)
     unit = UnitRef(UnitKind.TICKET, db, tid)
-    return _service(db, tid, s, i, base).merge(unit, spec).as_tuple()
+    tested = _TestedGate(gates.TicketGate(s, db, tid, i, base), db)
+    result = _service(db, tid, s, i, base, gate=tested).merge(unit, spec)
+    if result.ok:
+        _reset_base_gate(db, tid, tested.tested)
+    return result.as_tuple()
 
 
 @changeflow.effect("change", "tickets>change-merge:done")

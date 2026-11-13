@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.app import basegate
+from beads_orch.app import basegate, gitops
 from beads_orch.app.gitops import C
 from beads_orch.platform import journal
 from beads_orch.store.state import _State, load_state
@@ -78,6 +78,33 @@ def test_req749_standalone_merges_start_the_base_gate_in_a_removed_detached_work
     lines = [x for x in journal.read() if x["type"] == "gate" and x["stage"] == "base"]
     assert [(x["ticket"], x["scope"]) for x in lines] == [("base:db", "full")]
     assert before == refs(bg) and count(bg) == 0  # moves no branch, no tag
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_change_merge_full_gate_resets_the_count(bg):
+    now = g(bg.repo, "rev-parse", "develop")
+    basegate._atomic(lambda d: [basegate.count(d, "db", f"a{i}", now) for i in range(7)] and None)
+    merge_ticket(bg, "t1", "feature/x")
+    assert gitops.do_merge("db", "epic", bg.s) == (True, "", "")
+    e = load_state()["base_gate"]["db"]
+    assert e["count"] == 0 and e["since"] == []
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_merge_landing_after_the_tested_commit_stays_counted(bg):
+    now = g(bg.repo, "rev-parse", "develop")
+    basegate._atomic(lambda d: basegate.count(d, "db", "a", now))
+    g(bg.repo, "checkout", "-q", "-b", "later", "develop")
+    (bg.repo / "later.py").write_text("later\n")
+    g(bg.repo, "add", "later.py")
+    g(bg.repo, "commit", "-qm", "later")  # a merge the tested commit does not contain
+    sha = g(bg.repo, "rev-parse", "HEAD")
+    g(bg.repo, "checkout", "-q", "human")
+    basegate._atomic(lambda d: basegate.count(d, "db", "late", sha))
+    merge_ticket(bg, "t1", "feature/x")
+    assert gitops.do_merge("db", "epic", bg.s) == (True, "", "")
+    e = load_state()["base_gate"]["db"]
+    assert e["since"] == ["late"] and e["count"] == 1
 
 
 @pytest.mark.req("REQ-750")
