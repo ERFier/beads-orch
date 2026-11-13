@@ -210,13 +210,13 @@ def fingerprint(
 ) -> str:
     """SHA-256 hex of the JSON list [*gate_shell, setup, command] (REQ-46).
 
-    The scope name is appended to the list for scope "integration" and "standalone" only, so
-    such a pass is never reused by another scope and every full or attempt record stays valid.
+    The scope name is appended to the list for every scope except `full`, so only a full pass is
+    reused by a full gate (REQ-169 (d), ADR-0180 Decision 1).
     `parts` (name and fingerprint pairs of a stage that is not `["shell"]`, ADR-0079 Decision 5)
     adds the suffix `"backends", *parts`; without it the list is as before.
     """
     items = [*gate_shell, setup, command]
-    if scope in ("integration", "standalone"):
+    if scope in ("attempt", "integration", "standalone"):
         items.append(scope)
     if parts is not None:
         items += ["backends", *parts]

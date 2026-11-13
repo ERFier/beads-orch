@@ -13,6 +13,7 @@ After every `done` result of a work ticket (the attempt gate) and when a unit is
 
 - The failing tests and an output tail in the ticket's notes.
 - A reused result is marked as reused in the journal and the review ticket.
+- An attempt pass no longer skips the merge gate: the merge gate runs the full command, and only an earlier full-scope pass on the same tree is reused (ADR-0180).
 - `orch gate run` replays the gate orch would run and moves nothing.
 
 ## What you can decide

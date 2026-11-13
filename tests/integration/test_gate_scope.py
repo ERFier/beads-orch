@@ -199,12 +199,12 @@ def test_full_scope_record_is_reused(env):
 
 
 @pytest.mark.req("REQ-169")
-def test_fingerprint_unchanged_for_full_and_differs_for_integration():
+def test_fingerprint_unchanged_for_full_and_differs_for_attempt_and_integration():
     C.gate_shell = ["bash", "-lc"]
     expect = hashlib.sha256(json.dumps(["bash", "-lc", "s", "c"]).encode()).hexdigest()
     assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c") == expect
     assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "full") == expect
-    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "attempt") == expect
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "attempt") != expect
     other = gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "integration")
     assert other != expect
     assert (
