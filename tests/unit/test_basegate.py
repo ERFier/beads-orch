@@ -80,6 +80,26 @@ def test_req751_feature_listed_with_both_tunes_and_the_page():
 
 
 @pytest.mark.req("REQ-749")
+def test_req749_drop_unreachable_drops_unknown_and_unreachable_keeping_order(repos):
+    state = {
+        "base_gate": {"db": {"count": 3, "since": ["a", "b", "c"], "commits": ["", "c1", "c2"]}}
+    }
+    reach = {"c1": False, "c2": True}
+    assert basegate.drop_unreachable(state, "db", reach.__getitem__) == ["a", "b"]
+    e = state["base_gate"]["db"]
+    assert (e["since"], e["commits"], e["count"]) == (["c"], ["c2"], 1)
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_drop_unreachable_is_off_without_the_standalone_command(repos):
+    del repos["standalone_test_command"]
+    state = {"base_gate": {"db": {"count": 2, "since": ["a", "b"], "commits": ["", "c1"]}}}
+    before = json.dumps(state, sort_keys=True)
+    assert basegate.drop_unreachable(state, "db", lambda c: False) == []
+    assert json.dumps(state, sort_keys=True) == before
+
+
+@pytest.mark.req("REQ-749")
 def test_req749_reset_covered_drops_the_newest_included_and_older_keeps_later(repos):
     state: dict = {}
     for n in range(60):
