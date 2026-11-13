@@ -70,13 +70,17 @@ def _ticket_spec(
         kind = MergeKind.MINI_CHANGE
     if resolution and member:
         kind = MergeKind.RESOLUTION
+    standalone = C.repos[db].get("standalone_test_command")
+    gate_scope = "integration" if member else "full"
+    if kind is MergeKind.TICKET_INTO_BASE and isinstance(standalone, str) and standalone:
+        gate_scope = "standalone"
     return MergeSpec(
         kind=kind,
         db=db,
         source=branch,
         target=target,
         checkout=checkout,
-        gate_scope="integration" if member else "full",
+        gate_scope=gate_scope,
         sync="none" if kind is MergeKind.RESOLUTION else "base",
         approval=ApprovalPolicy(frozenset({decided}) if decided is not None else None, approved),
         conflict=ConflictHandling(),

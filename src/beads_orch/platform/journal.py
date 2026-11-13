@@ -35,7 +35,7 @@ _TYPES = (
     "bd-calls",
     "flow-drift",
 )
-SCOPES = ("attempt", "integration", "full")
+SCOPES = ("attempt", "integration", "standalone", "full")
 _NAME = 200
 _TEST_ID = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same as gatebackends._ID_OK
 _PATH = 4096
@@ -409,7 +409,7 @@ def gate_scope(line: dict) -> str | None:
     if isinstance(scope, str) and scope in SCOPES:
         return scope
     stage = line.get("stage")
-    if stage in ("merge", "release"):
+    if stage in ("merge", "release", "base"):
         return "full"
     if stage == "rerun":
         return "attempt" if line.get("rerun_of") == "attempt" else "full"
