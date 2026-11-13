@@ -114,9 +114,37 @@ def _fence_after(lines: list[str], state: str | None = None) -> str | None:
     return state
 
 
+# A fence longer than this is never re-opened or closed by a cut and never reserved for: its text
+# comes from untrusted data, and the reserve must not be able to make a prompt unfittable.
+_MAX_FENCE = 9
+
+
 def _longest_fence(body: str) -> int:
-    """Length of the longest backtick fence line in `body`, 0 without one."""
-    return max((len(m.group(1)) for ln in body.splitlines() if (m := _FENCE.match(ln))), default=0)
+    """Length of the longest backtick fence line in `body` (at most _MAX_FENCE), 0 without one."""
+    longest = max(
+        (len(m.group(1)) for ln in body.splitlines() if (m := _FENCE.match(ln))), default=0
+    )
+    return min(longest, _MAX_FENCE)
+
+
+def _open_fence_at(lines: list[str], state: str | None = None) -> tuple[str | None, int]:
+    """Like `_fence_after`, plus the index of the line that opened the fence still open."""
+    opener = -1
+    for i, line in enumerate(lines):
+        m = _FENCE.match(line.rstrip("\r\n"))
+        if m is None:
+            continue
+        if state is None:
+            state, opener = m.group(1), i
+        elif len(m.group(1)) >= len(state) and not m.group(2).strip():
+            state, opener = None, -1
+    return state, opener
+
+
+def _fence_reserve(body: str) -> int:
+    """Bytes for a re-opening and a closing fence (each its length and a newline), else 5."""
+    fence_len = _longest_fence(body)
+    return 2 * (fence_len + 1) if fence_len else 5
 
 
 def _marker(kind: str, orig: int, kept: int, omitted: int, where: str) -> str:
@@ -145,9 +173,8 @@ def cut(part: P, cap: int, where: str) -> tuple[P, Cut | None]:
     raw = body.encode("utf-8")
     lines = raw.splitlines(keepends=True)
     reserve = len((heading + _max_marker(part.kind, body, where)).encode("utf-8"))
-    # A balancing fence needs its length plus a newline, one more if a final newline is missing.
-    fence_len = _longest_fence(body)
-    room = max(0, cap * 4 - reserve - (fence_len + 2 if fence_len else 5))
+    # Balancing fences (a re-opening one in end mode, a closing one) need length plus newline.
+    room = max(0, cap * 4 - reserve - _fence_reserve(body))
     end = KEEP[part.kind] == "end"
     selected: list[bytes] = []
     for line in reversed(lines) if end else lines:
@@ -171,20 +198,40 @@ def cut(part: P, cap: int, where: str) -> tuple[P, Cut | None]:
         map(len, lines[-len(selected) :] if end else lines[: len(selected)])
     ):
         omitted += 1
-    rendered = kept
-    kept_lines = kept.splitlines()
+    kept_lines = kept.splitlines(keepends=True)
+    before = ""
+    head: list[str] = []
     if end:
         # a kept tail may start inside a fence whose opening line was cut off
         cut_lines = len(lines) - len(selected)
+        skip = 0
         if selected and kept_bytes < sum(map(len, lines[-len(selected) :])):
-            cut_lines += 1  # the first kept line is a fragment: content, never a fence line
-            kept_lines = kept_lines[1:]
-        before = _fence_after([b.decode("utf-8", errors="replace") for b in lines[:cut_lines]])
-        if before:
-            rendered = before + "\n" + kept
-        still = _fence_after(kept_lines, before)
-    else:
-        still = _fence_after(kept_lines)
+            skip = 1  # the first kept line is a fragment: content, never a fence line
+        before = (
+            _open_fence_at([b.decode("utf-8", errors="replace") for b in lines[:cut_lines]])[0]
+            or ""
+        )
+        if len(before) > _MAX_FENCE:
+            # too long to re-open: drop the tail up to the line that closes that fence
+            drop = len(kept_lines)
+            for i in range(skip, len(kept_lines)):
+                if _open_fence_at([kept_lines[i]], before)[0] is None:
+                    drop = i + 1
+                    break
+            omitted += drop
+            kept_lines = kept_lines[drop:]
+            before, skip = "", 0
+        head, kept_lines = kept_lines[:skip], kept_lines[skip:]
+    state, opener = _open_fence_at(kept_lines, before or None)
+    still = state
+    if state and len(state) > _MAX_FENCE:
+        # too long to close: end the kept text before the line that opened that fence
+        omitted += len(kept_lines) - max(opener, 0)
+        kept_lines = kept_lines[: max(opener, 0)]
+        still = None
+    kept = "".join(head + kept_lines)
+    kept_bytes = len(kept.encode("utf-8"))
+    rendered = (before + "\n" if before else "") + kept
     if still:
         rendered = rendered + ("" if rendered.endswith("\n") else "\n") + still + "\n"
     marker = _marker(part.kind, len(raw), kept_bytes, omitted, where)
@@ -206,10 +253,7 @@ def core_tokens(parts: list[Part], tid: str) -> int:
             heading, body = _split(part.text)
             where = where_of(part.kind, tid)
             size += len((heading + _max_marker(part.kind, body, where)).encode("utf-8"))
-            fence_len = _longest_fence(body)
-            if fence_len:
-                # Include a separator newline for a body without a final newline.
-                size += fence_len + 2
+            size += _fence_reserve(body)
     return (size + 3) // 4
 
 
