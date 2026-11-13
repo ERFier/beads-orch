@@ -357,7 +357,8 @@ orch passes data to the gate command through environment variables that name fil
 
 **`ORCH_GATE_CHANGED`** names a temporary file (mode 0600, in the system temporary directory, never inside the worktree) with the paths the merge changes:
 
-- **Attempt, ticket and change merge:** the output of `git diff --name-only -z --no-renames --no-ext-diff refs/heads/<target>...HEAD --` in the gate's worktree, after the target was merged into it. For an attempt gate the target is the ticket's integration branch (of a change member), else the base branch, and `HEAD` is the attempt's commit. For the change merge that is the integration branch against the base branch.
+- **Attempt gate:** the output of `git diff --name-only -z --no-renames --no-ext-diff refs/heads/<target> HEAD --` in the gate's worktree. This is a two-tree diff of the target branch against the attempt's `HEAD`, with no merge base and no merge of the target first. The target is the ticket's integration branch (of a change member), else the base branch. When the target has advanced past the attempt's base, the paths include the target's own changes, so a selector should not assume they are only the attempt's.
+- **Ticket and change merge:** the output of `git diff --name-only -z --no-renames --no-ext-diff refs/heads/<target>...HEAD --` in the gate's worktree, after the target was merged into it (a three-dot diff against the merge base). For the change merge that is the integration branch against the base branch.
 - **Base gate:** the paths changed since the commit of the last passed full gate, in the detached base-tip worktree; `*` when there is none.
 - **Format:** each path followed by one NUL byte, as git's `-z` writes it, encoded as UTF-8. Paths are relative to the repo root. A rename shows as the deleted and the added path.
 - **`*`:** when orch cannot tell (the diff fails, or the caller knows no target), the file holds the single entry `*` (the bytes `*\0`). A selector must then select everything.
@@ -609,7 +610,7 @@ Any other key, and a `gate_rules` value that is not a list of tables, stops ever
 | `integration` | a ticket merge into a change's integration branch (scope `integration`) |
 | `base` | a ticket merge or the change merge into the base branch (scope `full`, or `standalone` for a standalone ticket merge), but not the release; also the base gate (scope `full`, ADR-0175) |
 
-The stage names follow the gate target, not `ORCH_GATE_SCOPE`, because a narrowed gate is not "full". `ORCH_GATE_SCOPE` keeps its value for a rule gate: a `base` rule gate still has scope `full`.
+The stage names follow the gate target, not `ORCH_GATE_SCOPE`, because a narrowed gate is not "full". `ORCH_GATE_SCOPE` keeps its value for a rule gate: a `base` rule gate retains the underlying scope, `full` or `standalone` as applicable (a standalone ticket merge's base rule gate has scope `standalone`, not `full`).
 
 ### Glob syntax
 
