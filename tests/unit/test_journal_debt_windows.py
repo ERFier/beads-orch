@@ -81,16 +81,45 @@ def test_req752_after_filter_applies_to_both_windows():
     assert previous == gates[1:3]
 
 
+def _named(ticket, minute, duration=400.0, **extra):
+    return _gate(duration, minute) | {"ticket": ticket} | extra
+
+
+_FULL = [_named(f"t{i}", i) for i in range(5)]
+_INTERLEAVED = [
+    x for pair in zip(_FULL, [_named("r", 9, rules=["docs"])] * 5, strict=True) for x in pair
+]
+
+
 @pytest.mark.req("REQ-752")
 @pytest.mark.parametrize(
-    "lines",
+    ("lines", "size", "newest"),
     [
-        [],
-        [_gate(400.0, i) for i in range(5)],
-        [_gate(400.0, i) for i in range(5)] + [_gate(20.0, 9, rules=["docs"])],
-        [_gate(400.0, 0), _gate(20.0, 1, outcome="failed"), _gate(500.0, 2, workers=3)],
+        ([], 3, []),
+        (_FULL, 3, ["t2", "t3", "t4"]),
+        (_INTERLEAVED, 3, ["t2", "t3", "t4"]),
+        (
+            [
+                _named("f1", 0, outcome="failed", rules=["docs"]),
+                _named("f2", 1, outcome="failed"),
+                _named("t1", 2),
+            ],
+            3,
+            ["t1"],
+        ),  # fmt: skip
+        (
+            [_named("a", 0, rules=True), _named("b", 1, rules="docs"), _named("c", 2)],
+            3,
+            ["a", "b", "c"],
+        ),  # fmt: skip
+        (
+            [_named(f"old{i}", i) for i in range(10)] + [_named("new", 10, host="b", cpus=6)],
+            10,
+            ["new"],
+        ),  # fmt: skip
     ],
 )
-def test_req752_debt_window_is_the_newest_of_debt_windows(lines):
-    newest, _previous = journal.debt_windows(lines, "r", None, 3)
-    assert journal.debt_window(lines, "r", None, 3) == newest
+def test_req752_debt_window_and_debt_windows_keep_the_known_selection(lines, size, newest):
+    # expected tickets are written out by hand, not derived from debt_windows
+    assert [x["ticket"] for x in journal.debt_window(lines, "r", None, size)] == newest
+    assert [x["ticket"] for x in journal.debt_windows(lines, "r", None, size)[0]] == newest

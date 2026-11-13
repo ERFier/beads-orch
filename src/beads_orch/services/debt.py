@@ -16,6 +16,7 @@ import statistics
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from typing import Any, Literal, get_args
 
 Trigger = Literal["pass", "change-merge"]
@@ -217,14 +218,32 @@ def alone(
     return {"count": count, "median_duration_s": median}
 
 
-def _median_duration(window: Sequence[Mapping[str, Any]]) -> float | None:
-    durations: list[float] = []
+def _exact_duration(value: object) -> Fraction | None:
+    """`value` as an exact rational when it is a finite real number (bool is not a number)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return Fraction(value)
+
+
+def _median_duration(window: Sequence[Mapping[str, Any]]) -> Fraction | None:
+    """The exact median of the durations; None when one is missing or the window is empty.
+
+    Exact rational arithmetic keeps extreme finite values from overflowing a float sum."""
+    durations: list[Fraction] = []
     for line in window:
-        duration = _finite_number(line.get("duration_s"))
+        duration = _exact_duration(line.get("duration_s"))
         if duration is None:
             return None
         durations.append(duration)
-    return statistics.median(durations) if durations else None
+    if not durations:
+        return None
+    durations.sort()
+    middle = len(durations) // 2
+    if len(durations) % 2:
+        return durations[middle]
+    return (durations[middle - 1] + durations[middle]) / 2
 
 
 def trend(

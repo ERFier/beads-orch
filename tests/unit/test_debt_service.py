@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 
 import pytest
 
@@ -231,3 +232,20 @@ def test_req752_trend_fall_is_negative():
 )
 def test_req752_trend_none_when_a_window_is_unusable(previous, newest):
     assert trend(previous, newest) is None
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_trend_extreme_finite_durations_do_not_overflow():
+    # a float sum or a float ratio would overflow here; the exact medians and rise do not
+    result = trend(_durations(1e-308), _durations(1e308))
+    assert result is not None
+    assert result["previous_median_s"] == 0 and result["median_s"] == int(1e308)
+    expected = round((Fraction(1e308) - Fraction(1e-308)) / Fraction(1e-308) * 100)
+    assert result["rise_pct"] == expected and result["window"] == 1
+    big = 1.7e308
+    assert trend(_durations(big, big), _durations(big, big)) == {
+        "previous_median_s": int(big),
+        "median_s": int(big),
+        "rise_pct": 0,
+        "window": 2,
+    }
