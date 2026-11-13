@@ -34,7 +34,7 @@ def _step_from(raw: object) -> MergeStep | None:
         and isinstance(at, str)
     ):
         return None
-    return MergeStep(unit, kind, source, target, pinned, at)
+    return MergeStep(unit, kind, source, target, pinned, at, raw.get("closed") is True)
 
 
 class StateMergeSteps:
@@ -51,7 +51,7 @@ class StateMergeSteps:
         return _step_from(self._section().get(str(unit)))
 
     def put(self, step: MergeStep) -> None:
-        self._section()[str(step.unit)] = {
+        entry: dict[str, Any] = {
             "schema": RECORD_SCHEMA,
             "unit": str(step.unit),
             "kind": step.kind.value,
@@ -60,6 +60,9 @@ class StateMergeSteps:
             "pinned": step.pinned,
             "at": step.at,
         }
+        if step.closed:
+            entry["closed"] = True
+        self._section()[str(step.unit)] = entry
 
     def drop(self, unit: UnitRef) -> None:
         self._section().pop(str(unit), None)
