@@ -608,7 +608,7 @@ Any other key, and a `gate_rules` value that is not a list of tables, stops ever
 |---|---|
 | `attempt` | the attempt gate |
 | `integration` | a ticket merge into a change's integration branch (scope `integration`) |
-| `base` | a ticket merge or the change merge into the base branch (scope `full`, or `standalone` for a standalone ticket merge), but not the release; also the base gate (scope `full`, ADR-0175) |
+| `base` | a ticket merge or the change merge into the base branch (scope `full`, or `standalone` for a standalone ticket merge), but not the release. The periodic base gate (scope `full`, ADR-0175) selects no rule: it runs `test_command` directly |
 
 The stage names follow the gate target, not `ORCH_GATE_SCOPE`, because a narrowed gate is not "full". `ORCH_GATE_SCOPE` keeps its value for a rule gate: a `base` rule gate retains the underlying scope, `full` or `standalone` as applicable (a standalone ticket merge's base rule gate has scope `standalone`, not `full`).
 
