@@ -46,4 +46,5 @@ def test_plan_and_replan_without_result_file_are_retried_then_done(
     )
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
     assert (tmp_path / "seen").exists()
-    assert "done" in out or "created" in out
+    kind = "plan" if labels == "role:plan" else "replan"
+    assert f"{tid}: {kind} done, created" in out

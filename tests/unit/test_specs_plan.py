@@ -541,10 +541,11 @@ def test_last_line_handles_crlf_line_endings():
 
 
 def test_last_line_is_one_capped_printable_line_for_hostile_input():
-    hostile = "ok\n" + ("\x1b[1m\r" + "y" * 300 + "\n") * 3
+    hostile = "ok\n\x1b[1m\x00" + "y" * 300 + "\n"
     got = agents._last_line("", hostile)
     assert len(got) == 200
-    assert got.isprintable() and "\n" not in got and "\r" not in got
+    assert got.startswith("?[1m?yy")
+    assert got.isprintable()
 
 
 @pytest.mark.parametrize("kind_name", ["plan", "replan"])
