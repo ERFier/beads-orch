@@ -495,12 +495,15 @@ def replay_gate(
     backends: Sequence[Sequence[str]],
     *,
     ticket: str = "",
+    target: str | None = None,
 ) -> list[Replay] | None:
     """Run the gate of `stage` as orch would, once per entry of `backends` (`orch gate run`).
 
     The request is built as `run_gate` and `release_gate` build it. Each entry is the ordered
     backend list of one `run_stage` call. Nothing is journalled, no admission slot is taken, and
-    nothing is retried. None when the stage has no gate command.
+    nothing is retried. None when the stage has no gate command. An attempt gate diffs the
+    worktree directly against `target` (a branch; the base branch when None), as a real attempt
+    gate does; merge and release stages ignore `target`.
     """
     merge = stage != "attempt"
     if stage == "release":
@@ -508,21 +511,23 @@ def replay_gate(
         plan = GatePlan(cmd, "", cmd, "release", "full", (), False, None, "")
         base: str | None = ""
     else:
-        base = f"refs/heads/{base_of(db)}"
+        branch = base_of(db) if merge or not target else target
+        base = f"refs/heads/{branch}"
         scope = "integration" if stage == "integration" else "full"
         plan = gate_plan(db, i, path, merge=merge, scope=scope, changed_base=base)
     if not plan.cmd:
         return None
     path = str(path)
     replay_paths: dict[str, Any] = (
-        {} if plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}
+        {} if not merge or plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}
     )
     files = gate_adapter.gate_files(
         path,
         plan.scope,
-        changed=merge,
+        changed=True,
         changed_base=base,
         report=merge,
+        direct=not merge,
         **replay_paths,
     )
     out: list[Replay] = []
