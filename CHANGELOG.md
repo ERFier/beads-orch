@@ -6,6 +6,26 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.66.0] - 2026-11-13
+
+### Added
+
+- A boundary budget with a private-name ratchet gate test and the opt-in `boundary-debt` detector (`boundary_budget`, `boundary_debt_target`) that files a candidate when private cross-module names exceed a target.
+- A path registry with a gate ratchet for single code paths and the opt-in `path-debt` detector (`path_registry`, `path_debt_target`).
+- Size budgets with a ratchet gate test and the opt-in `size-debt` detector (`size_budget`, `size_debt_target`) that files a candidate when oversized files exceed a target.
+
+### Changed
+
+- The bundled architect, system-architect, planner and proposer prompts, the OpenSpec and Spec Kit input fragments and the constitution template ask for an ADR only for a decision that outlives its change: structure, a dependency, an incompatible contract change, the security model, or a change to an accepted ADR (ADR-0174). An additive configuration key or result field no longer gets its own `arch` ticket. ADRs keep implementation guidance in a dated `Implementation notes` section, name what they change in `Amends:` and `Supersedes:` lines, and accepted ADRs are no longer edited in place.
+
+### Fixed
+
+- A ticket that a running plan or replan creates no longer starts before orch applied the run's result (dependencies, test commands, labels); `orch queue --all` shows it as `plan-running`.
+- The change pipeline no longer skips a batch forever as "already proposed" after its earlier change merged while one of its candidates stayed open; the batch can be proposed again.
+- The gate hang watch no longer reads a busy gate as hung when its final check runs after the gate has exited.
+- `orch status` marks jobs parked while they wait for gate capacity and counts them apart from the jobs that take a slot, so the Jobs heading no longer suggests that max_parallel is exceeded.
+
+
 ## [0.65.0] - 2026-11-12
 
 ### Changed

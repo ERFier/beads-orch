@@ -1,1 +1,0 @@
-A boundary budget with a private-name ratchet gate test and the opt-in `boundary-debt` detector (`boundary_budget`, `boundary_debt_target`) that files a candidate when private cross-module names exceed a target.
