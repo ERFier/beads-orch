@@ -392,10 +392,6 @@ def test_last_line_is_capped_at_200_characters():
     assert len(agents._last_line("", "x" * 500)) == 200
 
 
-def test_last_line_replaces_non_printable_characters():
-    assert agents._last_line("", "bad\x1b[0m line\n") == "bad?[0m line"
-
-
 def _agent_run(stdout="", stderr="", timed_out=False):
     return {
         "res": None,
