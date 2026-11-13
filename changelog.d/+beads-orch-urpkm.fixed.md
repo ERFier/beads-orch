@@ -1,0 +1,1 @@
+A change merge and the release merges no longer carry a `Reviewed-by:` trailer, even when the epic's record names a review tool with a coauthor; only ticket merges keep their trailer (ADR-0027, REQ-166).
