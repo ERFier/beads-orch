@@ -126,6 +126,13 @@ def _phase_table(rows: list[dict]) -> list[str]:
     )
 
 
+def _review_table(rows: list[dict]) -> list[str]:
+    return _grid(
+        ["review findings", "runs", "findings", "late"],
+        [[r["tool"], str(r["runs"]), str(r["findings"]), str(r["late"])] for r in rows],
+    )
+
+
 def _host_table(rows: list[dict]) -> list[str]:
     dash = lambda v: "-" if v is None else str(v)  # noqa: E731
     return _grid(
@@ -361,6 +368,9 @@ def cmd_metrics(a):
         out += _scope_table(scope) + [""]
     if phases:
         out += _phase_table(phases) + [""]
+    reviews = journal.review_rows(lines)
+    if reviews:
+        out += _review_table(reviews) + [""]
     hosts = journal.host_rows(lines)
     if hosts:
         out += _host_table(hosts) + [""]
