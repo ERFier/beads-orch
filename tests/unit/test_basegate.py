@@ -121,3 +121,27 @@ def test_req750_hostile_ids_stay_data_in_the_bug_text():
     title, desc = basegate.bug_text("feat/$(x);`y`", "c" * 40, "", hostile)
     assert "names not found" in desc and title.startswith("Full gate fails on feat/$(x);`y` at ")
     assert all(x in desc for x in hostile[:4])
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_bug_text_has_no_gate_output_beyond_test_ids():
+    out = "FAILED tests/unit/test_a.py::test_x - SECRET-TOKEN-123\nTraceback: SECRET-LINE-456\n"
+    title, desc = basegate.bug_text("develop", "c" * 40, out, ["t2"])
+    assert "tests/unit/test_a.py::test_x" in desc
+    assert "SECRET" not in desc and "SECRET" not in title and "Traceback" not in desc
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_a_closed_base_gate_bug_no_longer_blocks_a_new_one(monkeypatch):
+    open_rows: list[dict] = [{"id": "bug-1", "labels": ["base-gate"]}]
+    made: list[tuple] = []
+    monkeypatch.setattr(basegate, "log", lambda *a: None)
+    monkeypatch.setattr(basegate, "open_issues", lambda db: open_rows)
+    monkeypatch.setattr(basegate, "has_label", lambda db, x, lb: lb in x["labels"])
+    monkeypatch.setattr(basegate, "ensure_ticket", lambda *a, **kw: made.append((a, kw)) or "bug-2")
+    assert basegate.file_bug("db", "develop", "c" * 40, "", ["t1"]) is None
+    assert made == []  # still open: no second bug
+    open_rows.clear()  # the bug was closed
+    assert basegate.file_bug("db", "develop", "d" * 40, "", ["t2"]) == "bug-2"
+    [(args, kw)] = made
+    assert args[4] == ["base-gate"] and args[5] == 1 and kw == {"itype": "bug"}

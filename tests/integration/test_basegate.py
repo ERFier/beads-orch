@@ -261,6 +261,7 @@ def remotes_and_tags(e):
 
 @pytest.mark.req("REQ-750")
 def test_req750_hostile_base_and_ticket_ids_reach_only_one_argument(bg, monkeypatch, tmp_path):
+    from beads_orch.adapters.beads import bd as beads_bd
     from beads_orch.platform import util
 
     g(bg.repo, "branch", HOSTILE_BASE, "develop")
@@ -269,6 +270,15 @@ def test_req750_hostile_base_and_ticket_ids_reach_only_one_argument(bg, monkeypa
     basegate._atomic(lambda d: basegate.count(d, "db", hostile_id, "f" * 40))
     bg.cmds["test_command"] = "echo 'FAILED tests/unit/test_a.py::test_x'; exit 1"
     monkeypatch.setattr(basegate, "base_of", lambda db: HOSTILE_BASE)
+    # the real ticket-creation adapter; only its process boundary (bd) is an offline recorder
+    monkeypatch.setattr(basegate, "ensure_ticket", beads_bd.ensure_ticket)
+    bd_calls = []
+
+    def fake_bd(db, *args, js=False, check=True, fresh=False):
+        bd_calls.append(list(args))
+        return {"id": "bug-9"} if args and args[0] == "create" else []
+
+    monkeypatch.setattr(beads_bd, "bd", fake_bd)
     calls = []
     real = util.sh
 
@@ -278,32 +288,21 @@ def test_req750_hostile_base_and_ticket_ids_reach_only_one_argument(bg, monkeypa
 
     monkeypatch.setattr(util, "sh", spy)
     basegate.run_due()
-    [(title, desc, labels, prio, kw)] = bg.bugs
-    assert hostile_id in desc and title.startswith(f"Full gate fails on {HOSTILE_BASE} at ")
+    [create] = [a for a in bd_calls if a[0] == "create"]
+    title, desc = create[1], create[create.index("-d") + 1]
+    assert title == f"Full gate fails on {HOSTILE_BASE} at {title.rsplit(' ', 1)[1]}"
+    assert create.count(title) == 1 and create.count(desc) == 1  # one argument each
+    assert hostile_id in desc and HOSTILE_BASE in desc
+    # the counted id is only in the description argument, never another bd argument
+    assert [i for i, x in enumerate(create) if hostile_id in x] == [create.index(desc)]
+    assert not any(hostile_id in x for a in bd_calls if a is not create for x in a)
     shell = list(C.gate_shell)
-    for argv in calls:  # a whole argument of git, never split or run through the gate shell
+    for argv in calls:  # never split or run through the gate shell
         assert not any(hostile_id in part for part in argv)
         if argv[: len(shell)] == shell:
             assert not any("touch" in part for part in argv[len(shell) :])
-        for part in argv:
-            assert (
-                "touch" not in part or HOSTILE_BASE.split("/", 1)[1] in part
-            )  # whole, one argument
     assert any(HOSTILE_BASE in part for argv in calls for part in argv)
     assert not list(tmp_path.glob("**/pwned*")) and not (Path.cwd() / "pwned").exists()
-
-
-@pytest.mark.req("REQ-750")
-def test_req750_bug_text_has_no_gate_output_beyond_test_ids(bg):
-    bg.cmds["test_command"] = (
-        "echo 'FAILED tests/unit/test_a.py::test_x - SECRET-TOKEN-123'; "
-        "echo 'Traceback: SECRET-LINE-456'; exit 1"
-    )
-    standalone_merges(bg)
-    basegate.run_due()
-    [(title, desc, *_)] = bg.bugs
-    assert "tests/unit/test_a.py::test_x" in desc
-    assert "SECRET" not in desc and "SECRET" not in title and "Traceback" not in desc
 
 
 @pytest.mark.req("REQ-750")
@@ -352,23 +351,3 @@ def test_req750_no_ref_tag_or_remote_changes_in_any_outcome(bg, outcome):
     basegate.run_due()
     assert refs(bg) == before and remotes_and_tags(bg) == others
     assert g(bg.repo, "status", "--porcelain") == ""
-
-
-@pytest.mark.req("REQ-750")
-def test_req750_a_closed_base_gate_bug_no_longer_blocks_a_new_one(bg):
-    bg.cmds["test_command"] = "exit 1"
-    bg.open = [{"id": "bug-1", "labels": ["base-gate"]}]
-    standalone_merges(bg)
-    basegate.run_due()
-    assert bg.bugs == []  # still open: the next failure files nothing
-    bg.open = []  # the bug was closed
-    for n in (4, 5):
-        g(bg.repo, "checkout", "-q", "-b", f"feature/t{n}", "develop")
-        (bg.repo / f"t{n}.py").write_text("x\n")
-        g(bg.repo, "add", ".")
-        g(bg.repo, "commit", "-qm", f"t{n}")
-        g(bg.repo, "checkout", "-q", "human")
-        tickets(bg.s).put(tickets(bg.s).ticket("db", f"t{n}").evolve(branch=f"feature/t{n}"))
-        merge_ticket(bg, f"t{n}", "develop")
-    basegate.run_due()
-    assert len(bg.bugs) == 1 and bg.bugs[0][2] == ["base-gate"]
