@@ -425,6 +425,17 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
     """The last `size` gate lines of `repo` (file order) with stage "merge", gate_scope "full",
     outcome "passed", a numeric duration_s >= 0 and a start that parses and is later than
     `after`; fewer when fewer exist."""
+    return debt_windows(lines, repo, after, size)[0]
+
+
+def debt_windows(
+    lines: list[dict], repo: str, after: datetime | None, size: int
+) -> tuple[list[dict], list[dict]]:
+    """The newest debt window and the window before it (REQ-752, design Decision 1).
+
+    Both are taken from the gates `debt_window` filters, of the newest one's profile. The
+    newest is what `debt_window` returns; the previous is the `size` gates directly before it,
+    or [] when fewer than `2 * size` such gates exist."""
     out = []
     for line in lines:
         if line.get("type") != "gate" or line.get("repo") != repo:
@@ -441,12 +452,13 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
             continue
         out.append(line)
     if not out or size <= 0:
-        return []
+        return [], []
     profile = gate_profile(out[-1])
     if profile is None:
-        return []
+        return [], []
     matching = [line for line in out if gate_profile(line) == profile]
-    return matching[-size:]
+    previous = matching[-2 * size : -size] if len(matching) >= 2 * size else []
+    return matching[-size:], previous
 
 
 def _budget_gate(line: object, repo: str) -> bool:
