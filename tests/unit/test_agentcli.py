@@ -75,7 +75,9 @@ def test_atomic_write_failure_cleans_temp(tmp_path, monkeypatch, failure):
 def test_delegation_load_order_and_shared_arguments(monkeypatch):
     monkeypatch.setenv("ORCH_AGENT_CONFIG", "explicit.toml")
     events = []
-    monkeypatch.setattr(agentcli.C, "load", lambda path: events.append(("config", path)))
+    monkeypatch.setattr(
+        agentcli.C, "load", lambda path, machine=True: events.append(("config", path))
+    )
     monkeypatch.setattr(agentcli.hooks, "load_plugins", lambda: events.append("plugins"))
     for sub, flags in [
         ("ask", ["--blocks", "id", "--question", "question"]),
