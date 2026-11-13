@@ -41,9 +41,6 @@ EXEMPT: dict[str, str] = {
     "host.name": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.path": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.base_branch": "basic layout key, covered by docs/guide/getting-started.md",
-    # temporary: the gate-selection base-gate ticket registers the Feature and removes these
-    "repos.*.standalone_test_command": "temporary, covered by docs/reference/configuration.md",
-    "repos.*.base_gate_every": "temporary, covered by docs/reference/configuration.md",
 }
 
 

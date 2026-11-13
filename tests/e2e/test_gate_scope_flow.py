@@ -284,3 +284,44 @@ def test_req748_ticket_merge_into_base_runs_the_standalone_command(workspace):
     merges = [g for g in _gates(ws) if g["ticket"] == plain]
     assert [g["scope"] for g in merges] == ["standalone"]
     assert (runs / "standalone").read_text(encoding="utf-8").split() == ["standalone"]
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_loop_runs_the_base_gate_after_a_standalone_merge_and_merges_go_on(workspace):
+    ws = workspace()
+    runs = ws.root / "gate-runs"
+    runs.mkdir()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    # the full command is slow: merges of later passes must not wait for the base gate
+    full = f'echo "$ORCH_GATE_SCOPE" >> "{runs}/full"; sleep 1'
+    standalone = f'echo "$ORCH_GATE_SCOPE" >> "{runs}/standalone"'
+    text = text.replace(
+        old,
+        "require_approval = false\n"
+        f"test_command = {json.dumps(full)}\n"
+        f"standalone_test_command = {json.dumps(standalone)}\nbase_gate_every = 2\n"
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+    ids = [
+        ws.bd(
+            REPO, "create", f"Plain {n}", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        )["id"]
+        for n in range(3)
+    ]
+    for _ in range(40):
+        ws.orch("run", "--once")
+        if all(ws.issues(REPO)[i]["status"] == "closed" for i in ids) and (runs / "full").exists():
+            break
+    assert all(ws.issues(REPO)[i]["status"] == "closed" for i in ids)
+    lines = journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
+    base = [x for x in lines if x.get("type") == "gate" and x.get("stage") == "base"]
+    assert base and {(x["ticket"], x["scope"]) for x in base} == {(f"base:{REPO}", "full")}
+    assert set((runs / "full").read_text(encoding="utf-8").split()) == {"full"}
+    merged = [g for g in _gates(ws) if g["ticket"] in ids]
+    assert {g["scope"] for g in merged} == {"standalone"} and len(merged) == 3
+    assert _state(ws)["base_gate"][REPO]["last"]["passed"] is True

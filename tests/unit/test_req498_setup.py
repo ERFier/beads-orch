@@ -147,6 +147,14 @@ BASELINE = [
         "add repos.*.path_registry; see docs/guide/how/path-debt.md",
         "docs/guide/how/path-debt.md",
     ),
+    (
+        "warn",
+        "config-coverage",
+        "gate-selection (since 0.66.0) is not set up: a cheaper gate for standalone merges and a "
+        "full base gate after every N of them",
+        "add repos.*.standalone_test_command; see docs/guide/how/gate-selection.md",
+        "docs/guide/how/gate-selection.md",
+    ),
 ]
 
 

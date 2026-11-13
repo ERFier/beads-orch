@@ -39,7 +39,7 @@ from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
 from ..store.state import load_state, save_state
 from ..store.tickets import tickets
-from . import changeflow, gitops, pool, ticketflow
+from . import basegate, changeflow, gitops, pool, ticketflow
 from . import decisions as app_decisions
 from . import events as app_events
 from . import gate as gates
@@ -497,6 +497,17 @@ def _service(
     )
 
 
+def _note_base_gate(spec: MergeSpec, tid: str, result: MergeResult) -> None:
+    """Count a standalone merge with the base head it left. Never raises: the merge is done."""
+    if not result.ok or spec.gate_scope != "standalone":
+        return
+    try:
+        head = gitops.vcs(spec.db).head(f"refs/heads/{spec.target}")
+        basegate.count_saved(spec.db, tid, head)
+    except Exception as e:  # noqa: BLE001 - the count never stops the loop
+        gitops.log(f"{tid}: base gate count not saved: {type(e).__name__}: {e}")
+
+
 def merge_ticket(
     db: str, tid: str, s: dict, target: str | None, *, decided: str | None, approved: bool
 ) -> tuple[bool, str, str]:
@@ -515,7 +526,9 @@ def merge_ticket(
     effects.preflown = True  # `check` does not repeat them
     spec = ticket_spec(db, tid, s, target, decided=decided, approved=approved)
     unit = UnitRef(UnitKind.TICKET, db, tid)
-    return _service(db, tid, s, i, target, effects).merge(unit, spec).as_tuple()
+    result = _service(db, tid, s, i, target, effects).merge(unit, spec)
+    _note_base_gate(spec, tid, result)
+    return result.as_tuple()
 
 
 def merge_change(
