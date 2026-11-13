@@ -25,6 +25,7 @@ READERS: dict[str, tuple[str, ...]] = {
     "tests/e2e/test_req_gate_shell.py": (),
     "tests/e2e/test_req_gate_shell_preflight.py": (),
     "tests/e2e/test_req_single_repo_cli.py": (),
+    "tests/e2e/test_review_earlier_findings.py": (),
     "tests/integration/test_agentcli.py": (),
     "tests/integration/test_build_script.py": (),
     "tests/integration/test_completion.py": (),

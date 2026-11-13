@@ -100,6 +100,6 @@ Both tools work on their own branch. Planners read the base branch, so merge the
 
 `orch doctor` warns (check `spec-context`) when a repo with an `openspec` folder has no `openspec/config.yaml` with a context on its base branch, and prints the `--write` command that fixes it.
 
-`orch spec-constitution` is deprecated in favour of `orch spec-context --format speckit`; it still works, prints a notice on stderr and will be removed in the next release.
+`orch spec-constitution` was removed; use `orch spec-context --format speckit`, which prints the same Spec Kit constitution.
 
 The `## Workflow follow-up` section is guidance for a human after the change is released; it does not get its own ticket during planning. A plan that files the workflow follow-up as a ticket of the change is sent back.

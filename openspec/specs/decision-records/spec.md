@@ -172,16 +172,16 @@ The part SHALL list, per repo, the unsuperseded `base` decisions without an ADR,
 - **WHEN** a human runs `orch decisions accept --repo app app-3`, a ticket of type `task`
 - **THEN** the command exits 2 naming `app-3` and registers nothing
 
-### Requirement: The decisions file is deprecated
-A repo's `decisions_file` SHALL still load, and its last 5000 characters SHALL still be shown under a heading marked deprecated. `orch doctor` SHALL warn for each repo that sets it and name `orch decisions import`. The bundled prompts SHALL tell agents to report decisions in the result field and SHALL NOT tell them to write to `$DECISIONS`, with every first line unchanged; `$DECISIONS` SHALL still render.
+### Requirement: The decisions file is removed
+`decisions_file` SHALL no longer be a known repo key and SHALL NOT be read: no prompt text SHALL come from the file, and the placeholders `$DECISIONS` and `$SYS_DECISIONS` SHALL no longer exist, so a custom prompt that uses them keeps the text literally. `orch ids` SHALL NOT count the file as a numbering source. `orch decisions import` SHALL keep taking any path. `orch doctor` SHALL warn for each repo that still sets the key and name `orch decisions import`. The bundled prompts SHALL tell agents to report decisions in the result field and SHALL NOT name `$DECISIONS`, with every first line unchanged.
 
 #### Scenario: Doctor warning
 - **WHEN** `[repos.app]` sets `decisions_file = "docs/decisions.md"`
-- **THEN** `orch doctor` warns `decisions_file is deprecated (ADR-0074): import it with orch decisions import --repo app docs/decisions.md and remove the key`
+- **THEN** `orch doctor` warns `decisions_file removed (ADR-0074): import it with orch decisions import --repo app docs/decisions.md and delete the key`
 
-#### Scenario: File still read
+#### Scenario: File not read
 - **WHEN** `app` sets `decisions_file` and the file exists
-- **THEN** the part has `### Decisions in app (decisions_file, deprecated)` with the file's last 5000 characters
+- **THEN** the prompt part has no text from the file, and `orch ids` ignores the file
 
 #### Scenario: Bundled prompts
 - **WHEN** the test suite reads the bundled prompts

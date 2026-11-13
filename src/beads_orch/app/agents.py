@@ -210,14 +210,12 @@ _REPO_KEY_NAMES = {
     "ADR_DIR": "adr_dir",
     "SECURITY_DIR": "security_dir",
     "SCHEMAS_DIR": "schemas_dir",
-    "DECISIONS": "decisions_file",
     "GATE_SETUP": "gate_setup",
 }
 _SYSTEM_KEY_NAMES = {
     "SYS_ADR": "adr_dir",
     "SYS_SECURITY": "security_dir",
     "SYS_CONTRACTS": "contracts_file",
-    "SYS_DECISIONS": "decisions_file",
 }
 
 
@@ -279,7 +277,6 @@ def render_parts(
         ADR_DIR=r.get("adr_dir", ""),
         SECURITY_DIR=r.get("security_dir", ""),
         SCHEMAS_DIR=r.get("schemas_dir", "") or "(none)",
-        DECISIONS=r.get("decisions_file", ""),
         GATE_SETUP=r.get("gate_setup", "") or "(none)",
         CHANGELOG=(
             f"{frag_dir}/+{tid.replace('.', '-')}.<type>.md"
@@ -294,7 +291,6 @@ def render_parts(
         SYS_ADR=sysr.get("adr_dir", ""),
         SYS_SECURITY=sysr.get("security_dir", ""),
         SYS_CONTRACTS=sysr.get("contracts_file", ""),
-        SYS_DECISIONS=sysr.get("decisions_file", ""),
         EPIC=root_of(tid) or "",
     )
     text = C.prompt_text(rc["prompt"])
@@ -474,9 +470,8 @@ def ticket_context_parts(
             add(f"replanned scope of {tid} (Beads, untrusted)", "replanned-scope", scope)
     dec = decisions_text(db, i)
     if dec:
-        dfile = C.repos[db].get("decisions_file")
         add(
-            "project decisions (Beads decision records)" + (f" and {dfile}" if dfile else ""),
+            "project decisions (Beads decision records)",
             "decisions",
             "## Project decisions\n" + dec,
         )
@@ -753,6 +748,18 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     }
 
 
+def _last_line(stdout: str, stderr: str) -> str | None:
+    """The last non-blank line of stderr, else of stdout: printable, at most 200 characters.
+
+    Agent-controlled text: only ever used as one log line or a needs-human cause.
+    """
+    for text in (stderr, stdout):
+        lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+        if lines:
+            return "".join(c if c.isprintable() else "?" for c in lines[-1])[:200]
+    return None
+
+
 def _classify_run(db, tid, cwd, strategy, run):
     """(class, Failure|None, detail|None) of one run; a readable result is "agent"/"tool"."""
     res = run["res"]
@@ -788,7 +795,11 @@ def _classify_run(db, tid, cwd, strategy, run):
             detail = f"timeout after {n} s, worktree changed" if run["timed_out"] else None
             detail = detail or "no result file"
         elif kind == "agent":
-            detail = f"timeout after {n} s" if run["timed_out"] else "no result file"
+            if run["timed_out"]:
+                detail = f"timeout after {n} s"
+            else:
+                line = _last_line(run["stdout"], run["stderr"])
+                detail = f"no result file: {line}" if line else "no result file"
         if detail:
             log(f"{tid}: {kind} — {detail}")
     return kind, failure, detail

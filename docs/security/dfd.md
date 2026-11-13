@@ -1960,7 +1960,7 @@ flowchart LR
   subgraph OPZ["Operator zone (trusted)"]
     OP[/"E2 Operator"/]
     D4[("D4 state.json: ids section")]
-    D7[("D7 orch.toml: repos, adr_dir, security_dir, decisions_file")]
+    D7[("D7 orch.toml: repos, adr_dir, security_dir")]
     D18[("D18 base branch ref and tree")]
   end
   subgraph AOZ["Agent zone (untrusted: agent output + agent input)"]
