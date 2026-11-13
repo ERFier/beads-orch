@@ -301,20 +301,37 @@ def test_req175_syntax_error_module_is_kept(tmp_path):
 
 
 @pytest.mark.req("REQ-175")
-def test_req175_deterministic(tmp_path):
+@pytest.mark.parametrize("via_selection", [False, True])
+def test_req175_deterministic(tmp_path, via_selection):
     _tree(tmp_path)
     changed = [SRC_JOURNAL, "tests/e2e/test_e.py"]
-    assert select_affected(changed, tmp_path) == select_affected(list(changed), tmp_path)
+    if via_selection:
+        file = tmp_path / "changed"
+        file.write_bytes(("\0".join(changed) + "\0").encode())
+        env = {"ORCH_GATE_CHANGED": str(file), "ORCH_GATE_SCOPE": "integration"}
+
+        def run():
+            return selection(env, tmp_path)
+    else:
+
+        def run():
+            return select_affected(list(changed), tmp_path)
+
+    first = run()
+    assert first is not None
+    assert first == run()
 
 
 @pytest.mark.req("REQ-175")
-@pytest.mark.parametrize("scope", [None, "full", "other", "Integration"])
+@pytest.mark.parametrize(
+    "scope", [None, "full", "other", "Integration", " integration", "INTEGRATION", ""]
+)
 def test_req175_scope_that_never_narrows_selects_everything(tmp_path, scope):
     _tree(tmp_path)
     changed = tmp_path / "changed"
     changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
     env = {"ORCH_GATE_CHANGED": str(changed)}
-    if scope:
+    if scope is not None:
         env["ORCH_GATE_SCOPE"] = scope
     assert selection(env, tmp_path) is None
 
@@ -520,3 +537,92 @@ def test_req175_changelog_and_source_keep_importers_contract_items_and_reader(
     conftest._deselect_unaffected(config, items)
     assert items == [importer, marked, reader]
     assert config.hook.items == [unrelated]
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/beads_orch/core/brand_new_module.py",  # new module inside a contract package prefix
+        "src/beads_orch/core/sub/deeper.py",
+        "src/beads_orch/ports/vcs.py",  # contract module, deleted (never written)
+    ],
+)
+def test_req175_contract_package_path_or_deleted_contract_module_selects_everything(tmp_path, path):
+    _tree(tmp_path)
+    assert components.is_contract(path.removeprefix("src/").removesuffix(".py").replace("/", "."))
+    assert select_affected([path], tmp_path) is None
+    if path.endswith("ports/vcs.py"):
+        return  # the present contract module is shown by another test; only absence is new here
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("")
+    assert select_affected([path], tmp_path) is None
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_source_that_fails_to_parse_keeps_the_tests_that_drive_the_cli(tmp_path):
+    _tree(tmp_path)
+    (tmp_path / SRC_JOURNAL).write_text("def (:\n")
+    (tmp_path / "src/beads_orch/__main__.py").write_text("import beads_orch.platform.journal\n")
+    (tmp_path / "tests/e2e/test_drive.py").write_text("def test_x(workspace):\n    pass\n")
+    kept = _names(select_affected([SRC_JOURNAL], tmp_path))
+    assert "tests/e2e/test_drive.py" in kept
+    assert "tests/e2e/test_bad.py" in kept
+    assert "tests/integration/test_other.py" not in kept
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_test_module_that_fails_to_parse_is_kept(tmp_path):
+    _tree(tmp_path)
+    kept = _names(select_affected(["tests/e2e/test_bad.py"], tmp_path))
+    assert "tests/e2e/test_bad.py" in kept
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "arg, retained",
+    [
+        ("telemetry", True),  # a runtime-computed name that matches an affected component
+        *[
+            pytest.param(
+                a,
+                True,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    reason="beads-orch-12zbb: non-literal marker argument is not retained",
+                ),
+            )
+            for a in ("gate", "GATE", 42)
+        ],
+        pytest.param(
+            [1],
+            True,
+            marks=pytest.mark.xfail(
+                strict=True, reason="beads-orch-wegfd: unhashable marker argument crashes"
+            ),
+        ),
+    ],
+)
+def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
+    tmp_path, monkeypatch, arg, retained
+):
+    base = tmp_path / "tests" / "integration"
+    base.mkdir(parents=True)
+    (tmp_path / "src/beads_orch/platform").mkdir(parents=True)
+    (tmp_path / SRC_JOURNAL).write_text("")
+    (base / "test_dyn.py").write_text("import pytest\npytestmark = pytest.mark.contract(NAME)\n")
+    changed = tmp_path / "changed"
+    changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
+    monkeypatch.setenv("ORCH_GATE_CHANGED", str(changed))
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "attempt")
+    monkeypatch.setattr(conftest, "TESTS", tmp_path / "tests")
+    assert select_affected([SRC_JOURNAL], tmp_path) == frozenset()  # the selector reads no marker
+
+    class _Marked(_Item):
+        def iter_markers(self, name):
+            return [pytest.mark.contract(arg).mark]
+
+    item = _Marked(base / "test_dyn.py")
+    items = [item]
+    conftest._deselect_unaffected(_Config(), items)  # must not raise
+    assert items == [item]

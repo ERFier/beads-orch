@@ -344,3 +344,38 @@ def test_req747_the_port_contract_modules_carry_their_components_marker():
 
 def test_req747_every_contract_marker_in_tests_names_a_known_component():
     assert marker_problems(ROOT / "tests", real.COMPONENTS) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def f():\n    from ..adapters.git import x\n",
+        "def f():\n    import beads_orch.app.gitops as g\n",
+    ],
+)
+def test_req746_function_level_relative_and_aliased_imports_are_resolved_and_checked(
+    tmp_path, body
+):
+    root = write(
+        tmp_path,
+        {
+            "__init__.py": "",
+            "app/__init__.py": "",
+            "app/loop.py": body,
+            "app/gitops.py": "",
+            "adapters/__init__.py": "",
+            "adapters/git.py": "x = 1\n",
+        },
+    )
+    components = {
+        "core": Component(("beads_orch",), ("beads_orch",), {"beads_orch": "the package root"}),
+        "dispatch": Component(("beads_orch.app.loop",)),
+        "git": Component(("beads_orch.adapters.", "beads_orch.app.gitops")),
+    }
+    problems = import_problems(root, components)
+    assert len(problems) == 1
+    assert "beads_orch.app.loop" in problems[0] and "not a contract module" in problems[0]
+    assert ("beads_orch.adapters.git" in problems[0]) or ("beads_orch.app.gitops" in problems[0])
+    # the same import of a contract module is allowed
+    components["git"] = Component(components["git"].modules, components["git"].modules)
+    assert import_problems(root, components) == []
