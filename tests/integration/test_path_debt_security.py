@@ -407,16 +407,24 @@ def test_req744_tip_cache_does_not_survive_a_new_target(env):
 
 @pytest.mark.req("REQ-744")
 def test_req744_tip_cache_does_not_survive_a_registry_change(env):
-    commit(env, base_files(3))
-    C.repos[DB]["path_debt_target"] = 3
-    run_pass(env)
-    assert candidates(env) == []
-    commit(env, {REGISTRY: HEAD + allow("fine")})  # same sources, other registry text
-    C.repos[DB]["path_debt_target"] = 2
-    run_pass(env)
-    (t,) = candidates(env)
-    (op,) = data_of(t)["operations"]
-    assert {"module": "pkg.u0", "reason": "fine"} in op["second_paths"]
+    # one commit holds both registries: tip and target stay fixed, only the registry text differs
+    regs = {f"reg-{k}.toml": HEAD.replace("one process start", f"why-{k}") for k in "ab"}
+    commit(env, base_files(3, **regs))
+    C.repos[DB]["path_debt_target"] = 0
+    whys = []
+    for k in "ab":
+        C.repos[DB]["path_registry"] = f"reg-{k}.toml"
+        run_pass(env)
+        assert DB in pathdebt._last  # the cache from the previous pass is still there
+        (t,) = [
+            (i, v) for i, v in env.issues(DB).items()
+            if "path-debt" in v["labels"] and v.get("status") != "closed"
+        ]  # fmt: skip
+        (op,) = data_of(t[1])["operations"]
+        whys.append(op["why"])
+        env.state.clear()  # observe a fresh candidate for the next registry
+        env.bd(DB, "close", t[0])
+    assert whys == ["why-a", "why-b"]
 
 
 @pytest.mark.req("REQ-744")
