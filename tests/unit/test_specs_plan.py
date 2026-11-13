@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import specs
+from beads_orch.app import agents, specs
 from beads_orch.app.cli import main as app_cli_main
 from beads_orch.app.cli import work
 from beads_orch.app.kinds import plan as kinds_plan
@@ -372,3 +372,212 @@ def test_new_change_reusing_an_archived_name_is_in_flight_and_planned_against_ne
     ref = adapters_specs.Ref("r", "openspec/changes/x")
     gap = specs.coverage(ref, "r", {}, s, {}, view=("openspec", {"1.1": "a", "3.1": "b"}))
     assert gap.missing == ["1.1", "3.1"]  # the old record's tickets cover nothing
+
+
+def test_last_line_prefers_stderr_over_stdout():
+    assert agents._last_line("progress\n", "Failed to authenticate. API Error: 403\n") == (
+        "Failed to authenticate. API Error: 403"
+    )
+
+
+def test_last_line_falls_back_to_stdout_skipping_blank_lines():
+    assert agents._last_line("a\nb\n\n", "") == "b"
+
+
+def test_last_line_none_when_both_streams_are_empty():
+    assert agents._last_line("", None) is None
+
+
+def test_last_line_is_capped_at_200_characters():
+    assert len(agents._last_line("", "x" * 500)) == 200
+
+
+def _agent_run(stdout="", stderr="", timed_out=False):
+    return {
+        "res": None,
+        "returncode": 1,
+        "exc": None,
+        "timed_out": timed_out,
+        "stdout": stdout,
+        "stderr": stderr,
+        "seconds": 1.0,
+        "result_error": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("run", "detail"),
+    [
+        (_agent_run(stderr="boom: API Error 403\n"), "no result file: boom: API Error 403"),
+        (_agent_run(), "no result file"),
+    ],
+)
+def test_classify_run_agent_detail_names_last_output_line(monkeypatch, run, detail):
+    logged = []
+    monkeypatch.setattr(agents, "log", logged.append)
+    monkeypatch.setattr(agents, "C", SimpleNamespace(general={}))
+    monkeypatch.setattr(agents, "_safe_classify", lambda *a: None)
+    monkeypatch.setattr(agents, "classify_agent", lambda *a, **k: "agent")
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda db, tid: [])
+    )
+    kind, failure, got = agents._classify_run("db", "t-1", "/w", None, run)
+    assert (kind, failure, got) == ("agent", None, detail)
+    assert logged == [f"t-1: agent \u2014 {detail}"]
+
+
+def _plan_run(monkeypatch, kind_name, outcomes):
+    """Drive `_process_meta` over `outcomes` (one `(ok, res, meta)` per agent run)."""
+    import contextlib
+
+    calls: list = []
+    monkeypatch.setattr(C, "general", {"max_attempts": 2}, raising=False)
+    monkeypatch.setattr(C, "snap", "/snap", raising=False)
+    monkeypatch.setattr(C, "tools", {"ta": {"cmd": ["x"]}}, raising=False)
+    for name in ("needs_human", "set_status", "log"):
+        patch_kinds(monkeypatch, name, lambda *a, _n=name, **k: calls.append((_n, *a[2:])))
+    monkeypatch.setattr(kinds_plan, "_choose_for", lambda *a, **k: "ta")
+    monkeypatch.setattr(kinds_plan, "meta_prompt_parts", lambda *a, **k: [])
+    monkeypatch.setattr(kinds_plan, "_fit", lambda *a, **k: SimpleNamespace(parts=[]))
+    monkeypatch.setattr(kinds_plan, "_refused_over", lambda *a, **k: False)
+    monkeypatch.setattr(kinds_plan, "_prompt_info", lambda *a, **k: {})
+    monkeypatch.setattr(kinds_plan, "_questions", lambda: SimpleNamespace(open_for=lambda d, t: []))
+    monkeypatch.setattr(kinds_plan, "claimed", lambda db, tid: True, raising=False)
+    monkeypatch.setattr(kinds_plan, "all_issues", lambda db: [])
+    monkeypatch.setattr(kinds_plan, "_change_epic", lambda *a, **k: "")
+    monkeypatch.setattr(kinds_plan, "_drop_inherited_labels", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_plan, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(kinds_plan, "keep_replanned", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_plan, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(kinds_plan, "all_dbs", lambda: [], raising=False)
+    monkeypatch.setattr(kinds_plan, "result_path", lambda snap: "/snap/r.json")
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_plan, "snapshot_lease", lambda dbs: contextlib.nullcontext("/snap"))
+    runs_left = iter(outcomes)
+    monkeypatch.setattr(kinds_plan, "run_agent", lambda *a, **k: next(runs_left))
+    s: dict = {"tickets": {"x:t1": {"history": [], "branch": "feature/x", "attempts": 0}}}
+    kind_fn = kinds_plan.process_plan if kind_name == "plan" else kinds_plan.process_replan
+    rc = {"kind": kind_name, "tools": ["ta"]}
+    return calls, s, lambda: kind_fn("x", {"id": "t1"}, "planner", rc, s)
+
+
+NO_RESULT = (False, None, {"kind": "agent", "tool": "ta", "detail": "boom",
+                            })  # fmt: skip
+
+
+@pytest.mark.parametrize("kind_name", ["plan", "replan"])
+def test_plan_run_without_result_file_is_retried_then_needs_human(monkeypatch, kind_name):
+    calls, s, run = _plan_run(monkeypatch, kind_name, [NO_RESULT, NO_RESULT])
+    run()
+    assert [c for c in calls if c[0] == "needs_human"] == []  # the first run is retried
+    assert s["tickets"]["x:t1"]["attempts"] == 1
+    run()
+    cause = [c[1] for c in calls if c[0] == "needs_human"]
+    assert cause == [f"{kind_name} failed: no result file: boom"]
+
+
+def test_plan_unfinished_timeout_keeps_the_run_detail_in_the_cause(monkeypatch):
+    timeout = (False, None, {"kind": "unfinished", "tool": "ta", "detail": "timed out, worktree changed"})  # fmt: skip
+    calls, s, run = _plan_run(monkeypatch, "plan", [timeout, timeout])
+    run()
+    run()
+    cause = [c[1] for c in calls if c[0] == "needs_human"]
+    assert cause == ["plan failed: no result file: timed out, worktree changed"]
+
+
+def test_plan_failed_with_summary_goes_to_needs_human_at_once_without_an_attempt(monkeypatch):
+    failed = (
+        False,
+        {"status": "failed", "summary": "cannot plan"},
+        {"kind": "agent", "tool": "ta"},
+    )
+    calls, s, run = _plan_run(monkeypatch, "plan", [failed])
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: cannot plan"]
+    assert s["tickets"]["x:t1"]["attempts"] == 0
+
+
+def test_plan_empty_result_object_is_not_a_missing_file(monkeypatch):
+    calls, s, run = _plan_run(monkeypatch, "plan", [(False, {}, {"kind": "agent", "tool": "ta"})])
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: -"]
+
+
+def test_last_line_skips_trailing_blank_and_whitespace_only_lines_of_stderr():
+    stderr = "first\nreal error\n\n   \n\t\n \n"
+    assert agents._last_line("out\n", stderr) == "real error"
+
+
+@pytest.mark.parametrize("stderr", [None, "   \n\t\n  ", "\n\n"])
+def test_last_line_falls_back_to_stdout_when_stderr_has_no_text(stderr):
+    assert agents._last_line("a\nlast out\n\n", stderr) == "last out"
+
+
+def test_last_line_is_none_when_both_streams_are_only_whitespace():
+    assert agents._last_line(" \n\t", "  \n\n") is None
+
+
+@pytest.mark.parametrize(
+    ("stderr", "want"),
+    [
+        ("\x1b[31mred\x1b[0m", "?[31mred?[0m"),
+        ("x\x00y\x07z\x7f", "x?y?z?"),
+        ("tab\there", "tab?here"),
+    ],
+)
+def test_last_line_turns_escapes_and_control_characters_into_question_marks(stderr, want):
+    got = agents._last_line("", stderr)
+    assert got == want
+    assert got.isprintable() and "\x1b" not in got and "\n" not in got
+
+
+def test_last_line_handles_crlf_line_endings():
+    assert agents._last_line("", "one\r\ntwo\r\n\r\n") == "two"
+    assert agents._last_line("out1\r\nout2\r\n", "\r\n") == "out2"
+
+
+def test_last_line_is_one_capped_printable_line_for_hostile_input():
+    hostile = "ok\n\x1b[1m\x00" + "y" * 300 + "\n"
+    got = agents._last_line("", hostile)
+    assert len(got) == 200
+    assert got.startswith("?[1m?yy")
+    assert got.isprintable()
+
+
+@pytest.mark.parametrize("kind_name", ["plan", "replan"])
+def test_plan_cause_after_budget_names_the_line_and_never_ends_in_a_dash(monkeypatch, kind_name):
+    bare = (False, None, {"kind": "agent", "tool": "ta"})
+    calls, s, run = _plan_run(monkeypatch, kind_name, [bare, bare])
+    run()
+    run()
+    cause = [c[1] for c in calls if c[0] == "needs_human"]
+    assert cause == [f"{kind_name} failed: no result file"]
+    assert not cause[0].endswith("-")
+
+
+def test_plan_invalid_result_file_goes_to_needs_human_at_once_with_its_error(monkeypatch):
+    invalid = (
+        False,
+        None,
+        {"kind": "protocol", "tool": "ta", "result_error": "result file invalid: Expecting value"},
+    )
+    calls, s, run = _plan_run(monkeypatch, "plan", [invalid])
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == [
+        "plan failed: result file invalid: Expecting value"
+    ]
+    assert s["tickets"]["x:t1"]["attempts"] == 0
+
+
+def test_plan_with_one_attempt_goes_to_needs_human_at_the_first_no_result_run(monkeypatch):
+    calls, s, run = _plan_run(monkeypatch, "plan", [NO_RESULT])
+    monkeypatch.setattr(C, "general", {"max_attempts": 1}, raising=False)
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: no result file: boom"]
+    assert s["tickets"]["x:t1"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("stderr", ["a\rb", "a\x0bb", "a\x0cb", "a\x85b", "a\u2028b"])
+def test_last_line_embedded_line_breaks_leave_one_clean_line(stderr):
+    # str.splitlines() treats these as line breaks, so the last segment is the line.
+    assert agents._last_line("", stderr) == "b"
