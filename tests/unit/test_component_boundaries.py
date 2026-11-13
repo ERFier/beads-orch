@@ -6,6 +6,7 @@ written to tmp_path. Nothing imports the modules it checks: `ast` only.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -134,6 +135,51 @@ def doc_problems(text: str, components: Mapping[str, Component]) -> list[str]:
         for entry in sorted(set(component.contract) - contract):
             out.append(f"contract entry {entry} of {name} is only in the map")
     return out
+
+
+def contract_names(tree: ast.Module) -> list[str]:
+    """The names of the module-level `pytestmark = pytest.mark.contract("x")` (single or list)."""
+    names: list[str] = []
+    for node in tree.body:
+        if not (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)
+        ):
+            continue
+        marks = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+        for mark in marks:
+            if (
+                isinstance(mark, ast.Call)
+                and isinstance(mark.func, ast.Attribute)
+                and mark.func.attr == "contract"
+                and isinstance(mark.func.value, ast.Attribute)
+                and mark.func.value.attr == "mark"
+                and isinstance(mark.func.value.value, ast.Name)
+                and mark.func.value.value.id == "pytest"
+                and mark.args
+                and isinstance(mark.args[0], ast.Constant)
+                and isinstance(mark.args[0].value, str)
+            ):
+                names.append(mark.args[0].value)
+    return names
+
+
+def contract_markers(root: Path) -> dict[Path, list[str]]:
+    out: dict[Path, list[str]] = {}
+    for path in sorted(root.rglob("*.py")):
+        names = contract_names(ast.parse(path.read_text(encoding="utf-8"), str(path)))
+        if names:
+            out[path.relative_to(root)] = names
+    return out
+
+
+def marker_problems(root: Path, components: Mapping[str, Component]) -> list[str]:
+    return [
+        f"{path} carries contract({name}), which is not a component of tests/components.py"
+        for path, names in contract_markers(root).items()
+        for name in names
+        if name not in components
+    ]
 
 
 def write(root: Path, files: Mapping[str, str]) -> Path:
@@ -274,3 +320,27 @@ def test_component_of_and_is_contract_follow_the_map():
     assert real.component_of("beads_orch.core.units") == "core"
     assert real.component_of("beads_orch.nothing") is None
     assert real.is_contract("beads_orch.ports.vcs")
+
+
+def test_req747_a_contract_marker_with_an_unknown_name_names_the_module(tmp_path):
+    (tmp_path / "test_stray.py").write_text(
+        'import pytest\n\npytestmark = pytest.mark.contract("nowhere")\n', encoding="utf-8"
+    )
+    problems = marker_problems(tmp_path, real.COMPONENTS)
+    assert len(problems) == 1
+    assert "test_stray.py" in problems[0] and "nowhere" in problems[0]
+
+
+def test_req747_the_port_contract_modules_carry_their_components_marker():
+    expected = {
+        "integration/test_contract_gate.py": real.component_of("beads_orch.ports.gate_runner"),
+        "integration/test_contract_tracker.py": real.component_of("beads_orch.ports.tracker"),
+        "integration/test_contract_vcs.py": real.component_of("beads_orch.ports.vcs"),
+    }
+    markers = contract_markers(ROOT / "tests")
+    for rel, component in expected.items():
+        assert markers[Path(rel)] == [component], rel
+
+
+def test_req747_every_contract_marker_in_tests_names_a_known_component():
+    assert marker_problems(ROOT / "tests", real.COMPONENTS) == []
