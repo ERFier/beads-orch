@@ -239,17 +239,24 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         set_status(db, tid, "open")
         return
 
+    no_result = res is None
     res = res or {}
     if not ok or res.get("status") != "done":
         set_status(db, tid, "open")
         if meta.get("result_error"):
             st["history"].append(meta["result_error"])
-        why = (
-            res.get("summary")
-            or meta.get("result_error")
-            or (meta.get("detail") if meta["kind"] == "unfinished" else None)
-            or "-"
-        )
+        why = res.get("summary") or meta.get("result_error")
+        if not why and no_result:
+            why = one_line(meta.get("detail") or "no result file", 300)
+            if not why.startswith("no result file"):
+                why = f"no result file: {why}"
+        if no_result:  # like a work run: retried within the attempt budget
+            st["attempts"] = st.get("attempts", 0) + 1
+            st["history"].append(f"Attempt with {role}: {why}")
+            if st["attempts"] < C.general.get("max_attempts", 2):
+                log(f"{tid}: {kind_name} run failed ({why}), retry {st['attempts'] + 1}")
+                return None
+        why = why or (meta.get("detail") if meta["kind"] == "unfinished" else None) or "-"
         return needs_human(db, tid, f"{kind_name} failed: {why}")
     created: list[str] = []
     acc: dict[str, dict] = {}

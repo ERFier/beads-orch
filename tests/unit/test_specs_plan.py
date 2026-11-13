@@ -428,3 +428,90 @@ def test_classify_run_agent_detail_names_last_output_line(monkeypatch, run, deta
     kind, failure, got = agents._classify_run("db", "t-1", "/w", None, run)
     assert (kind, failure, got) == ("agent", None, detail)
     assert logged == [f"t-1: agent \u2014 {detail}"]
+
+
+def _plan_run(monkeypatch, kind_name, outcomes):
+    """Drive `_process_meta` over `outcomes` (one `(ok, res, meta)` per agent run)."""
+    import contextlib
+
+    calls: list = []
+    monkeypatch.setattr(C, "general", {"max_attempts": 2}, raising=False)
+    monkeypatch.setattr(C, "snap", "/snap", raising=False)
+    monkeypatch.setattr(C, "tools", {"ta": {"cmd": ["x"]}}, raising=False)
+    for name in ("needs_human", "set_status", "log"):
+        patch_kinds(monkeypatch, name, lambda *a, _n=name, **k: calls.append((_n, *a[2:])))
+    monkeypatch.setattr(kinds_plan, "_choose_for", lambda *a, **k: "ta")
+    monkeypatch.setattr(kinds_plan, "meta_prompt_parts", lambda *a, **k: [])
+    monkeypatch.setattr(kinds_plan, "_fit", lambda *a, **k: SimpleNamespace(parts=[]))
+    monkeypatch.setattr(kinds_plan, "_refused_over", lambda *a, **k: False)
+    monkeypatch.setattr(kinds_plan, "_prompt_info", lambda *a, **k: {})
+    monkeypatch.setattr(kinds_plan, "_questions", lambda: SimpleNamespace(open_for=lambda d, t: []))
+    monkeypatch.setattr(kinds_plan, "claimed", lambda db, tid: True, raising=False)
+    monkeypatch.setattr(kinds_plan, "all_issues", lambda db: [])
+    monkeypatch.setattr(kinds_plan, "_change_epic", lambda *a, **k: "")
+    monkeypatch.setattr(kinds_plan, "_drop_inherited_labels", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_plan, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(kinds_plan, "keep_replanned", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_plan, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(kinds_plan, "all_dbs", lambda: [], raising=False)
+    monkeypatch.setattr(kinds_plan, "result_path", lambda snap: "/snap/r.json")
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_plan, "snapshot_lease", lambda dbs: contextlib.nullcontext("/snap"))
+    runs_left = iter(outcomes)
+    monkeypatch.setattr(kinds_plan, "run_agent", lambda *a, **k: next(runs_left))
+    s: dict = {"tickets": {"x:t1": {"history": [], "branch": "feature/x", "attempts": 0}}}
+    kind_fn = kinds_plan.process_plan if kind_name == "plan" else kinds_plan.process_replan
+    rc = {"kind": kind_name, "tools": ["ta"]}
+    return calls, s, lambda: kind_fn("x", {"id": "t1"}, "planner", rc, s)
+
+
+NO_RESULT = (False, None, {"kind": "agent", "tool": "ta", "detail": "boom",
+                            })  # fmt: skip
+
+
+@pytest.mark.parametrize("kind_name", ["plan", "replan"])
+def test_plan_run_without_result_file_is_retried_then_needs_human(monkeypatch, kind_name):
+    calls, s, run = _plan_run(monkeypatch, kind_name, [NO_RESULT, NO_RESULT])
+    run()
+    assert [c for c in calls if c[0] == "needs_human"] == []  # the first run is retried
+    assert s["tickets"]["x:t1"]["attempts"] == 1
+    run()
+    cause = [c[1] for c in calls if c[0] == "needs_human"]
+    assert cause == [f"{kind_name} failed: no result file: boom"]
+
+
+def test_plan_failed_with_summary_goes_to_needs_human_at_once(monkeypatch):
+    failed = (
+        False,
+        {"status": "failed", "summary": "cannot plan"},
+        {"kind": "agent", "tool": "ta"},
+    )
+    calls, s, run = _plan_run(monkeypatch, "plan", [failed])
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: cannot plan"]
+
+
+def test_plan_unfinished_timeout_keeps_the_run_detail_in_the_cause(monkeypatch):
+    timeout = (False, None, {"kind": "unfinished", "tool": "ta", "detail": "timed out, worktree changed"})  # fmt: skip
+    calls, s, run = _plan_run(monkeypatch, "plan", [timeout, timeout])
+    run()
+    run()
+    cause = [c[1] for c in calls if c[0] == "needs_human"]
+    assert cause == ["plan failed: no result file: timed out, worktree changed"]
+
+
+def test_plan_failed_with_summary_does_not_count_an_attempt(monkeypatch):
+    failed = (
+        False,
+        {"status": "failed", "summary": "cannot plan"},
+        {"kind": "agent", "tool": "ta"},
+    )
+    calls, s, run = _plan_run(monkeypatch, "plan", [failed])
+    run()
+    assert s["tickets"]["x:t1"]["attempts"] == 0
+
+
+def test_plan_empty_result_object_is_not_a_missing_file(monkeypatch):
+    calls, s, run = _plan_run(monkeypatch, "plan", [(False, {}, {"kind": "agent", "tool": "ta"})])
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: -"]
