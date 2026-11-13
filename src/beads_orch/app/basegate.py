@@ -11,7 +11,7 @@ Decisions 3 and 4). It moves no branch and holds no merge; every error is logged
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 from ..adapters import gate as gate_adapter
@@ -117,6 +117,25 @@ def reset_covered(
         e["pending"] = pending
 
 
+def drop_unreachable(state: dict, db: str, reachable: Callable[[str], bool]) -> list[str]:
+    """Drop every counted merge whose commit is unknown ("") or not `reachable`; return the
+    dropped ticket ids. The count becomes the number of merges left. Nothing without
+    `standalone_test_command`."""
+    if not _standalone(db):
+        return []
+    e = _entry(state, db)
+    keep: list[tuple[str, str]] = []
+    dropped: list[str] = []
+    for tid, c in zip(e["since"], e["commits"], strict=True):
+        if c and reachable(c):
+            keep.append((tid, c))
+        else:
+            dropped.append(tid)
+    e["since"], e["commits"] = [t for t, _ in keep], [c for _, c in keep]
+    e["count"] = len(keep)
+    return dropped
+
+
 def reset(state: dict, db: str, commit: str) -> None:
     """Drop every counted merge and note `commit` as the last full gate."""
     if not _standalone(db):
@@ -158,6 +177,32 @@ def reset_covered_saved(
             doc, db, gated, lambda c: asked.get(c, False), passed=passed, pending=pending
         )
     )
+
+
+def counted_commits(db: str) -> frozenset[str]:
+    """The commits of the merges counted for `db` now (the empty ones left out)."""
+    return frozenset(c for c in _read(load_state(), db)["commits"] if c)
+
+
+def drop_unreachable_saved(db: str, base: str, counted: Collection[str]) -> int:
+    """`drop_unreachable` on the stored state, atomically: a counted merge whose commit is no
+    longer on `refs/heads/<base>` (or has none) is dropped. Only the commits in `counted` (the
+    snapshot taken when the base gate started) are asked, outside the lock; a merge counted
+    meanwhile is not asked and stays. Returns the number dropped."""
+    v = vcs(db)
+    asked: dict[str, bool] = {}
+    for c in _read(load_state(), db)["commits"]:
+        if c and c in counted and c not in asked:
+            asked[c] = v.is_ancestor(c, f"refs/heads/{base}")
+    dropped: list[str] = []
+
+    def apply(doc: dict) -> None:
+        dropped[:] = drop_unreachable(doc, db, lambda c: asked.get(c, True))
+
+    _atomic(apply)
+    if dropped:
+        log(f"base:{db}: dropped {len(dropped)} counted merges no longer on {base}")
+    return len(dropped)
 
 
 def _pending(state: dict, db: str) -> dict | None:
@@ -282,6 +327,11 @@ def _run_one(state: dict, db: str) -> None:
     if not gates.test_cmd({}, db, merge=True):
         log(f"base gate {db}: no test_command, skipped")
         return
+    try:
+        counted: frozenset[str] | None = counted_commits(db)
+    except Exception as ex:  # noqa: BLE001 - the leftover merges never stop the loop
+        counted = None
+        log(f"base:{db}: unreachable merges not dropped: {type(ex).__name__}: {ex}")
     with vcs(db).detached(base) as path:
         commit = _head(path)
         log(f"base:{db}: base gate started on {base} at {commit[:12]}")
@@ -291,6 +341,11 @@ def _run_one(state: dict, db: str) -> None:
     text = f"{why}\n{out}"[-6000:]
     pending = {"commit": commit, "base": base, "out": text, "since": since_ids} if bug else None
     reset_covered_saved(db, commit, passed=ok, pending=pending)
+    if counted is not None:
+        try:
+            drop_unreachable_saved(db, base, counted)
+        except Exception as ex:  # noqa: BLE001 - the leftover merges never stop the loop
+            log(f"base:{db}: unreachable merges not dropped: {type(ex).__name__}: {ex}")
     if ok:
         return
     if not bug:

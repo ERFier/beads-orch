@@ -351,3 +351,31 @@ def test_req750_no_ref_tag_or_remote_changes_in_any_outcome(bg, outcome):
     basegate.run_due()
     assert refs(bg) == before and remotes_and_tags(bg) == others
     assert g(bg.repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_rewritten_base_runs_one_gate_and_drops_its_counted_merges(bg):
+    g(bg.repo, "checkout", "-q", "develop")
+    before = g(bg.repo, "rev-parse", "develop")
+    g(bg.repo, "checkout", "-q", "human")
+    standalone_merges(bg)
+    g(bg.repo, "checkout", "-q", "develop")
+    g(bg.repo, "reset", "--hard", before)  # a human rewinds the base: the merges are gone from it
+    g(bg.repo, "checkout", "-q", "human")
+    assert count(bg) == 2
+    basegate.run_due()
+    assert count(bg) == 0
+    basegate.run_due()  # not due any more: no second gate
+    assert bg.marker.read_text().splitlines().count("full") == 1
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_malformed_counter_section_is_cleared_by_one_base_gate(bg):
+    basegate._atomic(
+        lambda d: d.setdefault("base_gate", {}).update(
+            {"db": {"count": 2, "since": ["t2", "t3"], "commits": ["f" * 40]}}
+        )
+    )
+    basegate.run_due()
+    assert count(bg) == 0 and load_state()["base_gate"]["db"]["since"] == []
+    assert bg.marker.read_text().splitlines().count("full") == 1
