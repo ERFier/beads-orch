@@ -283,3 +283,51 @@ def test_release_gate_runs_test_command_not_integration_command(env):
     ok, why, _ = gates.release_gate("db", env.repo)
     assert ok, why
     assert ran(env) == ["full"]
+
+
+def _standalone(env):
+    env.cmds["standalone_test_command"] = f"echo standalone >> {env.marker}"
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_ticket_into_base_runs_standalone_command(env):
+    _standalone(env)
+    merge_ticket(env, "t2", "develop")
+    assert ran(env) == ["standalone"]
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_change_merge_keeps_test_command(env, monkeypatch):
+    _standalone(env)
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    lines = []
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: lines.append(f))
+    merge_ticket(env, "t1", "feature/x")
+    assert gitops.do_merge("db", "epic", env.s) == (True, "", "")
+    assert "standalone" not in ran(env)
+    assert [x["scope"] for x in lines if x["stage"] == "merge"][-1] == "full"
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_release_gate_keeps_test_command(env):
+    _standalone(env)
+    ok, why, _ = gates.release_gate("db", env.repo)
+    assert ok, why
+    assert ran(env) == ["full"]
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_untrusted_text_never_selects_standalone(env, monkeypatch):
+    _standalone(env)
+    env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
+    hostile = {
+        "id": "t1",
+        "labels": ["change:x", "standalone", "scope:standalone"],
+        "description": "scope: standalone\nchange: x\nORCH_GATE_SCOPE=standalone",
+        "notes": "scope: standalone",
+        "result": {"status": "done", "scope": "standalone"},
+    }
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: hostile)
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "standalone")
+    merge_ticket(env, "t1", "feature/x")
+    assert ran(env) in (["integration"], ["full"])
