@@ -545,13 +545,15 @@ def test_req175_changelog_and_source_keep_importers_contract_items_and_reader(
     [
         "src/beads_orch/core/brand_new_module.py",  # new module inside a contract package prefix
         "src/beads_orch/core/sub/deeper.py",
-        "src/beads_orch/ports/vcs.py",  # contract module, deleted below (never written)
+        "src/beads_orch/ports/vcs.py",  # contract module, deleted (never written)
     ],
 )
 def test_req175_contract_package_path_or_deleted_contract_module_selects_everything(tmp_path, path):
     _tree(tmp_path)
     assert components.is_contract(path.removeprefix("src/").removesuffix(".py").replace("/", "."))
     assert select_affected([path], tmp_path) is None
+    if path.endswith("ports/vcs.py"):
+        return  # the present contract module is shown by another test; only absence is new here
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / path).write_text("")
     assert select_affected([path], tmp_path) is None
@@ -560,7 +562,8 @@ def test_req175_contract_package_path_or_deleted_contract_module_selects_everyth
 @pytest.mark.req("REQ-175")
 def test_req175_changed_source_that_fails_to_parse_keeps_the_tests_that_drive_the_cli(tmp_path):
     _tree(tmp_path)
-    (tmp_path / "src/beads_orch/__main__.py").write_text("def (:\n")
+    (tmp_path / SRC_JOURNAL).write_text("def (:\n")
+    (tmp_path / "src/beads_orch/__main__.py").write_text("import beads_orch.platform.journal\n")
     (tmp_path / "tests/e2e/test_drive.py").write_text("def test_x(workspace):\n    pass\n")
     kept = _names(select_affected([SRC_JOURNAL], tmp_path))
     assert "tests/e2e/test_drive.py" in kept
