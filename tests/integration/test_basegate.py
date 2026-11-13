@@ -1,0 +1,221 @@
+"""The base gate (ADR-0175 Decisions 3 and 4) on a temporary git repo with real gate commands.
+
+The tracker calls of the bug are replaced by recorders; the merges, the worktree, the gate run
+and the journal are real.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from beads_orch.app import basegate
+from beads_orch.app.gitops import C
+from beads_orch.platform import journal
+from beads_orch.store.state import _State, load_state
+from beads_orch.store.tickets import tickets
+from tests.integration.test_gate_scope import env, g, merge_ticket, ran  # noqa: F401
+
+
+@pytest.fixture
+def bg(env, tmp_path, monkeypatch):  # noqa: F811
+    env.monkeypatch = monkeypatch
+    env.s = _State(env.s)  # a real copy: save_state refreshes its base like a merge job's
+    env.s._base = {}
+    (tmp_path / "data").mkdir(exist_ok=True)
+    monkeypatch.setattr(C, "general", {"journal": True}, raising=False)
+    env.cmds["standalone_test_command"] = f"echo standalone >> {env.marker}"
+    env.cmds["base_gate_every"] = 2
+    env.cmds["test_command"] = f"pwd >> {env.marker}; echo full >> {env.marker}"
+    env.logs = []
+    env.open = []
+    env.bugs = []
+    monkeypatch.setattr(basegate, "log", env.logs.append)
+    monkeypatch.setattr(basegate, "base_of", lambda db: "develop")
+    monkeypatch.setattr(basegate, "open_issues", lambda db: env.open)
+    monkeypatch.setattr(basegate, "has_label", lambda db, x, lb: lb in x["labels"])
+
+    def create(db, key, title, desc, lbls, prio=2, **kw):
+        env.bugs.append((title, desc, lbls, prio, kw))
+        return "bug-1"
+
+    monkeypatch.setattr(basegate, "ensure_ticket", create)
+    return env
+
+
+def standalone_merges(e, n=2):
+    for tid in ("t2", "t3")[:n]:
+        if tid == "t3":
+            g(e.repo, "checkout", "-q", "-b", "feature/t3", "develop")
+            (e.repo / "t3.py").write_text("ticket\n")
+            g(e.repo, "add", "t3.py")
+            g(e.repo, "commit", "-qm", "t3")
+            g(e.repo, "checkout", "-q", "human")
+            tickets(e.s).put(tickets(e.s).ticket("db", "t3").evolve(branch="feature/t3"))
+        merge_ticket(e, tid, "develop")
+
+
+def refs(e):
+    return g(e.repo, "for-each-ref", "--format=%(refname) %(objectname)")
+
+
+def count(e):
+    return load_state().get("base_gate", {}).get("db", {}).get("count")
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_standalone_merges_start_the_base_gate_in_a_removed_detached_worktree(bg):
+    g(bg.repo, "tag", "v0.0.1")
+    standalone_merges(bg)
+    assert count(bg) == 2 and ran(bg) == ["standalone", "standalone"]
+    before = refs(bg)
+    basegate.run_due()
+    out = ran(bg)
+    assert out[-1] == "full" and out[-2] != str(bg.repo)
+    assert not Path(out[-2]).exists()
+    assert "worktree " + out[-2] not in g(bg.repo, "worktree", "list", "--porcelain")
+    lines = [x for x in journal.read() if x["type"] == "gate" and x["stage"] == "base"]
+    assert [(x["ticket"], x["scope"]) for x in lines] == [("base:db", "full")]
+    assert before == refs(bg) and count(bg) == 0  # moves no branch, no tag
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_failure_files_one_p1_bug_and_resets_the_count(bg):
+    bg.cmds["test_command"] = "echo 'FAILED tests/unit/test_a.py::test_x - boom'; exit 1"
+    standalone_merges(bg)
+    basegate.run_due()
+    [(title, desc, labels, prio, kw)] = bg.bugs
+    sha = g(bg.repo, "rev-parse", "develop")
+    assert title == f"Full gate fails on develop at {sha[:12]}"
+    assert (labels, prio, kw) == (["base-gate"], 1, {"itype": "bug"})
+    assert sha in desc and "tests/unit/test_a.py::test_x" in desc and "t2, t3" in desc
+    assert count(bg) == 0
+    basegate.run_due()  # nothing is due any more
+    assert len(bg.bugs) == 1
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_an_open_base_gate_issue_files_no_second_bug(bg):
+    bg.cmds["test_command"] = "exit 1"
+    bg.open = [{"id": "open-7", "labels": ["base-gate"]}]
+    standalone_merges(bg)
+    basegate.run_due()
+    assert bg.bugs == [] and "base gate failed again; open bug open-7" in bg.logs
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_an_env_outcome_files_nothing(bg):
+    standalone_merges(bg)
+    bg.cmds["gate_setup"] = "false"
+    basegate.run_due()
+    assert bg.bugs == [] and any("(env)" in x for x in bg.logs) and count(bg) == 0
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_an_error_of_the_base_gate_is_logged_and_the_merges_go_on(bg, monkeypatch):
+    standalone_merges(bg)
+
+    def boom(db):
+        raise RuntimeError("no worktree")
+
+    monkeypatch.setattr(basegate, "vcs", boom)
+    basegate.run_due()  # does not raise
+    assert any("base gate error: RuntimeError" in x for x in bg.logs)
+    g(bg.repo, "checkout", "-q", "-b", "feature/t4", "develop")
+    (bg.repo / "t4.py").write_text("x\n")
+    g(bg.repo, "add", "t4.py")
+    g(bg.repo, "commit", "-qm", "t4")
+    g(bg.repo, "checkout", "-q", "human")
+    tickets(bg.s).put(tickets(bg.s).ticket("db", "t4").evolve(branch="feature/t4"))
+    merge_ticket(bg, "t4", "develop")
+    assert count(bg) == 3
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_merge_during_the_running_gate_stays_counted(bg):
+    standalone_merges(bg)
+    bg.cmds["test_command"] = "true"
+    real = basegate._gate
+
+    def gate_and_merge(db, path, since):
+        basegate.count_saved(db, "t9", "f" * 40)  # a standalone merge lands while the gate runs
+        return real(db, path, since)
+
+    bg.monkeypatch.setattr(basegate, "_gate", gate_and_merge)
+    basegate.run_due()
+    e = load_state()["base_gate"]["db"]
+    assert (e["count"], e["since"]) == (1, ["t9"])
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_concurrent_updates_of_different_repos_both_survive(bg):
+    bg.monkeypatch.setattr(C, "repos", {"db": bg.cmds, "other": bg.cmds}, raising=False)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        list(
+            pool.map(lambda i: basegate.count_saved("db" if i % 2 else "other", f"t{i}"), range(20))
+        )
+    sec = load_state()["base_gate"]
+    assert (sec["db"]["count"], sec["other"]["count"]) == (10, 10)
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_a_failed_filing_is_kept_and_retried_without_a_second_gate(bg):
+    bg.cmds["test_command"] = "echo 'FAILED tests/unit/test_a.py::test_x - boom'; exit 1"
+    standalone_merges(bg)
+    fail = [True]
+    real = basegate.ensure_ticket
+
+    def flaky(*a, **kw):
+        if fail.pop() if fail else False:
+            raise RuntimeError("tracker down")
+        return real(*a, **kw)
+
+    bg.monkeypatch.setattr(basegate, "ensure_ticket", flaky)
+    basegate.run_due()
+    assert bg.bugs == [] and count(bg) == 0
+    assert any("base gate error: RuntimeError" in x for x in bg.logs)
+    assert basegate.due_dbs() == ["db"]  # the filing is still due
+    basegate.run_due()
+    [(title, desc, *_)] = bg.bugs
+    assert "tests/unit/test_a.py::test_x" in desc and "t2, t3" in desc
+    assert basegate.due_dbs() == []
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_the_bug_names_tests_only_the_first_run_reported(bg):
+    m = bg.repo.parent / "first.flag"
+    bg.cmds["test_command"] = (
+        f"if [ ! -e {m} ]; then touch {m}; echo 'FAILED tests/unit/test_a.py::test_x - b'; fi; "
+        "exit 1"
+    )
+    bg.cmds["gate_rerun"] = "echo rerun broke; exit 1"
+    standalone_merges(bg)
+    basegate.run_due()
+    [(_, desc, *_)] = bg.bugs
+    assert "tests/unit/test_a.py::test_x" in desc
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_the_changed_baseline_is_the_last_commit_even_after_a_failure(bg):
+    bg.cmds["test_command"] = "exit 1"
+    standalone_merges(bg)
+    basegate.run_due()
+    first = g(bg.repo, "rev-parse", "develop")
+    seen = []
+    real = basegate._gate
+    bg.monkeypatch.setattr(
+        basegate, "_gate", lambda db, path, since: (seen.append(since), real(db, path, since))[1]
+    )
+    for n in (4, 5):
+        g(bg.repo, "checkout", "-q", "-b", f"feature/t{n}", "develop")
+        (bg.repo / f"t{n}.py").write_text("x\n")
+        g(bg.repo, "add", ".")
+        g(bg.repo, "commit", "-qm", f"t{n}")
+        g(bg.repo, "checkout", "-q", "human")
+        tickets(bg.s).put(tickets(bg.s).ticket("db", f"t{n}").evolve(branch=f"feature/t{n}"))
+        merge_ticket(bg, f"t{n}", "develop")
+    basegate.run_due()
+    assert seen == [first]
