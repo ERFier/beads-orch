@@ -261,14 +261,14 @@ def _merging(s, tid: str):
 def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
     """Merge the approved units of one target queue, then those the approval mode allows."""
     tried: set[str] = set()
-    taken = 0  # rows of this queue handled; a pending restart-self stops the queue after the first
+    taken = 0  # rows of this queue handled
     if isinstance(s.get("approvals"), dict):
         # Read the approvals first: the marker saves during a merge adopt later ones, and a unit
         # approved while the queue merges waits for the next merge job (ADR-0052 fairness).
         approved = [(x, approval_of(s, db, x["id"])) for x in rows]
         for x, e in approved:
             if e is not None:
-                if taken and pipeline.restart_block_reason():
+                if pipeline.restart_block_reason():
                     return
                 taken += 1
                 _merge_approved(s, db, x, e, tried)
@@ -277,7 +277,7 @@ def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
         tid = x["id"]
         if tid in tried:
             continue
-        if taken and pipeline.restart_block_reason():
+        if pipeline.restart_block_reason():
             return
         if approval.forced(s, db, tid):
             continue

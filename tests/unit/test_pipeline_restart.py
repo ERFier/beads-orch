@@ -729,3 +729,29 @@ def test_a_restart_published_during_the_first_merge_leaves_the_second_row(monkey
     rows = [{"id": "a-1"}, {"id": "a-2"}]
     merges._merge_queue({}, "a", "main", rows)
     assert merged == ["a-1"]  # a-2 stays ready-to-merge for the restarted process
+
+
+@pytest.mark.req("REQ-154")
+def test_a_restart_published_before_the_first_row_takes_no_row(monkeypatch):
+    from beads_orch.app import approval
+    from beads_orch.app.loop import merges
+
+    merged: list[str] = []
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+    monkeypatch.setattr(merges, "base_of", lambda db: "main")
+    monkeypatch.setattr(merges, "issue", lambda db, tid: {"id": tid, "labels": []})
+    monkeypatch.setattr(merges, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(merges, "do_merge", lambda db, tid, *a, **kw: merged.append(tid))
+    pipeline._restart_pending.add(KEY)  # another job published before this queue took a row
+    merges._merge_queue({}, "a", "main", [{"id": "a-1"}])
+    assert merged == []
+
+
+@pytest.mark.req("REQ-154")
+def test_a_pending_restart_of_the_release_kind_stops_the_change_step(env):
+    pipeline._restart_pending.add(("sys", pipeline.RELEASE))  # published by a concurrent job
+    s, e, r = tick(env, ["other"], name="x", change="x")
+    assert r is None
+    assert e["index"] == 0 and not env.journal

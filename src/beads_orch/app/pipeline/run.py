@@ -1500,6 +1500,10 @@ def _tick_repo(
                 return None
         else:
             release_agent_hold(db, kind)
+        with _agent_lock:
+            other_restart = bool(_restart_pending - {(db, kind)})
+        if other_restart:  # another pipeline asked for a restart: no further step in this process
+            return None
         try:
             out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         finally:
