@@ -515,3 +515,88 @@ def test_plan_empty_result_object_is_not_a_missing_file(monkeypatch):
     calls, s, run = _plan_run(monkeypatch, "plan", [(False, {}, {"kind": "agent", "tool": "ta"})])
     run()
     assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: -"]
+
+
+def test_last_line_skips_trailing_blank_and_whitespace_only_lines_of_stderr():
+    stderr = "first\nreal error\n\n   \n\t\n \n"
+    assert agents._last_line("out\n", stderr) == "real error"
+
+
+@pytest.mark.parametrize("stderr", ["", None, "   \n\t\n  ", "\n\n"])
+def test_last_line_falls_back_to_stdout_when_stderr_has_no_text(stderr):
+    assert agents._last_line("a\nlast out\n\n", stderr) == "last out"
+
+
+def test_last_line_is_none_when_both_streams_are_only_whitespace():
+    assert agents._last_line(" \n\t", "  \n\n") is None
+
+
+@pytest.mark.parametrize(
+    ("stderr", "want"),
+    [
+        ("\x1b[31mred\x1b[0m", "?[31mred?[0m"),
+        ("x\x00y\x07z\x7f", "x?y?z?"),
+        ("tab\there", "tab?here"),
+    ],
+)
+def test_last_line_turns_escapes_and_control_characters_into_question_marks(stderr, want):
+    got = agents._last_line("", stderr)
+    assert got == want
+    assert got.isprintable() and "\x1b" not in got and "\n" not in got
+
+
+def test_last_line_handles_crlf_line_endings():
+    assert agents._last_line("", "one\r\ntwo\r\n\r\n") == "two"
+    assert agents._last_line("out1\r\nout2\r\n", "\r\n") == "out2"
+
+
+def test_last_line_is_one_capped_printable_line_for_hostile_input():
+    hostile = "ok\n" + ("\x1b[1m\r" + "y" * 300 + "\n") * 3
+    got = agents._last_line("", hostile)
+    assert len(got) == 200
+    assert got.isprintable() and "\n" not in got and "\r" not in got
+
+
+def test_last_line_stream_choice_is_deterministic():
+    results = {agents._last_line("out\n", "err\n") for _ in range(5)}
+    assert results == {"err"}
+    assert agents._last_line("out\n", "") == "out"
+
+
+@pytest.mark.parametrize("kind_name", ["plan", "replan"])
+def test_plan_cause_after_budget_names_the_line_and_never_ends_in_a_dash(monkeypatch, kind_name):
+    bare = (False, None, {"kind": "agent", "tool": "ta"})
+    calls, s, run = _plan_run(monkeypatch, kind_name, [bare, bare])
+    run()
+    run()
+    cause = [c[1] for c in calls if c[0] == "needs_human"]
+    assert cause == [f"{kind_name} failed: no result file"]
+    assert not cause[0].endswith("-")
+
+
+def test_plan_failed_without_summary_keeps_result_error_and_counts_no_attempt(monkeypatch):
+    failed = (
+        False,
+        {"status": "failed"},
+        {"kind": "agent", "tool": "ta", "result_error": "result file is not valid JSON"},
+    )
+    calls, s, run = _plan_run(monkeypatch, "plan", [failed])
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == [
+        "plan failed: result file is not valid JSON"
+    ]
+    assert s["tickets"]["x:t1"]["attempts"] == 0
+
+
+def test_plan_with_one_attempt_goes_to_needs_human_at_the_first_no_result_run(monkeypatch):
+    calls, s, run = _plan_run(monkeypatch, "plan", [NO_RESULT])
+    monkeypatch.setattr(C, "general", {"max_attempts": 1}, raising=False)
+    run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: no result file: boom"]
+    assert s["tickets"]["x:t1"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("stderr", ["a\rb", "a\x0bb", "a\x0cb", "a\x85b", "a\u2028b"])
+def test_last_line_embedded_line_breaks_leave_one_clean_line(stderr):
+    # str.splitlines() treats these as line breaks, so the last segment is the line.
+    assert agents._last_line("", stderr) == "b"
