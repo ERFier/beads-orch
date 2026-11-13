@@ -190,7 +190,7 @@ register_feature(
         docs="docs/guide/how/decision-records.md, docs/reference/configuration.md",
         summary="decisions are Beads records that orch registers at the merge",
         default_on=True,
-        tunes=("repos.*.adr_dir", "repos.*.decisions_file"),
+        tunes=("repos.*.adr_dir",),
         commands=("decisions",),
     ),
     module=__name__,

@@ -884,6 +884,14 @@ def test_req366_bundled_prompts():
             assert text.splitlines()[0] == FIRST_LINES[name], name
 
 
+@pytest.mark.req("REQ-366")
+def test_req366_removed_placeholders_stay_literal(tmp_path, monkeypatch):
+    _render_in_process(tmp_path, "planner.md")
+    monkeypatch.setattr(C, "prompt_text", lambda name: "A $DECISIONS B $SYS_DECISIONS C $REPO")
+    text = render({"prompt": "custom.md"}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
+    assert text.strip() == "A $DECISIONS B $SYS_DECISIONS C csaf-toolkit"
+
+
 def test_planner_repo_overview_shows_setup_and_gate_separately(tmp_path: Path):
     setup = '. .venv/bin/activate && export PYTHONPATH="$PWD/src"'
     text = _render_in_process(tmp_path, "planner.md", gate_setup=setup)

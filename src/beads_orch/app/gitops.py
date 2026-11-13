@@ -591,11 +591,9 @@ def adr_file_number(path: str) -> IdNumber | None:
 def id_scan(db: str, prefix: str) -> dict[str, set[IdNumber]]:
     """Scan every local head in the configured id paths, outside the state lock."""
     repo = C.repos[db]
-    paths = [
-        p for p in (repo.get("adr_dir"), repo.get("security_dir"), repo.get("decisions_file")) if p
-    ]
+    paths = [p for p in (repo.get("adr_dir"), repo.get("security_dir")) if p]
     if not paths:
-        raise ValueError(f"repo {db} configures no adr_dir, security_dir or decisions_file")
+        raise ValueError(f"repo {db} configures no adr_dir or security_dir")
     cwd = ref_dir(db)
 
     def read(*args: str) -> str:

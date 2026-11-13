@@ -183,7 +183,6 @@ require_approval = false
 adr_dir = "adr"
 security_dir = "security"
 contracts_file = "contracts.md"
-decisions_file = "decisions.md"
 
 [repos.csaf-toolkit]
 path = "csaf-toolkit"
@@ -192,7 +191,6 @@ require_approval = true
 test_command = "true"
 adr_dir = "docs/adr"
 security_dir = "docs/security"
-decisions_file = "docs/decisions.md"
 changelog_dir = "changelog.d"
 role_notes_dir = "docs/agents"
 
@@ -221,7 +219,6 @@ require_approval = true
 test_command = "true"
 adr_dir = "docs/adr"
 security_dir = "docs/security"
-decisions_file = "docs/decisions.md"
 changelog_dir = "changelog.d"
 role_notes_dir = "docs/agents"
 
