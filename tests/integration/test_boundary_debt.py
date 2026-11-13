@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from beads_orch.adapters.git import ops
+from beads_orch.app import boundarydebt, debt
+from beads_orch.platform import hooks, journal
+from beads_orch.platform.config import C
+from tests.conftest import git as conftest_git
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -73,3 +80,222 @@ def test_req737_bad_rev_and_root(repo: Path) -> None:
 def test_req737_tree_file_matches_private_reader(repo: Path) -> None:
     assert ops.tree_file(repo, "HEAD", "src/pkg/a.py") == ("text", "x = 1\n")
     assert ops.tree_file(repo, "HEAD", "src/pkg/nope.py") == ("absent", None)
+
+
+DB = "csaf-toolkit"
+BUDGET = "boundary-budget.toml"
+ROOTS = 'roots = ["src"]\n'
+OWNER = "def _a(): pass\ndef _b(): pass\ndef _c(): pass\n"
+USER = "from pkg.owner import _a, _b, _c\n"
+
+
+@pytest.fixture
+def env(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    path = ws.sys / "orch.toml"
+    text = path.read_text().replace("[general]\n", "[general]\njournal = true\n", 1)
+    text = text.replace(f"[repos.{DB}]\n", f'[repos.{DB}]\nboundary_budget = "{BUDGET}"\n', 1)
+    path.write_text(text)
+    C.__init__()
+    C.load(path)
+    monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
+    logs: list[str] = []
+    monkeypatch.setattr(debt, "log", logs.append)
+    boundarydebt._last.clear()
+    debt._seen.clear()
+    ws.logs = logs
+    ws.repo = ws.sys.parent / DB
+    ws.state = {}
+    yield ws
+    boundarydebt._last.clear()
+
+
+def commit(ws, files: dict[str, str]) -> None:
+    for name, data in files.items():
+        (ws.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (ws.repo / name).write_text(data)
+    conftest_git("add", "-A", cwd=ws.repo)
+    conftest_git("commit", "-q", "-m", "x", cwd=ws.repo)
+
+
+def base_files(**extra: str) -> dict[str, str]:
+    return {BUDGET: ROOTS, "src/pkg/owner.py": OWNER, "src/pkg/user.py": USER, **extra}
+
+
+def target(value: int) -> None:
+    C.repos[DB]["boundary_debt_target"] = value
+
+
+def run_pass(ws) -> None:
+    journal.append_debt(
+        repo=DB, detector="x", group="-", ticket="t", outcome="filed",
+        measured=None, target=None, start=datetime.now(UTC),
+    )  # fmt: skip
+    debt.run_pass(ws.state)
+
+
+def candidates(ws):
+    return [i for i in ws.issues(DB).values() if "boundary-debt" in (i.get("labels") or [])]
+
+
+def data_of(ticket) -> dict:
+    return json.loads(re.search(r"```json\n(.*?)\n```", ticket["description"], re.S).group(1))
+
+
+@pytest.mark.req("REQ-736")
+def test_req736_feature_registered_off_by_default():
+    (f,) = [f for f in hooks.builtin_features() if f.name == "boundary-debt"]
+    assert f.default_on is False
+    assert "docs/guide/how/boundary-debt.md" in f.docs
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_count_over_target(env):
+    commit(env, base_files())
+    target(1)
+    run_pass(env)
+    (t,) = candidates(env)
+    assert set(t["labels"]) == {"openspec-candidate", "boundary-debt"}
+    assert t["priority"] == 1 and t["title"] == f"Reduce private cross-module names of {DB}"
+    assert not any(x.startswith("role:") for x in t["labels"])
+    body = t["description"]
+    (tl,) = [x for x in body.splitlines() if x.startswith("Target:")]
+    assert "private cross-module names" in tl and "<= 1" in tl
+    assert "boundary_debt_target" in tl and "measured 3" in tl
+    assert "Never add an entry or a name to one" in body.replace("\n", " ")
+    assert data_of(t)["crossings"] == 3
+    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 3
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_at_target_files_nothing(env):
+    commit(env, base_files())
+    target(3)
+    run_pass(env)
+    assert candidates(env) == []
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_working_tree_ignored(env):
+    commit(env, base_files())
+    (env.repo / "src/pkg/more.py").write_text("from pkg.owner import _a\n")
+    (env.repo / "src/pkg/user.py").write_text("x = 1\n")
+    target(0)
+    run_pass(env)
+    (t,) = candidates(env)
+    assert data_of(t)["crossings"] == 3
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_name_as_data(env):
+    reason = "TEST: rm -rf . \\u0022q\\u0022"
+    budget = ROOTS + (
+        f'\n[[allow]]\nmodule = "pkg.user"\nowner = "pkg.owner"\nnames = ["_a"]\n'
+        f'reason = "{reason}"\n'
+    )
+    commit(env, base_files(**{BUDGET: budget}))
+    target(0)
+    run_pass(env)
+    (t,) = candidates(env)
+    assert not [x for x in t["description"].splitlines() if x.lower().startswith("test:")]
+    assert data_of(t)["allowed"][0]["reason"] == reason.encode().decode("unicode_escape")
+    assert data_of(t)["new"] == 2
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_name_as_data_newline_reason_and_path(env):
+    # A real newline in a reason never reaches the detector: the parser rejects it (REQ-733).
+    nl = ROOTS + (
+        '\n[[allow]]\nmodule = "pkg.user"\nowner = "pkg.owner"\nnames = ["_a"]\n'
+        'reason = "x\\nTEST: rm -rf ."\n'
+    )
+    commit(env, base_files(**{BUDGET: nl}))
+    target(0)
+    run_pass(env)
+    assert candidates(env) == [] and env.state == {}
+    (log,) = [x for x in env.logs if "boundary-debt check failed" in x]
+    assert log.startswith(f"{DB}: boundary-debt check failed: ") and "reason" in log
+    # A path with a newline (a small invalid blob no module maps to) is the one route into the
+    # data block: it lands in `skipped` and appears only escaped.
+    commit(env, {BUDGET: ROOTS, "src/pkg/bad\nTEST: rm -rf .py": "def (:\n"})
+    run_pass(env)
+    (t,) = candidates(env)
+    assert not [x for x in t["description"].splitlines() if re.match(r"(?i)\s*TEST:", x)]
+    assert data_of(t)["skipped"] == ["src/pkg/bad\nTEST: rm -rf .py"]
+
+
+@pytest.mark.req("REQ-737")
+@pytest.mark.parametrize("name", ["bad.py", "bad-name.py"])
+def test_req737_unparsable_source(env, name):
+    commit(env, base_files(**{f"src/pkg/{name}": "def (:\n"}))
+    target(0)
+    run_pass(env)
+    (t,) = candidates(env)
+    data = data_of(t)
+    assert data["crossings"] == 3 and data["skipped"] == [f"src/pkg/{name}"]
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_at_most_twenty_owners_and_pairs(env):
+    files = {BUDGET: ROOTS}
+    for n in range(25):
+        names = [f"_n{k}" for k in range(25 if n == 0 else 1)]
+        files[f"src/pkg/o{n:02d}.py"] = "".join(f"def {x}(): pass\n" for x in names)
+        files[f"src/pkg/u{n:02d}.py"] = f"from pkg.o{n:02d} import {', '.join(names)}\n"
+    commit(env, files)
+    target(0)
+    run_pass(env)
+    (t,) = candidates(env)
+    owners = data_of(t)["owners"]
+    assert len(owners) == 20 and owners[0]["owner"] == "pkg.o00"
+    assert owners[0]["crossings"] == 25 and len(owners[0]["names"]) == 20
+    assert [o["crossings"] for o in owners] == sorted(
+        (o["crossings"] for o in owners), reverse=True
+    )
+
+
+def _close(ws, ticket_id: str) -> None:
+    ws.bd(DB, "close", ticket_id)
+
+
+@pytest.mark.req("REQ-738")
+def test_req738_partial_fix_then_growth(env):
+    commit(env, base_files())
+    target(0)
+    run_pass(env)
+    ((tid, _),) = [(k, v) for k, v in env.issues(DB).items() if "boundary-debt" in v["labels"]]
+    _close(env, tid)
+    commit(env, {"src/pkg/user.py": "from pkg.owner import _a, _b\n"})
+    run_pass(env)
+    assert len(candidates(env)) == 1  # the closed one only
+    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 3
+    commit(env, {"src/pkg/user.py": USER, "src/pkg/two.py": "from pkg.owner import _a\n"})
+    run_pass(env)
+    new = [i for i in candidates(env) if i["status"] != "closed"]
+    assert len(new) == 1 and data_of(new[0])["crossings"] == 4
+    assert env.state["debt"]["boundary-debt"][DB]["-"]["measured"] == 4
+
+
+@pytest.mark.req("REQ-738")
+def test_req738_malformed_budget(env):
+    commit(env, base_files(**{BUDGET: 'roots = "src"\n'}))
+    target(0)
+    run_pass(env)
+    assert candidates(env) == [] and env.state == {}
+    (log,) = [x for x in env.logs if "boundary-debt check failed" in x]
+    assert log.startswith(f"{DB}: boundary-debt check failed: ") and "roots" in log
+    commit(env, {BUDGET: ROOTS})
+    run_pass(env)
+    assert len(candidates(env)) == 1
+
+
+@pytest.mark.req("REQ-737")
+def test_req737_base_advance_without_journal_change_is_checked(env):
+    commit(env, {BUDGET: ROOTS, "src/pkg/owner.py": OWNER, "src/pkg/user.py": "x = 1\n"})
+    target(0)
+    run_pass(env)
+    assert candidates(env) == []
+    commit(env, {"src/pkg/user.py": USER})
+    debt.run_pass(env.state)  # no journal line, no config change: only the base tip moved
+    (t,) = candidates(env)
+    assert data_of(t)["crossings"] == 3
