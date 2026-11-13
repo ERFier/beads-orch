@@ -1,0 +1,225 @@
+"""The single-path registry service: declared operations and their second paths (ADR-0173).
+
+Pure: standard library only, no process, no file, no `bd`, no git (ADR-0119). A registry
+(REQ-739) declares operations that should have one code path, with the owner modules that may
+perform them. The registry is repo content and therefore data: parsed into known keys within
+bounds, never imported, compiled or run.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from beads_orch.services.boundaries import module_of
+
+__all__ = [
+    "Allow",
+    "Operation",
+    "Registry",
+    "Site",
+    "Sites",
+    "Violation",
+    "module_of",
+    "parse",
+]
+
+MAX_ROOTS = 20
+MAX_OPERATIONS = 200
+MAX_MATCHERS = 20
+MAX_OWNERS = 50
+MAX_ENTRIES = 2000
+MAX_STRING = 300
+
+_NAME = re.compile(r"[a-z0-9-]+")
+_DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_OPERATION_KEYS = ("name", "calls", "methods", "literals", "owners", "why")
+_MATCHERS = ("calls", "methods", "literals")
+_ALLOW_KEYS = ("operation", "caller", "reason")
+
+
+@dataclass(frozen=True)
+class Operation:
+    name: str
+    calls: tuple[str, ...]
+    methods: tuple[str, ...]
+    literals: tuple[str, ...]
+    owners: tuple[str, ...]
+    why: str
+
+
+@dataclass(frozen=True)
+class Allow:
+    operation: str
+    caller: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Registry:
+    roots: tuple[str, ...]
+    operations: tuple[Operation, ...]
+    allows: tuple[Allow, ...]
+
+
+@dataclass(frozen=True, order=True)
+class Site:
+    operation: str
+    module: str
+    lines: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Sites:
+    sites: tuple[Site, ...]
+    skipped: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Violation:
+    kind: Literal["new", "stale", "reason", "unknown", "unmatched"]
+    operation: str
+    module: str | None
+    message: str
+
+
+def _string(value: Any, key: str, *, one_line: bool = False, empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{key}: must be a string")
+    if len(value) > MAX_STRING:
+        raise ValueError(f"{key}: longer than {MAX_STRING} characters")
+    if not empty and not value.strip():
+        raise ValueError(f"{key}: must not be empty")
+    if one_line and ("\n" in value or "\r" in value):
+        raise ValueError(f"{key}: must be one line")
+    return value
+
+
+def _pattern(value: Any, key: str, pattern: re.Pattern[str], what: str) -> str:
+    text = _string(value, key)
+    if pattern.fullmatch(text) is None:
+        raise ValueError(f"{key}: must be {what}, got {text!r}")
+    return text
+
+
+def _root(value: Any, key: str) -> str:
+    text = _string(value, key)
+    if (
+        text.startswith(("/", "-", ":"))
+        or "\\" in text
+        or "\0" in text
+        or ".." in text.split("/")
+        or text != text.strip()
+    ):
+        raise ValueError(f"{key}: must be a relative POSIX directory path, got {text!r}")
+    return text
+
+
+def _list(
+    value: Any, key: str, limit: int, pattern: re.Pattern[str] | None, what: str
+) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ValueError(f"{key}: must be a list")
+    if len(value) > limit:
+        raise ValueError(f"{key}: more than {limit} entries")
+    if pattern is None:
+        return tuple(_string(v, f"{key}[{i}]") for i, v in enumerate(value))
+    return tuple(_pattern(v, f"{key}[{i}]", pattern, what) for i, v in enumerate(value))
+
+
+def _operation(raw: Any, i: int) -> Operation:
+    key = f"operation[{i}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{key}: must be a table")
+    for k in raw:
+        if k not in _OPERATION_KEYS:
+            raise ValueError(f"{key}.{k}: unknown key")
+    for k in ("name", "owners", "why"):
+        if k not in raw:
+            raise ValueError(f"{key}.{k}: missing")
+    name = _pattern(raw["name"], f"{key}.name", _NAME, "lowercase letters, digits and '-'")
+    matchers = {
+        "calls": _list(raw.get("calls", []), f"{key}.calls", MAX_MATCHERS, _DOTTED, "dotted name"),
+        "methods": _list(
+            raw.get("methods", []), f"{key}.methods", MAX_MATCHERS, _IDENT, "an identifier"
+        ),
+        "literals": _list(raw.get("literals", []), f"{key}.literals", MAX_MATCHERS, None, ""),
+    }
+    if sum(len(m) for m in matchers.values()) > MAX_MATCHERS:
+        raise ValueError(f"{key}: more than {MAX_MATCHERS} matchers in total")
+    if not any(matchers.values()):
+        raise ValueError(f"{key}: needs at least one of {', '.join(_MATCHERS)}")
+    owners = _list(raw["owners"], f"{key}.owners", MAX_OWNERS, _DOTTED, "a dotted module name")
+    if not owners:
+        raise ValueError(f"{key}.owners: must not be empty")
+    why = _string(raw["why"], f"{key}.why", one_line=True)
+    return Operation(
+        name, matchers["calls"], matchers["methods"], matchers["literals"], owners, why
+    )
+
+
+def _allow(raw: Any, i: int) -> Allow:
+    key = f"allow[{i}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{key}: must be a table")
+    for k in raw:
+        if k not in _ALLOW_KEYS:
+            raise ValueError(f"{key}.{k}: unknown key")
+    for k in _ALLOW_KEYS:
+        if k not in raw:
+            raise ValueError(f"{key}.{k}: missing")
+    return Allow(
+        _pattern(raw["operation"], f"{key}.operation", _NAME, "an operation name"),
+        _pattern(raw["caller"], f"{key}.caller", _DOTTED, "a dotted module name"),
+        _string(raw["reason"], f"{key}.reason", one_line=True, empty=True),
+    )
+
+
+def parse(text: str) -> Registry:
+    """Read a path registry (REQ-739); `ValueError` naming the key on anything else."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"not valid TOML: {exc}") from exc
+    for key in data:
+        if key not in ("roots", "operation", "allow"):
+            raise ValueError(f"{key}: unknown key")
+    roots = data.get("roots")
+    if not isinstance(roots, list) or not roots:
+        raise ValueError("roots: must be a non-empty list of directories")
+    if len(roots) > MAX_ROOTS:
+        raise ValueError(f"roots: more than {MAX_ROOTS} roots")
+    parsed_roots = tuple(_root(r, f"roots[{i}]") for i, r in enumerate(roots))
+    raw_ops = data.get("operation", [])
+    if not isinstance(raw_ops, list):
+        raise ValueError("operation: must be an array of tables")
+    if len(raw_ops) > MAX_OPERATIONS:
+        raise ValueError(f"operation: more than {MAX_OPERATIONS} operations")
+    raw_allows = data.get("allow", [])
+    if not isinstance(raw_allows, list):
+        raise ValueError("allow: must be an array of tables")
+    if len(raw_allows) > MAX_ENTRIES:
+        raise ValueError(f"allow: more than {MAX_ENTRIES} entries")
+    operations: list[Operation] = []
+    names: set[str] = set()
+    for i, raw in enumerate(raw_ops):
+        op = _operation(raw, i)
+        if op.name in names:
+            raise ValueError(f"operation[{i}].name: operation {op.name!r} twice")
+        names.add(op.name)
+        operations.append(op)
+    allows: list[Allow] = []
+    pairs: set[tuple[str, str]] = set()
+    for i, raw in enumerate(raw_allows):
+        entry = _allow(raw, i)
+        pair = (entry.operation, entry.caller)
+        if pair in pairs:
+            raise ValueError(
+                f"allow[{i}]: pair operation={entry.operation!r} caller={entry.caller!r} twice"
+            )
+        pairs.add(pair)
+        allows.append(entry)
+    return Registry(parsed_roots, tuple(operations), tuple(allows))
