@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,7 @@ from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
     REPO,
+    _git,
     _plan,
     _state,
     _titled,
@@ -187,3 +189,60 @@ def test_over_budget_change_files_one_undispatched_test_debt_candidate(workspace
     row = next(x for x in out.splitlines() if "added_e2e" in x)
     assert "added_s" in row
     assert FOLDER in out and "+4" in out
+
+
+@pytest.mark.req("REQ-169")
+def test_member_attempt_gate_gets_changed_paths_against_the_integration_branch(workspace):
+    """A member ticket's attempt gate: scope attempt, ORCH_GATE_CHANGED lists what the member
+    changed against feature/<change> (not the base-only commit), no report dir, file removed.
+    Member tickets carry their own gate command, so a gate_shell wrapper records the env."""
+    ws = workspace()
+    marks = ws.root / "attempt-marks"
+    marks.mkdir()
+    wrapper = ws.root / "gate-shell.sh"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        'if [ "$ORCH_GATE_SCOPE" = attempt ] && [ -n "$ORCH_GATE_CHANGED" ]; then\n'
+        f'  d="{marks}/$$"; mkdir "$d"\n'
+        '  printf %s "$ORCH_GATE_CHANGED" > "$d/path"\n'
+        '  cat "$ORCH_GATE_CHANGED" > "$d/contents"\n'
+        '  if [ -n "${ORCH_GATE_REPORT+x}" ]; then echo set > "$d/report"; fi\n'
+        '  echo ok > "$d/done"\n'
+        "fi\n"
+        'exec bash "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    text = text.replace(
+        old,
+        "require_approval = false\nintegration_branches = true\n"
+        'test_command = "true"\nadr_dir = "docs/adr"',
+        1,
+    )
+    text = text.replace("[general]\n", f'[general]\ngate_shell = ["{wrapper}", "-lc"]\n', 1)
+    path.write_text(text, encoding="utf-8")
+    add_change(ws)
+    (ws.root / REPO / "base-only.py").write_text("b\n", encoding="utf-8")
+    _git(ws, "add", "base-only.py")
+    _git(ws, "commit", "-qm", "Base-only commit")
+    ws.orch("plan", "--repo", REPO, "--change", FOLDER)
+    for _ in range(40):
+        ws.orch("run", "--once")
+        if any((d / "done").exists() for d in marks.iterdir()):
+            break
+    runs = sorted(d for d in marks.iterdir() if (d / "done").exists())
+    assert runs, "no attempt gate ran with ORCH_GATE_CHANGED"
+    run = runs[0]
+    listed = (run / "contents").read_bytes().decode().split("\0")[:-1]  # NUL-separated
+    members = _titled(ws, "Implement spec task").values()
+    member_files = {x["title"].split()[-1] + ".py" for x in members}
+    # exactly the member's own paths from the fake agent, never the base-only commit's file
+    assert "base-only.py" not in listed
+    assert len(listed) == 2 and len(set(listed) & member_files) == 1
+    assert all(x in member_files or x.startswith("fake-change-") for x in listed), listed
+    assert not (run / "report").exists()
+    assert not Path((run / "path").read_text(encoding="utf-8")).exists()
