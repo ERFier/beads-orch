@@ -131,6 +131,13 @@ def test_req469_unknown_repo_or_format(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_req471_spec_constitution_is_removed(capsys):
+    with pytest.raises(SystemExit) as e:
+        parser.build_parser().parse_args(["spec-constitution", "--repo", "app"])
+    assert e.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
 GEN = "schema: spec-driven\n\ncontext: |\n  gen\n\nrules:\n  proposal:\n    - gen\n"
 
 

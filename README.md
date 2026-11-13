@@ -97,7 +97,7 @@ orch pipeline [start BATCH | pause | resume | skip STEP]   # the change pipeline
 orch flow show [--repo DB] [--level pipeline|change|ticket] [--format text|mermaid|dot|bpmn|json]   # print the built-in flow
 orch graph [<ticket> | --change <name>] [--format text|mermaid|dot|bpmn|json]   # print the live tickets, changes and reviews as instances of the flow; read-only
 orch prompts [--copy <name>|all]                # list or customise the bundled role prompts
-orch spec-context --format speckit             # print a Spec Kit constitution that points to AGENTS.md and ADRs
+orch spec-constitution                          # print a Spec Kit constitution that points to AGENTS.md and ADRs
 orch completion bash                            # print a bash completion script
 orch ask / orch backlog                         # for agents: a blocking question, an out-of-scope finding
 ```
