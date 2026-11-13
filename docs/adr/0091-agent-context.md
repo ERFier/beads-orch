@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-02 · Candidates `beads-orch-2mmz`, `beads-orch-b3d` · Spec `openspec/changes/agent-context` · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) and [ADR-0035](0035-secrets.md) (no runtime dependency), [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (branch moves), [ADR-0023](0023-orch-doctor-and-check-registry.md) (doctor check registry), [ADR-0044](0044-threat-model-scope.md) (functional rules in OpenSpec specs, risk acceptance stays human), [ADR-0074](0074-decision-records.md) and [ADR-0076](0076-decisions-retire.md) (decision records, `orch decisions import`), [ADR-0086](0086-layered-config.md) (key catalog and trust classes)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0114](0114-spec-context-placeholders.md) (D1): template placeholders $SCHEMAS_CLAUSE/$FORMATS_SENTENCE; $SCHEMAS_DIR is (none) when unset.
+
 ## Context
 
 orch already writes agent context for one spec format. `orch spec-constitution --repo <repo>` (`cli.cmd_spec_constitution`, `speckit.constitution`, bundled `prompts/constitution.md`) prints a Spec Kit constitution that points to `AGENTS.md`, the ADR, security and schema folders and the gate. OpenSpec has no constitution: its counterpart is `openspec/config.yaml` with a `context` string and `rules` per artifact, which `openspec instructions` injects into every artifact it asks an agent to write. orch generates nothing for it.

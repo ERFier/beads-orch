@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-22 · Builds on ADR-0007 (agent confinement, scrubbed environment, `orch-agent`), ADR-0013 (gate stages, `$GATE_RESULT`), ADR-0017 (result path in the prompt), ADR-0028 (gate scope, how often the full suite runs), ADR-0029 (test rules in the prompts; format) and ADR-0031 (the test debt of `short-commands`, where the unmeasured saving of `beads-orch-a3mn` happened) · Amended by ADR-0037 (Decisions 2 and 3: environment questions go to `--answerer opus`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0037](0037-question-triage.md) (D2, D3): missing-tool and environment-limit questions go to --answerer opus, not the human; [ADR-0071](0071-gate-setup-placeholder.md) (D1): worker runs the TEST: command after the repo's $GATE_SETUP, like the gate.
+
 ## Context
 
 Agents learn what they may do from the bundled prompts in `src/beads_orch/prompts/`, plus the repo's role notes (`role_notes_dir`, here `docs/agents/`). The role notes are shared by every tool of a role, and orch has no per-tool or per-strategy prompt additions, so a rule meant for one tool must go into the bundled prompt or into the role notes. Three runs on 2026-10-21 and 2026-10-22 failed for the same reason: the prompts left a gap, and the agent filled it the expensive way (`openspec/changes/agent-prompt-rules/proposal.md`, "Why"):

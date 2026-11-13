@@ -204,3 +204,7 @@ Strangler order (tasks.md of the change, rule of ADR-0119): this ADR; then `serv
 - **Configuration:** no key is added or removed. A workspace that sets `gate_debt_role` keeps loading; `orch doctor` warns that it is ignored. Workspaces may remove the key at their own pace.
 - **Open tickets:** an open legacy gate-debt ticket (orch-key `gate-debt:<db>`, `role:<gate_debt_role>`) is reused; no candidate is filed while it is open, and the tester's and reviewer's `## Gate debt` modes stay for it. Open flaky-debt and test-debt tickets keep their keys and are reused as well.
 - **Users:** gate debt now appears as a P1 `openspec-candidate` with the label `gate-debt` (a `changed` fragment of the implementation tickets says so).
+
+*Amendment 2026-11-12:* `size-debt` is a fourth detector of this framework ([ADR-0169](0169-size-debt.md), MODIFIED REQ-712).
+
+*Amendment 2026-11-12:* `boundary-debt` is a fifth detector of this framework ([ADR-0170](0170-boundary-debt.md), MODIFIED REQ-712).

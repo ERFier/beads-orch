@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-bc2` · Builds on the interim rules of 2026-10-08 in `docs/security/threat-model.md` ("Scope and risk acceptance (binding, interim rules of 2026-10-08)"), ADR-0032 (agent prompt rules), ADR-0036 (complete reviews, `security-review.md`), ADR-0043 (a test that counts tests was rejected; Decision 10) and ADR-0030 (`orch-remote` is only a word there; Decision 1) · Amended by ADR-0069 (the model in four files)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0069](0069-threat-model-docs.md) (D8, D11): model split into four files; index in security-requirements.md; [ADR-0084](0084-threat-tickets-to-change.md) (D6): security review marks pre-existing threats; change threats filed in the change; [ADR-0165](0165-change-security-review.md) (D6): inside integration changes one change-level security review replaces per-ticket ones.
+
 ## Context
 
 **Small risks started chains of work.** Security reviews of the loop-safeguards lock code started three threat-model updates (`beads-orch-8mn`, `beads-orch-pbw`, `beads-orch-6xn`), three planning tickets and the epic `beads-orch-xgb` for a same-host stale-lock race in a local single-user tool (candidate `beads-orch-bc2`, user input 2026-10-08). All of them are closed now. Up to 2026-10-26, orch filed 9 "Update threat model" tickets from `new_threats`, 16 "Plan security measures" tickets from `new_mitigations`, and 39 tickets with `role:security-arch` in this repo.

@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-awqn` · Spec `openspec/changes/office-hours` · Builds on ADR-0030 (`orch pause --all`, the dispatch-hold scope, read-only short commands), ADR-0026 (pipeline steps, the `release` step), ADR-0042 (gate environment outside the reuse fingerprint), ADR-0023 (`orch doctor` checks), ADR-0004 (standard library only: `tomllib`, `zoneinfo`), ADR-0044 (risk rating and acceptance band) · Amended by ADR-0067 (a profile's `notify` table of event settings)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0064](0064-host-in-journal.md) (D2): machine.toml gains a [host] table with name; 0064 status says it amends 0045, 0045 does not list it; [ADR-0067](0067-notification-routing.md) (D3): profile gets a notify table, reversing the rejected per-profile notification settings; [ADR-0086](0086-layered-config.md) (D8): Config.load reads machine.toml as a layer; schedule.py no longer the only reader. Edited in place: 2026-10-26 (beads-orch-56qk.5 plan): REQ index lines added before implementation; replaces the Docs paragraph rule.
+
 ## Context
 
 - **orch shares its machine with the user's own work.** On 2026-10-24 the user asked that orch leave more of the machine to that work during office hours and use it fully outside them (candidate `beads-orch-awqn`). orch has no notion of time of day. The only levers are `orch pause --all` (ADR-0030), which holds every ticket start until a human lifts it, and editing the gate commands in `orch.toml`.

@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-28 · Candidate `beads-orch-vhku` · Spec `openspec/changes/docs-site` · Builds on ADR-0004 and ADR-0035 (the `docs` extra holds build tools only), ADR-0005 (SHA-pinned actions) and ADR-0044 Decision 5 (requirements in specs) · Amended by ADR-0074 (decision records)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0074](0074-decision-records.md) (D6): toctree 'Ideas and decisions' no longer lists docs/decisions.md; [ADR-0077](0077-completion-ids.md) (D5): 'keyring stays the only runtime extra' false: completion extra added; [ADR-0086](0086-layered-config.md) (D9): rejected central key table now exists; config reference reads the catalog; [ADR-0095](0095-mechanism-guide.md) (D9): generated references link to the mechanism guide (only 'extends'). Edited in place: 2026-10-29 (beads-orch-ilyn): docs extra gains sphinxcontrib-mermaid; mermaid fences as directives.
+
 ## Context
 
 - **The user asked for a documentation site** on 2026-10-19 (candidate `beads-orch-vhku`, P1). It should build for GitHub Pages and ReadTheDocs and explain orch's workflows, architecture, dependencies and the ideas behind it.

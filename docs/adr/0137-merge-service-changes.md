@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-06 · Candidate `beads-orch-ox4y` · Spec `openspec/changes/merge-service-changes` (capability `merge-service`; ADDED REQ-639 to REQ-641; MODIFIED REQ-621, REQ-622, REQ-624) · Implements [ADR-0119](0119-target-architecture.md) Decision 3 (step B2) for the change-level merge kinds `change-merge`, `bug-batch` and `mini-change` · Amends [ADR-0133](0133-merge-service.md) "Non-goals" (the bug batch's merge into the base moves in B2) and [ADR-0105](0105-replanned-mini-change.md) Decision 3 (the mini change is finished by the `mini-change` after-effect of the merge service) · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md), [ADR-0052](0052-merge-queue.md) and [ADR-0125](0125-ports-tracker-vcs.md) (branches move only through `merge_into`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0140](0140-merge-service-rest.md) (D6): change_ready loses its merged case; resume of the saved merge step finishes it.
+
 ## Context
 
 This is step B2 of the architecture rework. The user approved the rework on 2026-11-05 (~08:20 UTC, ADR-0119). B1 (`beads-orch-ycti`, [ADR-0133](0133-merge-service.md), archived 2026-11-06) moved the two ticket merges onto `MergeService.merge(unit, MergeSpec)` and left the change merge and the mini change to this step (ADR-0133 "Non-goals"). Migration rule 1 of `docs/architecture-target.md` asks each step to remove the old path it replaces.

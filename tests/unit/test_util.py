@@ -639,3 +639,17 @@ def test_group_scan_sums_cpu_of_the_group(tmp_path, monkeypatch):
     assert util.group_scan(10, tmp_path) == (2 * 5 * 4096, {10: 2.0, 11: 0.1})
     assert util.group_rss(10, tmp_path) == 2 * 5 * 4096
     assert util.group_scan(10, tmp_path / "missing") is None
+
+
+def test_sh_input_reaches_stdin_only_in_binary_mode(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(util.subprocess, "run", fake_run)
+    util.git("cat-file", "--batch", cwd=tmp_path, binary=True, input=b"abc\n")
+    assert seen["input"] == b"abc\n"
+    with pytest.raises(ValueError, match="input= needs binary=True"):
+        util.git("cat-file", "--batch", cwd=tmp_path, input=b"abc\n")

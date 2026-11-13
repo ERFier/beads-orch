@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-10 · Amends ADR-0007 (Decision 1, fixed template) · Builds on ADR-0004
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0010](0010-orch-agent-wrapper-safe-path.md) (D2): -P inserted before -m in both templates; [ADR-0168](0168-legacy-dissolution.md) (D2): module in template bytes now beads_orch.app.cli.agent.
+
 ## Context
 
 ADR-0007 Decision 1 fixes the generated wrapper `<data_dir>/bin/orch-agent`, and on Windows also `orch-agent.cmd`, as a template with one variable part:

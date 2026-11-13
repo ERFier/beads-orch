@@ -41,7 +41,7 @@ from ..services import debt as service
 from ..services import propagation as carry_policy
 from ..services.debt import Detector, Finding
 from ..store.changes import changes as change_repo
-from . import archreview, flakydebt, gitops
+from . import archreview, boundarydebt, flakydebt, gitops, sizedebt
 from . import propagation as flags
 from .kinds.common import NO_CHANGE_REASON
 
@@ -203,6 +203,21 @@ def _labels_type_priority(d: Detector, f: Finding) -> tuple[list[str], str, int]
     return [d.name, f"role:{f.role}"], "bug", 2 if f.priority is None else f.priority
 
 
+#: Detectors whose closed candidate is filed again only when `measured` grows (REQ-732, REQ-738).
+_REFILE_ON_GROWTH = frozenset({"size-debt", "boundary-debt"})
+#: Detectors that read git, not only the journal and config: the base tip can move without
+#: either changing, so they run on every pass and keep their own per-tip cache.
+_EVERY_PASS = frozenset({"boundary-debt"})
+
+
+def _grew(entry: object, f: Finding) -> bool:
+    """True when the finding's measure exceeds the stored one; a missing one is never filed."""
+    stored = entry.get("measured") if isinstance(entry, dict) else None
+    if isinstance(stored, bool) or not isinstance(stored, (int, float)):
+        return True
+    return f.measured is not None and f.measured > stored
+
+
 def _writable_groups(s: dict, name: str, db: str) -> dict:
     """The group map of one detector and repo; a malformed level is logged and replaced."""
     node = s
@@ -247,6 +262,13 @@ def file_findings(
         return legacy is not None and legacy() is not None
 
     open_keys = {f.key for f in findings if is_open(f)}
+    if detector.name in _REFILE_ON_GROWTH:
+        # Refile on growth only: a closed candidate is not filed again until the excess grows.
+        findings = [
+            f
+            for f in findings
+            if f.key in open_keys or _grew(read_entry(s, detector.name, db, f.group), f)
+        ]
     create, reuse, held_back = service.plan(findings, open_keys, detector.cap)
     done: list[tuple[Finding, str, str]] = []
     for finding in [*create, *reuse]:
@@ -283,6 +305,8 @@ def file_findings(
         outcomes.extend(done)
     for finding, tid, outcome in done:
         groups[finding.group] = {"ticket": tid, "filed": utc_z(now)}
+        if detector.name in _REFILE_ON_GROWTH and finding.measured is not None:
+            groups[finding.group]["measured"] = int(finding.measured)
         journal.append_debt(
             repo=db,
             detector=detector.name,
@@ -311,7 +335,7 @@ def run_pass(s: dict) -> None:
             return
         due = detectors("pass")
         sig = _signature()
-        due = [d for d in due if _seen.get(d.name) != sig]
+        due = [d for d in due if d.name in _EVERY_PASS or _seen.get(d.name) != sig]
         if not due:
             return
         dbs = list(all_dbs())
@@ -845,6 +869,8 @@ def _register_builtins() -> None:
     register_detector(GATE_DEBT)
     register_detector(FLAKY_DEBT)
     register_detector(TEST_DEBT)
+    register_detector(sizedebt.SIZE_DEBT)
+    register_detector(boundarydebt.BOUNDARY_DEBT)
 
 
 _register_builtins()

@@ -124,6 +124,27 @@ A wrong value fails the config load and names the repo and the key.
 | `target` | `"docs/architecture-target.md"` | Repo-relative path of the target document; no `..` segment. |
 | `approval` | `"human"` | `"human"` or `"repo"`: who approves the review result. |
 
+### `repos.<db>.size_budget` and `repos.<db>.size_debt_target`
+
+The size-debt detector of one repo ([ADR-0169](../adr/0169-size-debt.md), REQ-730). It is off unless
+`size_budget` is set. A wrong value fails the config load and names the repo and the key.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `size_budget` | unset | Repo-relative path of the size-budget file; no `..` segment, not absolute, no backslash. Unset: the detector is off. |
+| `size_debt_target` | `0` | Integer of 0 or more: excess lines over the size limits that the detector tolerates before it files a ticket. |
+
+### `repos.<db>.boundary_budget` and `repos.<db>.boundary_debt_target`
+
+The boundary-debt detector of one repo ([ADR-0170](../adr/0170-boundary-debt.md), REQ-736). The
+detector is planned and not implemented yet: for now setting these keys only configures them and
+changes no behaviour. Once it exists it is off unless `boundary_budget` is set. A wrong value fails the config load and names the repo and the key.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `boundary_budget` | unset | Repo-relative path of the boundary-budget file; no `..` segment, not absolute, no backslash. Unset: the detector is off. |
+| `boundary_debt_target` | `0` | Integer of 0 or more: boundary violations that the planned detector will tolerate before it files a ticket. |
+
 ## Template keys
 
 ```{include} generated/configuration.md

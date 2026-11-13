@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-5szx` · Spec `openspec/changes/workflow-followups` · Builds on ADR-0026 (change pipeline, step kinds), ADR-0012 (spec coverage), ADR-0041 (change ticket), ADR-0044 Decision 5 (functional rules in specs), ADR-0050 (release sub-steps, `nothing_released`, skip keeps tag) · Amended by ADR-0073 (filing at the change merge)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0073](0073-followup-at-release.md) (D2): follow-up filed at change merge as (unreleased); release check only when both listed; [ADR-0103](0103-release-pipeline.md) (D1): example steps put release in the change pipeline, now deprecated; [ADR-0129](0129-event-reactions.md) (D1, D3): follow-up filed by each pass from a request keyed to the change merge commit.
+
 ## Context
 
 - **The planner made follow-up tickets inside the change's epic, twice.** `openspec/config.yaml` makes every `tasks.md` end with a "Workflow follow-up" section of plain bullets: candidates to close, `orch.toml` changes for this repo, checks after the release. On 2026-10-28 (docs-site) and 2026-10-29 (path-gates) the planner turned bullets of it into `human-task` tickets inside the change's epic, marked `Spec tasks: none (workflow follow-up of tasks.md)`:

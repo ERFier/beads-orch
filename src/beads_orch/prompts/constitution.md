@@ -16,9 +16,10 @@ Every non-trivial feature starts with `/speckit.specify` and `/speckit.clarify`.
 unresolved `[NEEDS CLARIFICATION]` marker is not ready for planning.
 
 ### II. Decisions outlive features
-A decision in `plan.md` that must still hold after the feature ships (module boundary,
-dependency, data format, security decision) becomes an ADR in `$ADR_DIR/`. Accepted ADRs are
-immutable; a changed decision gets a new ADR that supersedes the old one.
+A decision in `plan.md` that must still hold after the feature ships and changes the structure,
+a dependency, a contract incompatibly, the security model or an accepted ADR becomes an ADR in
+`$ADR_DIR/`; other design decisions stay in `plan.md`. An ADR names what it amends or supersedes;
+accepted ADRs are never edited, a changed decision gets a new ADR.
 
 ### III. One authoritative contract
 `contracts/` in a feature folder are drafts. $FORMATS_SENTENCE that the tests
