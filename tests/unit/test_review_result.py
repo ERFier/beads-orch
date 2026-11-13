@@ -87,3 +87,13 @@ def test_metrics_prints_review_findings_table_per_tool(tmp_path, monkeypatch, ca
     assert "review findings" in out and "late" in out
     lines = [ln.split() for ln in out.splitlines()]
     assert ["codex", "1", "3", "2"] in lines and ["claude", "1", "1", "0"] in lines
+
+
+def test_checklist_is_logged_for_approvals_too(capsys):
+    from beads_orch.app.kinds import review
+
+    res = {"status": "approved", "checklist": [{"item": "a.py", "verdict": "ok"}]}
+    review._log_checklist("r-1", res)
+    assert "r-1: checklist of 1 items, 0 not ok" in capsys.readouterr().out
+    review._log_checklist("r-1", {"status": "approved"})
+    assert capsys.readouterr().out == ""

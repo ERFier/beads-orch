@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from beads_orch.app.kinds import review
 from beads_orch.core import budget as core_budget
 from beads_orch.core import reviewresult
-from beads_orch.platform import config, journal
+from beads_orch.platform import journal
 from tests.unit import test_review_prompt as _trp
 
 make_review_prompt = _trp.make_review_prompt
@@ -86,26 +84,6 @@ def test_req210_a_valid_findings_commit_gives_the_diff_line():
 @pytest.mark.parametrize("rounds", [True, False, 0, -1, "2", "1", None, 1.0, [1]])
 def test_req210_review_rounds_must_be_a_positive_int(rounds):
     assert review.earlier_findings_text({"review_rounds": rounds, "review_findings": "- x"}) == ""
-
-
-@pytest.mark.parametrize("name", ["reviewer.md", "x.md"])
-def test_req210_security_true_gives_no_section_with_any_prompt_name(
-    make_review_prompt,
-    tmp_path,
-    name,
-):
-    if name == "x.md":
-        bundled = Path(review.__file__).parents[2] / "prompts" / "reviewer.md"
-        (tmp_path / name).write_text(bundled.read_text("utf-8"), encoding="utf-8")
-        config.C.prompts_dir = tmp_path
-    state = {
-        "review_rounds": 3,
-        "review_findings": "- a.py:3: secret finding",
-        "findings_commit": "abcdef1",
-    }
-    p = make_review_prompt(name, state, security=True)
-    assert HEADING not in p and "secret finding" not in p and "git diff abcdef1" not in p
-    assert p == make_review_prompt(name, {}, security=True)
 
 
 def test_req210_security_false_gives_the_section_for_security_review_md(make_review_prompt):

@@ -74,12 +74,20 @@ def test_req210_review_prompt_has_no_implementer_history(make_review_prompt, nam
     assert "# Ticket x-1: Fix the parser" in later
 
 
-@pytest.mark.parametrize("name", ["security-review.md", "my-sec.md"])
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("security-review.md", None),
+        ("reviewer.md", None),
+        ("my-sec.md", "security-review.md"),  # a custom prompt file: the role decides, not the name
+        ("x.md", "reviewer.md"),
+    ],
+)
 def test_req210_security_review_prompt_is_the_same_in_every_round(
-    make_review_prompt, tmp_path, name
+    make_review_prompt, tmp_path, name, source
 ):
-    if name == "my-sec.md":  # a custom prompt file: the role decides, not the name
-        bundled = Path(review.__file__).parents[2] / "prompts" / "security-review.md"
+    if source:
+        bundled = Path(review.__file__).parents[2] / "prompts" / source
         (tmp_path / name).write_text(bundled.read_text("utf-8"), encoding="utf-8")
         C.prompts_dir = tmp_path
     fresh = make_review_prompt(name, {}, security=True)

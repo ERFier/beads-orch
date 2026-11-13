@@ -863,6 +863,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             notes_append(db, rid, note)
         except Exception as e:  # noqa: BLE001 - a failing note never stops the review
             log(f"{rid}: could not note the review tool: {e}")
+    _log_checklist(rid, res)  # for every decision, approvals included
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
@@ -871,9 +872,6 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         wi.repo.unlink_review(db, rid)
         return
 
-    items = reviewresult.checklist(res)
-    if items:
-        log(f"{rid}: checklist of {len(items)} items, {sum(v != 'ok' for _, v in items)} not ok")
     findings = "\n".join(
         f"- {f}"
         if isinstance(f, str)
@@ -897,6 +895,12 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         role=impl_role, rc=C.roles.get(impl_role, {}), why=why, reason=stop,
     )  # fmt: skip
     wi.repo.unlink_review(db, rid)
+
+
+def _log_checklist(rid, res) -> None:
+    items = reviewresult.checklist(res)
+    if items:
+        log(f"{rid}: checklist of {len(items)} items, {sum(v != 'ok' for _, v in items)} not ok")
 
 
 # The effects of the review path's edges (REQ-664): the code that chose the outcome passes what an
