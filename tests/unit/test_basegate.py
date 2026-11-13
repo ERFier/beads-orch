@@ -78,3 +78,46 @@ def test_req749_reset_covered_drops_the_newest_included_and_older_keeps_later(re
     basegate.reset_covered(state, "db", "g2", lambda c: False, passed=False)
     e = state["base_gate"]["db"]  # none included: the count is kept
     assert e["count"] == 4 and e["last"]["commit"] == "g2" and e["last"]["passed"] is False
+
+
+CORRUPT = [
+    {"count": "x", "since": "abc", "commits": 5},
+    {"count": True, "since": [1, None, "a"], "commits": {"a": 1}},
+    {"count": -4, "since": None, "commits": ["c"]},
+    {"count": 2.5, "since": ["a", "b"], "commits": ["c"]},
+    [],
+    "oops",
+]
+
+
+@pytest.mark.req("REQ-749")
+@pytest.mark.parametrize("entry", CORRUPT, ids=range(len(CORRUPT)))
+def test_req749_a_corrupt_state_section_is_counted_on_and_never_raises(repos, entry):
+    for state in ({"base_gate": {"db": entry}}, {"base_gate": entry}):
+        assert isinstance(basegate.due(state, "db", 1), bool)  # reads never raise
+        for n in range(55):
+            basegate.count(state, "db", f"t{n}", f"c{n}")
+        e = state["base_gate"]["db"]
+        assert isinstance(e["count"], int) and not isinstance(e["count"], bool)
+        assert len(e["since"]) == 50 and e["since"][-1] == "t54"
+        assert all(isinstance(x, str) for x in e["since"] + e["commits"])
+        assert len(e["commits"]) == len(e["since"])
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_corrupt_state_file_stops_nothing(repos, monkeypatch):
+    monkeypatch.setattr(basegate, "log", lambda *a: None)
+    monkeypatch.setattr(basegate, "load_state", lambda: {"base_gate": {"db": {"since": "s"}}})
+    assert basegate.due_dbs() == []
+    basegate.run_due()  # not due: nothing runs, nothing raises
+    monkeypatch.setattr(basegate, "load_state", lambda: 7)  # not even a dict
+    assert basegate.due_dbs() == []
+    basegate.run_due()
+
+
+@pytest.mark.req("REQ-750")
+def test_req750_hostile_ids_stay_data_in_the_bug_text():
+    hostile = ["t1; touch pwned", "$(touch pwned)", "`id`", "-rf", "a\nb"]
+    title, desc = basegate.bug_text("feat/$(x);`y`", "c" * 40, "", hostile)
+    assert "names not found" in desc and title.startswith("Full gate fails on feat/$(x);`y` at ")
+    assert all(x in desc for x in hostile[:4])

@@ -467,3 +467,67 @@ def test_integration_replay_keeps_the_base_branch_with_a_target(env, tmp_path):
         "b.py",
     ]
     assert not (env / "pwned").exists()
+
+
+INTEGRATION_BRANCH = "feature/$(touch${IFS}pwned);`touch${IFS}pwned`&|>x"
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_hostile_integration_branch_never_reaches_a_command(
+    env, tmp_path, monkeypatch
+):
+    g(env, "branch", INTEGRATION_BRANCH, "develop")
+    out = setup_cmd(env, tmp_path, base_branch="develop")
+    gate_calls, diffs = [], []
+    real = util.sh
+
+    def spy(c, *a, **k):
+        if list(c[: len(C.gate_shell)]) == list(C.gate_shell):
+            gate_calls.append(list(c))
+        return real(c, *a, **k)
+
+    real_adapter = gate_adapter.sh
+
+    def spy_adapter(c, *a, **k):
+        if list(c[:2]) == ["git", "diff"]:
+            diffs.append(list(c))
+        return real_adapter(c, *a, **k)
+
+    monkeypatch.setattr(util, "sh", spy)
+    monkeypatch.setattr(gate_adapter, "sh", spy_adapter)
+    replays = gates.replay_gate(
+        "db", {"id": "t1"}, env, "attempt", [["shell"]], target=INTEGRATION_BRANCH
+    )
+    assert replays is not None
+    assert gate_calls == [[*C.gate_shell, C.repos["db"]["test_command"]]]
+    assert len(diffs) == 1 and any(INTEGRATION_BRANCH in p for p in diffs[0])  # one argument
+    assert all("touch" not in p for p in diffs[0] if INTEGRATION_BRANCH not in p)
+    changed = (out / "changed").read_bytes()
+    assert changed and b"touch" not in changed.replace(b"$(touch pwned).py", b"")
+    assert not list(tmp_path.glob("**/pwned")) and not (env / "pwned").exists()
+    assert not os.path.exists((out / "path").read_text().strip())
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_file_is_outside_the_worktree_and_removed_when_the_gate_raises(
+    env, tmp_path, monkeypatch
+):
+    made = []
+    real = gate_adapter.gate_files
+
+    def spy(*a, **k):
+        f = real(*a, **k)
+        p = Path(f.changed)
+        made.append((p, p.exists(), env.resolve() not in p.resolve().parents))
+        return f
+
+    def raising(*a, **k):
+        raise RuntimeError("shell gone")
+
+    monkeypatch.setattr(gate_adapter, "gate_files", spy)
+    monkeypatch.setattr(gate_adapter, "stage_run", raising)
+    setup_cmd(env, tmp_path)
+    with pytest.raises(RuntimeError):
+        attempt_gate(env)
+    [(p, existed, outside)] = made
+    assert existed and outside and not p.exists() and list(C.tmp_root.iterdir()) == []
