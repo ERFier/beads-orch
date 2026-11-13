@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.68.0] - 2026-11-13
+
+### Fixed
+
+- A plan or replan run that ends without a result file is now retried within the attempt budget like a work run, and the needs-human cause then names "no result file" and the agent's last output line instead of "-".
+
+### Removed
+
+- orch spec-constitution was removed; use orch spec-context --format speckit. The generated Spec Kit constitution's header comment now names `orch spec-context --format speckit`.
+
+
 ## [0.67.0] - 2026-11-13
 
 ### Changed
