@@ -18,7 +18,7 @@ At the merge of a ticket that reports a decision, and when you run `orch decisio
 ## What you can decide
 
 - `repos.<db>.adr_dir` is the folder of ADR files to import from.
-- `repos.<db>.decisions_file` is the legacy decisions file, kept only as an import source.
+- `repos.<db>.decisions_file` is removed (ADR-0074): import the file with `orch decisions import --repo <db> <path>` and delete the key.
 - Retire a record with a reason; the record that replaces it is named with `--by`.
 - Keys: [Configuration](../../reference/configuration.md). Command `decisions`: [CLI](../../reference/cli.md).
 

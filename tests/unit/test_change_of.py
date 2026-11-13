@@ -146,12 +146,9 @@ def test_req522_replan_record_names_and_membership(monkeypatch):
     assert gitops.ticket_base("db", {"id": "x-7"}, s) == "develop"
 
 
-def _plan_env(monkeypatch, issues: dict[str, dict], paths: tuple[str, ...] = ()):
-    """kinds with a fake Beads: `issues` by id; returns the logs and the added dependencies.
-
-    `paths` are what the change's integration branch already changed against the base."""
+def _plan_env(monkeypatch, issues: dict[str, dict]):
+    """kinds with a fake Beads: `issues` by id; returns the logs and the added dependencies."""
     from beads_orch.app.kinds import common as kinds
-    from beads_orch.app.kinds import plan
 
     logs: list[str] = []
     deps: list[tuple] = []
@@ -163,7 +160,6 @@ def _plan_env(monkeypatch, issues: dict[str, dict], paths: tuple[str, ...] = ())
     monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
     monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
     monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
-    monkeypatch.setattr(plan, "_integration_paths", lambda db, rec: set(paths))
     monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, x: issues.get(x, {}))
@@ -189,42 +185,51 @@ def _issue(tid: str, files: str, **kw) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("files", "waits"),
+    ("theirs", "mine", "shared"),
     [
-        ("src/beads_orch/gitops.py", True),
-        ("src/beads_orch/gitops.py, docs/x.md", True),
-        ("src/beads_orch/", True),
-        ("src/beads_orch/other.py", False),
+        # an ordinary overlap, on a file and on a directory above it
+        ("src/beads_orch/gitops.py", "src/beads_orch/gitops.py", "src/beads_orch/gitops.py"),
+        ("src/beads_orch/gitops.py", "src/beads_orch/", "src/beads_orch/gitops.py"),
+        ("src/beads_orch/gitops.py", "src/beads_orch/other.py", ""),
+        # the a3zw2 case: the other change splits the shared module
+        (
+            "src/beads_orch/gitops.py (split into adapters/git)",
+            "src/beads_orch/gitops.py",
+            "src/beads_orch/gitops.py",
+        ),
+        # registry and index files do not create a dependency
+        ("docs/adr/index.md", "docs/adr/index.md", ""),
+        ("size-budget.toml, changelog.d/+x.fixed.md", "size-budget.toml, changelog.d/", ""),
+        ("docs/reference/labels.md", "docs/reference/", ""),
+        # a registry rewrite does create one (the marker is on either side)
+        ("docs/adr/index.md (rewritten)", "docs/adr/index.md", "docs/adr/index.md"),
     ],
 )
-def test_plan_ticket_waits_for_in_flight_change_touching_its_files(monkeypatch, files, waits):
+def test_plan_ticket_waits_for_open_member_sharing_a_path_not_the_epic(
+    monkeypatch, theirs, mine, shared
+):
     issues = {
         "db-1": {"id": "db-1", "status": "open", "issue_type": "epic"},
-        "db-1.1": _issue("db-1.1", "src/beads_orch/gitops.py"),
-        "ex-2.1": _issue("ex-2.1", files),
+        "db-1.1": _issue("db-1.1", theirs),
+        "ex-2.1": _issue("ex-2.1", mine),
     }
-    kinds, logs, deps = _plan_env(monkeypatch, issues)
+    _kinds, logs, deps = _plan_env(monkeypatch, issues)
     plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
-    assert deps == ([("ex-2.1", "db-1", "blocks")] if waits else [])
-    assert any("waits for in-flight change db-1" in line for line in logs) is waits
+    assert deps == ([("ex-2.1", "db-1.1", "blocks")] if shared else [])
+    waits = [x for x in logs if "waits for in-flight change db-1" in x]
+    assert len(waits) == bool(shared)
+    assert all(shared in x and "ticket db-1.1 shares" in x for x in waits)
 
 
-@pytest.mark.parametrize("branch_paths", [(), ("src/beads_orch/gitops.py",)])
-def test_plan_ticket_waits_for_path_only_a_closed_member_touched(monkeypatch, branch_paths):
+def test_plan_ticket_does_not_wait_for_a_closed_member(monkeypatch):
     # the only member touching the path is closed: merged into the integration branch
     issues = {
-        "db-1": {"id": "db-1", "status": "open", "issue_type": "epic"},
         "db-1.1": {**_issue("db-1.1", "src/beads_orch/gitops.py"), "status": "closed"},
         "ex-2.1": _issue("ex-2.1", "src/beads_orch/gitops.py"),
     }
-    kinds, _logs, deps = _plan_env(monkeypatch, issues, branch_paths)
+    _kinds, _logs, deps = _plan_env(monkeypatch, issues)
     plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
-    assert deps == [("ex-2.1", "db-1", "blocks")]
-    # a path only the branch diff shows (no Files: section names it) counts as well
-    issues["db-1.1"]["description"] = "Files: other.py\n"
-    kinds, _logs, deps = _plan_env(monkeypatch, issues, ("src/beads_orch/gitops.py",))
-    plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
-    assert deps == [("ex-2.1", "db-1", "blocks")]
+    assert deps == []
 
 
 def test_plan_ticket_of_the_change_itself_gets_no_dependency(monkeypatch):

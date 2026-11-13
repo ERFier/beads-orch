@@ -20,6 +20,8 @@ $GATE_RESULT Do not run the full suite again. Run single tests only when you nee
 
 A limit of the agent environment (a missing tool or package, a test failure known to come from the environment) is not a defect of the change: name it in `notes`. If the ticket cannot be done without it, the fix of the finding is to ask the answerer (`$ORCH ask --answerer opus`) and stop, never to install something or to use another environment.
 
+Before the decision, go through a checklist: every acceptance criterion of the ticket, every spec scenario and requirement id it names (Contract and Security lines) and every file in `git diff $BASE...HEAD`. Mark each `ok` or with the id of the finding that covers it. A finding that is new in a later round on code unchanged since the previous round is marked `"late": true`.
+
 ## Run rules
 - Run tests and the gate in the foreground, never as a background command, and do not end your turn while waiting for background work.
 - Finish only after your result was written (`$ORCH result` succeeded, or the file at `$RESULT_PATH` was written).
@@ -31,7 +33,8 @@ As the last step, write your result with:
 ```bash
 $ORCH result <<'EOF'
 {"status": "approved" | "changes_requested",
- "findings": [{"file": "path:line", "issue": "...", "fix": "..."}],
+ "checklist": [{"item": "criterion, scenario, requirement id or file", "verdict": "ok" | "F1"}],
+ "findings": [{"id": "F1", "file": "path:line", "issue": "...", "fix": "...", "late": false}],
  "notes": "..."}
 EOF
 ```

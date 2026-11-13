@@ -9,7 +9,7 @@ import json
 import subprocess
 
 from ..adapters.beads.bd import bd_create, ensure_ticket, issue, label_value
-from ..platform.config import C, is_system_level, repo_path, root_of
+from ..platform.config import C, is_system_level, root_of
 from ..platform.util import log
 from ..store.state import load_state
 
@@ -101,13 +101,6 @@ def decisions_text(db: str, ticket: dict | None = None) -> str:
             lines = [f"- (decision records of {d} not readable)"]
         if lines:
             parts.append(f"### {label}\n" + "\n".join(lines))
-        f = C.repos[d].get("decisions_file")
-        path = repo_path(d) / f if f else None
-        if path and path.exists():
-            parts.append(
-                f"### {label} (decisions_file, deprecated)\n"
-                f"{path.read_text(encoding='utf-8')[-5000:]}"
-            )
         pend = pending_decisions(d)
         if pend:
             parts.append(

@@ -71,6 +71,13 @@ def test_status_line_is_added_replaced_and_removed_exactly() -> None:
     assert adr_index.with_status(two, "") == text
 
 
+def test_code_differs_shows_without_a_link() -> None:
+    adr = adr_index.Adr("0168", ROOT, "T", "", code_differs=["D3 names a; the code has b"])
+    line = adr_index.status_line(adr, [], {})
+    assert line == f"{adr_index.MARK} Code differs, the code stands: D3 names a; the code has b."
+    assert adr_index.status_of(adr, []) == "Accepted"
+
+
 def _write(tmp: Path, name: str, text: str) -> None:
     (tmp / name).write_text(text, encoding="utf-8")
 

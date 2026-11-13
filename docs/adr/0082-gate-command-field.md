@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-ritb` · Spec `openspec/changes/gate-command-field` · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and the security model of [docs/architecture.md](../architecture.md#security-model); coordinates with ADR-0081 (`state-in-beads`, on its own branch)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0179](0179-closed-set-of-beads-metadata-keys.md) (D9).
+
 ## Context
 
 - **A quoted `TEST:` line becomes the gate command.** orch takes a ticket's gate command from the first description line that starts with `TEST:` after stripping spaces, case-insensitively (`gitops._test_line_entry`, returned by `gitops.test_line`). On 2026-10-30, `beads-orch-ovbm.5` (change `language-neutral`) quoted the planner prompt's placeholder format line twice. orch ran the first quote as the gate command, its apostrophe broke bash, two attempts failed and the ticket stopped as `needs-human` until the supervisor prefixed the quotes.

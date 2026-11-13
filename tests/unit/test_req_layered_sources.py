@@ -145,3 +145,9 @@ def test_req444_user_file_locking_a_key_it_may_not_set_fails_the_load(tmp_path: 
     text = str(err.value)
     assert "user.toml:2" in text and "general.gate_shell" in text
     assert "user scope" in text or "user" in text
+
+
+def test_req366_decisions_file_is_an_unknown_repo_key(tmp_path: Path) -> None:
+    user = '[repos.sys]\ndecisions_file = "docs/decisions.md"\n'
+    with pytest.raises(LayerError, match=r"unknown key repos\.sys\.decisions_file"):
+        load_layers(_orch(tmp_path), _env(tmp_path, user=user))
