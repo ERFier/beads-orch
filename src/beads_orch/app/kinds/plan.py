@@ -30,7 +30,6 @@ from ...adapters.beads.bd import (
     set_status,
     write_gate_command,
 )
-from ...adapters.git import ops
 from ...adapters.git.ops import (
     KeepError,
     keep_replanned,
@@ -42,7 +41,7 @@ from ...platform.config import (
     all_dbs,
 )
 from ...platform.hooks import kind
-from ...platform.util import git, log
+from ...platform.util import log
 from ...store.changes import changes as change_repo
 from ...store.state import remove_plan_hold
 from ...store.tickets import tickets as ticket_repo
@@ -69,7 +68,6 @@ from .common import (
     _questions,
     _refused_over,
     _run_time,
-    _scope_paths,
     _scope_sections,
     _work,
     handle_unavailable,
@@ -605,51 +603,6 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
     return acc
 
 
-def _paths_overlap(a: set[str], b: set[str]) -> bool:
-    """True when a path of `a` equals a path of `b` or lies below it (or the reverse)."""
-    for x in a:
-        for y in b:
-            xs, ys = x.rstrip("/"), y.rstrip("/")
-            if xs == ys or xs.startswith(ys + "/") or ys.startswith(xs + "/"):
-                return True
-    return False
-
-
-def _integration_paths(db: str, rec) -> set[str]:
-    """The paths the change's integration branch already changed against the base (read-only)."""
-    branch = rec.integration_branch or _gitops.integration_branch(rec.key, rec)
-    try:
-        r = git(
-            "diff",
-            "--no-renames",
-            "--no-ext-diff",
-            "--name-only",
-            "-z",
-            f"refs/heads/{_gitops.base_of(db)}...refs/heads/{branch}",
-            "--",
-            cwd=ops.ref_dir(db),
-            check=False,
-        )
-    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-        return set()
-    return {x for x in r.stdout.split("\0") if x} if r.returncode == 0 else set()
-
-
-def _change_paths(db: str, rec) -> set[str]:
-    """The paths an in-flight change touches until it merges into the base.
-
-    Those its integration branch already changed against the base, plus the `Files:` sections of
-    all its member tickets, open or closed (a closed one has merged into the branch)."""
-    found = _integration_paths(db, rec)
-    for member in rec.tickets:
-        try:
-            other = issue(db, member)
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-            continue
-        found |= _scope_paths(_scope_sections(other.get("description") or "")[0])
-    return found
-
-
 # Registry and index files nearly every change lists; merge-resolve handles their conflicts.
 _REGISTRY_PATHS: tuple[str, ...] = (
     "docs/adr/index.md",
@@ -729,15 +682,31 @@ def _shared_path(a: dict[str, bool], b: dict[str, bool]) -> str:
 
 
 def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None:
-    """Make a planned ticket wait for the epic of an in-flight change that touches its files.
+    """Make a planned ticket wait for the open tickets of an in-flight change that share a path.
 
-    The files are the paths of the ticket's `Files:` section; the change's are `_change_paths`.
-    Each added dependency is logged; a ticket of the change itself is skipped."""
+    The paths are those of the `Files:` sections (`_files_paths`; a registry overlap counts only
+    on a rewrite). A member that has merged into its integration branch no longer blocks. Each
+    added dependency is logged with the shared path; a ticket of the change itself is skipped."""
     changes = [r for r in change_repo(s).changes(db) if r.integration and r.epic]
     changes = [r for r in changes if not r.done and not r.blocked]
     if not changes:
         return
-    cache: dict[str, set[str]] = {}
+    cache: dict[str, dict[str, bool]] = {}
+
+    def member_paths(m: str) -> dict[str, bool]:
+        if m not in cache:
+            try:
+                o = issue(db, m)
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                o = {}
+            open_member = o.get("id") == m and o.get("status") != "closed"
+            cache[m] = (
+                _files_paths(o.get("description") or "")
+                if open_member and o.get("issue_type") != "epic"
+                else {}
+            )
+        return cache[m]
+
     for x in created:
         try:
             i = issue(db, x)
@@ -745,7 +714,7 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
             continue
         if i.get("id") != x or i.get("status") == "closed" or i.get("issue_type") == "epic":
             continue
-        mine = _scope_paths(_scope_sections(i.get("description") or "")[0])
+        mine = _files_paths(i.get("description") or "")
         if not mine:
             continue
         own = _gitops.change_of(db, x, s, held=True)
@@ -755,12 +724,10 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                 continue
             if x.startswith(epic + ".") or x in rec.tickets:
                 continue
-            if epic not in cache:
-                cache[epic] = _change_paths(db, rec)
-            if not _paths_overlap(mine, cache[epic]):
-                continue
-            if _apply_depends_on(db, x, [epic], scope_ok=lambda _x, _o: ""):
-                log(f"{x}: waits for in-flight change {epic} (it touches the same files)")
+            for m in rec.tickets:
+                shared = _shared_path(mine, member_paths(m))
+                if shared and _apply_depends_on(db, x, [m], scope_ok=lambda _x, _o: ""):
+                    log(f"{x}: waits for in-flight change {epic} (ticket {m} shares {shared})")
 
 
 def _answer_depends_on(q: dict, res: dict, s) -> None:

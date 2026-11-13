@@ -4668,6 +4668,9 @@ def test_plan_ticket_waits_for_an_in_flight_change_over_the_same_files(workspace
     kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
     assert len(kids) == 1
     shown = ws.bd(repo, "show", kids[0]["id"])[0]
-    assert flying in json.dumps(shown.get("dependencies") or [])
+    dep_ids = {d.get("depends_on_id") or d.get("id") for d in shown.get("dependencies") or []}
+    assert member in dep_ids
+    assert flying not in dep_ids
     console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
     assert f"{kids[0]['id']}: waits for in-flight change {flying}" in console
+    assert "shares src/beads_orch/gitops.py" in console
