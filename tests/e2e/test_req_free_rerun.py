@@ -460,8 +460,9 @@ def test_req73_c_plan_run_in_a_foreign_git_repo_is_agent_and_not_rerun(workspace
     assert os.path.realpath(top) != os.path.realpath(cwd)
     assert f"{tid}: agent — timeout after 3 s" in out
     assert "worktree changed" not in out
-    assert "plan failed" in out  # a failed plan run goes to a human, with no rerun
-    assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
+    # no worktree rerun; the missing result file counts as a plain attempt (retried within budget)
+    assert f"{tid}: plan run failed (no result file: timeout after 3 s), retry 2" in out
+    assert "needs-human" not in ws.issues("csaf-toolkit")[tid]["labels"]
     rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
     assert [r["args"] for r in rows if r["kind"] == "git"] == [["rev-parse", "--show-toplevel"]]
 
