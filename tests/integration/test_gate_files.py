@@ -429,3 +429,41 @@ def test_req692_computed_paths_reach_the_data_file(env, tmp_path):
     C.repos["db"]["gate_rules"] = [rule]
     assert merge_gate(env)[0]
     assert (out / "changed").read_bytes() == b"$(touch pwned).py\0a.py\0"
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_replay_file_uses_the_ticket_target(env, tmp_path):
+    # feature/x holds a.py; the worktree (feature/t) adds b.py on top of it
+    g(env, "branch", "feature/x", "feature/t")
+    (env / "b.py").write_text("b\n")
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "more")
+    out = setup_cmd(env, tmp_path)
+    seen = []
+    for target in ("develop", "feature/x", "missing"):
+        replays = gates.replay_gate("db", {"id": "t1"}, env, "attempt", [["shell"]], target=target)
+        assert replays is not None
+        assert (out / "scope").read_text().strip() == "attempt"
+        seen.append((out / "changed").read_bytes())
+        assert not os.path.exists((out / "path").read_text().strip())
+    assert seen == [b"$(touch pwned).py\0a.py\0b.py\0", b"b.py\0", b"*\0"]
+    assert not (env / "pwned").exists()
+
+
+@pytest.mark.req("REQ-170")
+def test_integration_replay_keeps_the_base_branch_with_a_target(env, tmp_path):
+    g(env, "branch", "feature/x", "feature/t")
+    (env / "b.py").write_text("b\n")
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "more")
+    out = setup_cmd(env, tmp_path, base_branch="develop")
+    assert gates.replay_gate(
+        "db", {"id": "t1"}, env, "integration", [["shell"]], target="feature/x"
+    )
+    assert (out / "scope").read_text().strip() == "integration"
+    assert sorted((out / "changed").read_bytes().decode().split("\0")[:-1]) == [
+        "$(touch pwned).py",
+        "a.py",
+        "b.py",
+    ]
+    assert not (env / "pwned").exists()
