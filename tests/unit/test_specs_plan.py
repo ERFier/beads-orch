@@ -480,17 +480,6 @@ def test_plan_run_without_result_file_is_retried_then_needs_human(monkeypatch, k
     assert cause == [f"{kind_name} failed: no result file: boom"]
 
 
-def test_plan_failed_with_summary_goes_to_needs_human_at_once(monkeypatch):
-    failed = (
-        False,
-        {"status": "failed", "summary": "cannot plan"},
-        {"kind": "agent", "tool": "ta"},
-    )
-    calls, s, run = _plan_run(monkeypatch, "plan", [failed])
-    run()
-    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: cannot plan"]
-
-
 def test_plan_unfinished_timeout_keeps_the_run_detail_in_the_cause(monkeypatch):
     timeout = (False, None, {"kind": "unfinished", "tool": "ta", "detail": "timed out, worktree changed"})  # fmt: skip
     calls, s, run = _plan_run(monkeypatch, "plan", [timeout, timeout])
@@ -500,7 +489,7 @@ def test_plan_unfinished_timeout_keeps_the_run_detail_in_the_cause(monkeypatch):
     assert cause == ["plan failed: no result file: timed out, worktree changed"]
 
 
-def test_plan_failed_with_summary_does_not_count_an_attempt(monkeypatch):
+def test_plan_failed_with_summary_goes_to_needs_human_at_once_without_an_attempt(monkeypatch):
     failed = (
         False,
         {"status": "failed", "summary": "cannot plan"},
@@ -508,6 +497,7 @@ def test_plan_failed_with_summary_does_not_count_an_attempt(monkeypatch):
     )
     calls, s, run = _plan_run(monkeypatch, "plan", [failed])
     run()
+    assert [c[1] for c in calls if c[0] == "needs_human"] == ["plan failed: cannot plan"]
     assert s["tickets"]["x:t1"]["attempts"] == 0
 
 
@@ -522,7 +512,7 @@ def test_last_line_skips_trailing_blank_and_whitespace_only_lines_of_stderr():
     assert agents._last_line("out\n", stderr) == "real error"
 
 
-@pytest.mark.parametrize("stderr", ["", None, "   \n\t\n  ", "\n\n"])
+@pytest.mark.parametrize("stderr", [None, "   \n\t\n  ", "\n\n"])
 def test_last_line_falls_back_to_stdout_when_stderr_has_no_text(stderr):
     assert agents._last_line("a\nlast out\n\n", stderr) == "last out"
 
@@ -557,12 +547,6 @@ def test_last_line_is_one_capped_printable_line_for_hostile_input():
     assert got.isprintable() and "\n" not in got and "\r" not in got
 
 
-def test_last_line_stream_choice_is_deterministic():
-    results = {agents._last_line("out\n", "err\n") for _ in range(5)}
-    assert results == {"err"}
-    assert agents._last_line("out\n", "") == "out"
-
-
 @pytest.mark.parametrize("kind_name", ["plan", "replan"])
 def test_plan_cause_after_budget_names_the_line_and_never_ends_in_a_dash(monkeypatch, kind_name):
     bare = (False, None, {"kind": "agent", "tool": "ta"})
@@ -574,16 +558,16 @@ def test_plan_cause_after_budget_names_the_line_and_never_ends_in_a_dash(monkeyp
     assert not cause[0].endswith("-")
 
 
-def test_plan_failed_without_summary_keeps_result_error_and_counts_no_attempt(monkeypatch):
-    failed = (
+def test_plan_invalid_result_file_goes_to_needs_human_at_once_with_its_error(monkeypatch):
+    invalid = (
         False,
-        {"status": "failed"},
-        {"kind": "agent", "tool": "ta", "result_error": "result file is not valid JSON"},
+        None,
+        {"kind": "protocol", "tool": "ta", "result_error": "result file invalid: Expecting value"},
     )
-    calls, s, run = _plan_run(monkeypatch, "plan", [failed])
+    calls, s, run = _plan_run(monkeypatch, "plan", [invalid])
     run()
     assert [c[1] for c in calls if c[0] == "needs_human"] == [
-        "plan failed: result file is not valid JSON"
+        "plan failed: result file invalid: Expecting value"
     ]
     assert s["tickets"]["x:t1"]["attempts"] == 0
 

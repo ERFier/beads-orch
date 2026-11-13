@@ -239,7 +239,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         set_status(db, tid, "open")
         return
 
-    no_result = res is None
+    no_result = res is None and not meta.get("result_error")  # an invalid file is not missing
     res = res or {}
     if not ok or res.get("status") != "done":
         set_status(db, tid, "open")
