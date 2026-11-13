@@ -134,6 +134,16 @@ The size-debt detector of one repo ([ADR-0169](../adr/0169-size-debt.md), REQ-73
 | `size_budget` | unset | Repo-relative path of the size-budget file; no `..` segment, not absolute, no backslash. Unset: the detector is off. |
 | `size_debt_target` | `0` | Integer of 0 or more: excess lines over the size limits that the detector tolerates before it files a ticket. |
 
+### `repos.<db>.path_registry` and `repos.<db>.path_debt_target`
+
+The path-debt detector of one repo ([ADR-0173](../adr/0173-path-debt.md), REQ-742). It is off
+unless `path_registry` is set. A wrong value fails the config load and names the repo and the key.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `path_registry` | unset | Repo-relative path of the path registry; no `..` segment, not absolute, no drive letter, no backslash. Unset: the detector is off. |
+| `path_debt_target` | `0` | Integer of 0 or more: second paths that the detector tolerates before it files a ticket. |
+
 ### `repos.<db>.boundary_budget` and `repos.<db>.boundary_debt_target`
 
 The boundary-debt detector of one repo ([ADR-0170](../adr/0170-boundary-debt.md), REQ-736). The

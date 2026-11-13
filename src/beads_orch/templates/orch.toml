@@ -81,6 +81,8 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # size_debt_target: excess lines over the size limits tolerated before a size-debt ticket (integer >= 0, default 0)
 # boundary_budget: repo-relative boundary-budget file (ADR-0170); the boundary-debt detector is off when unset
 # boundary_debt_target: boundary violations tolerated before a boundary-debt ticket (integer >= 0, default 0)
+# path_registry:   repo-relative path registry file (ADR-0173); the path-debt detector is off when unset
+# path_debt_target: second paths tolerated before a path-debt ticket (integer >= 0, default 0)
 # test_budget_s:    file a test-debt ticket when the estimated gate time of a change's added tests exceeds this many seconds; off when unset
 # test_budget_e2e:   file a test-debt ticket when added tests in the e2e group exceed this count (0 allowed); off when unset
 # test_budget_e2e_group: group used for the e2e test count (default tests/e2e)
@@ -121,6 +123,8 @@ test_command     = $test_command
 # size_debt_target = 0   # excess lines over the size limits tolerated (integer >= 0)
 # boundary_budget = "boundary-budget.toml"   # repo-relative boundary-budget file; off when unset
 # boundary_debt_target = 0   # boundary violations tolerated (integer >= 0)
+# path_registry = "paths.toml"   # repo-relative path registry; off when unset
+# path_debt_target = 0   # second paths tolerated (integer >= 0)
 # test_budget_s = 30
 # test_budget_e2e = 5
 # test_budget_e2e_group = "tests/e2e"
