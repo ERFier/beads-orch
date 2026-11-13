@@ -1,1 +1,0 @@
-A planned ticket waits only for the open ticket of another in-flight change that shares a path with it, not for the whole change; shared registry files (such as `docs/adr/index.md` or `size-budget.toml`) no longer create a wait unless a `Files` entry marks them moved, split, deleted or rewritten.
