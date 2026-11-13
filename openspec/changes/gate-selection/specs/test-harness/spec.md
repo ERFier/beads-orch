@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Contract tests are marked
-REQ-747: A test of either side of a component's contract SHALL carry the marker `contract(<name>)`, registered in `pyproject.toml`, with `<name>` a component of `tests/components.py`. The port contract tests `tests/unit/test_contract_gate.py`, `test_contract_tracker.py` and `test_contract_vcs.py` SHALL carry it. A unit test SHALL fail for an unknown name and name the test module.
+REQ-747: A test of either side of a component's contract SHALL carry the marker `contract(<name>)`, registered in `pyproject.toml`, with `<name>` a component of `tests/components.py`. The port contract tests `tests/integration/test_contract_gate.py`, `test_contract_tracker.py` and `test_contract_vcs.py` SHALL carry it. A unit test SHALL fail for an unknown name and name the test module.
 
 #### Scenario: Port contract tests are marked
 - **WHEN** the suite is collected
-- **THEN** every test of `tests/unit/test_contract_gate.py` carries `contract("gate")`, and the tracker and vcs contract tests carry the name of their port's component
+- **THEN** every test of `tests/integration/test_contract_gate.py` carries `contract("gate")`, and the tracker and vcs contract tests carry the name of their port's component
 
 #### Scenario: Unknown component name
 - **WHEN** a test module sets `pytestmark = pytest.mark.contract("nowhere")`
