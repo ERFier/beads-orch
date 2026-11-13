@@ -1,1 +1,0 @@
-A plan or replan run that ends without a result file is now retried within the attempt budget like a work run, and the needs-human cause then names "no result file" and the agent's last output line instead of "-".
