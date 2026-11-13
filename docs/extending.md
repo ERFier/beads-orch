@@ -1918,7 +1918,7 @@ The review and answer prompts are built from the same parts; their core parts, w
 Some bundled prompts are fragments rather than role prompts:
 - `openspec-input.md` and `spec-kit-input.md` are appended to planner prompts when a ticket's `Spec:` line points to a folder of that format. Placeholders: `$SPEC`, `$SPEC_REF`, `$SPEC_FILES`, `$SPEC_TASKS`, `$SCHEMAS_DIR`, and for OpenSpec also `$LIVING`.
 - `spec-delta.md` is added when the folder was planned before. Placeholders: `$ADDED`, `$CHANGED`, `$REMOVED`, `$TICKETS`, `$DIFF`, `$COMMIT`.
-- `constitution.md` is the template for `orch spec-constitution`.
+- `constitution.md` is the template for `orch spec-context --format speckit`.
 
 All of them can be overridden like any other prompt (docs/specs.md). A new spec format is an adapter module with `MARKER`, `title()`, `tasks()` and `prompt_section()`, registered in `specs.FORMATS`.
 

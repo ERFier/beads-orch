@@ -29,7 +29,6 @@ LINK_RE = re.compile(r"\]\([^)]*(?:/adr/\d{4}[^)]*\.md|specs/[^)]+/spec\.md)[^)]
 EXEMPT: dict[str, str] = {
     "init": "setup command, covered by docs/guide/getting-started.md and the README",
     "completion": "setup command, covered by docs/guide/getting-started.md and the README",
-    "spec-constitution": "agent context command, covered by docs/specs.md",
     "spec-context": "agent context command, covered by docs/specs.md",
     "constitution.md": "agent context prompt, covered by docs/specs.md",
     "workspace.root": "basic layout key, covered by docs/guide/getting-started.md",

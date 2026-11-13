@@ -17,12 +17,14 @@ After every agent attempt and every failed gate or review: orch counts attempts 
 
 ## What you can decide
 
-- `general.max_attempts`: agent attempts before escalation.
+- `general.max_attempts`: agent attempts (work, plan and replan runs) before escalation.
 - `general.timeout_s`: seconds an agent or gate may run.
 - `general.max_replans`: completed replans before a human stop.
 - `general.max_sendbacks`: red or timed-out merge gates before a human stop.
 - `general.max_conflict_sendbacks`: base-conflict send-backs before a human stop.
 - All five are in [Configuration](../../reference/configuration.md). Answer a stopped ticket with `orch answer`, listed in [CLI](../../reference/cli.md).
+
+A plan or replan run that ends without a result file (provider, auth or quota error, crash) is retried like a work run, within `general.max_attempts`. When the tool reports a quota or auth error, the provider pause applies first. Once those attempts are used up, orch writes no replan ticket: the ticket gets `needs-human` with the cause `no result file: <last output line>`. The last output line is the last non-blank stderr line, or the last stdout line if stderr is empty, and the cause is just `no result file` if there is neither. A plan that returns status `failed` still goes to `needs-human` with its summary.
 
 Base conflicts have their own budget, so they do not use up `max_sendbacks`. Releasing a ticket (removing `needs-human`) renews a used-up send-back budget.
 

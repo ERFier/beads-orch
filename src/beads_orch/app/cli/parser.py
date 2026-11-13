@@ -75,7 +75,7 @@ from .questions import cmd_answer, cmd_ask, cmd_backlog, cmd_decisions, cmd_ids,
 from .setup import cmd_init
 from .show import cmd_config, cmd_flow, cmd_graph, cmd_prompts, cmd_skills
 from .status import cmd_logs, cmd_queue, cmd_status
-from .work import cmd_plan, cmd_run, cmd_spec_constitution, cmd_spec_context
+from .work import cmd_plan, cmd_run, cmd_spec_context
 
 
 def _complete_none(**_kwargs):
@@ -221,12 +221,6 @@ def build_parser():
         help="OpenSpec change name; short for --spec openspec/changes/NAME",
     )
     x.set_defaults(f=cmd_plan)
-
-    x = sub.add_parser(
-        "spec-constitution", help="print a Spec Kit constitution that points to AGENTS.md and ADRs"
-    )
-    _arg(x, "repos", "--repo", help="repo to write the constitution for (default: the system repo)")
-    x.set_defaults(f=cmd_spec_constitution)
 
     x = sub.add_parser(
         "spec-context",

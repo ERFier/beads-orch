@@ -59,12 +59,8 @@ With `--write` and `--format openspec`, orch SHALL merge the text into `openspec
 - **WHEN** `orch spec-context --format speckit --write` runs
 - **THEN** it exits 2, names `/speckit.constitution`, and writes no file
 
-### Requirement: orch spec-constitution stays one release as an alias
-`orch spec-constitution [--repo R]` SHALL print the same stdout as `orch spec-context --repo R --format speckit` and SHALL print a deprecation note on stderr that names `spec-context --format speckit` (REQ-471).
-
-#### Scenario: Alias output
-- **WHEN** `orch spec-constitution --repo app` runs
-- **THEN** its stdout equals that of `orch spec-context --repo app --format speckit`, its stderr names `spec-context --format speckit`, and it exits 0
+### Requirement: orch spec-constitution is removed
+REQ-471: `orch spec-constitution` SHALL NOT exist; the alias period of ADR-0091 Decision 4 is over (removed by beads-orch-kbij6). `orch spec-context --format speckit` is the only command that prints the Spec Kit constitution.
 
 ### Requirement: Doctor warns about an OpenSpec repo without a context
 The doctor check `spec-context` (scope `repo`) SHALL give no line for a repo whose base branch has no `openspec/` folder. Otherwise it SHALL report `warn` when the base branch's `openspec/config.yaml` is missing or has no top-level `context`, with a hint naming `orch spec-context --repo R --format openspec --write`, and `ok` otherwise (REQ-472). It SHALL never report `fail`.
