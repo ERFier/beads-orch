@@ -53,7 +53,6 @@ The rules in words:
 - Every module of `core` and `ports` is a contract module (REQ-745).
 - A module may import a module of another component only when that module is a contract module of its own component. Imports inside functions and under `TYPE_CHECKING` count. The test reads every module with `ast` and does not import it; a violation names both modules (REQ-746).
 - A module is a contract module because another component imports it; `tests/components.py` gives each such module a one-line reason. Widening a contract needs a reason line there, and a module moves between components only to keep a contract smaller.
-- `app/basegate.py` is not listed yet; the ticket that adds it places it in `gate` or `change` without widening a contract.
 
 ## Layers
 
