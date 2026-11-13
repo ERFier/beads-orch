@@ -449,6 +449,8 @@ def _merge_kind(env, kind: str) -> tuple[str, str | None]:
         assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
         return "app:app-9", None
     tid = {"ticket": "app-7", "mini-change": "app-9.2", "resolution": "app-7.r1"}[kind]
+    if kind == "mini-change":  # a change without an integration branch merges into the base
+        env.s["specs"][CHANGE_KEY] = {"epic": "app-9", "tickets": {tid: {}}, "done": False}
     ticket_branch(env, tid, "develop")
     assert gitops.do_merge("app", tid, env.s)[0] is True
     return f"app:{tid}", None
