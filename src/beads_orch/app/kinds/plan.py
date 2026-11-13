@@ -5,6 +5,7 @@ Moved from `kinds` in legacy-dissolution P2-10; shared helpers are in `common`.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import PurePosixPath
 from typing import Any
@@ -60,6 +61,7 @@ from ..gitops import (
     ticket_base,
 )
 from .common import (
+    _PATH_TOKEN,
     _choose_for,
     _drop_worktree,
     _fit,
@@ -646,6 +648,84 @@ def _change_paths(db: str, rec) -> set[str]:
             continue
         found |= _scope_paths(_scope_sections(other.get("description") or "")[0])
     return found
+
+
+# Registry and index files nearly every change lists; merge-resolve handles their conflicts.
+_REGISTRY_PATHS: tuple[str, ...] = (
+    "docs/adr/index.md",
+    "size-budget.toml",
+    "changelog.d/",
+    "tests/unit/cli_help_snapshot.json",
+    "docs/reference/",
+    "src/beads_orch/platform/hooks.py",
+)
+_REWRITE_WORDS = re.compile(
+    r"\b(moved?|moving|split|splitting|deleted?|removed?|renamed?|rewrit\w*)\b", re.I
+)
+
+
+def _is_registry(path: str) -> bool:
+    """Whether a path equals a registry entry or lies below one."""
+    p = path.rstrip("/")
+    return any(p == r.rstrip("/") or p.startswith(r.rstrip("/") + "/") for r in _REGISTRY_PATHS)
+
+
+def _entries(line: str) -> list[str]:
+    """The entries of a Files line, split at commas and semicolons outside parentheses."""
+    out: list[str] = []
+    depth, cur = 0, ""
+    for ch in line:
+        depth += (ch == "(") - (ch == ")" and depth > 0)
+        if ch in ",;" and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [*out, cur]
+
+
+def _files_paths(description: str) -> dict[str, bool]:
+    """The `Files:` paths of a ticket, each with whether a rewrite marker marks it.
+
+    Within one entry, with paths p1..pn and text s0 (before p1), s_k (between p_k and p_k+1)
+    and sn (after pn): a rewrite word in s0 marks p1, in sn marks pn, and in an inner s_k
+    marks both p_k and p_k+1 (ambiguous, so the safe side is more dependencies)."""
+    found: dict[str, bool] = {}
+    for line in _scope_sections(description)[0]:
+        for entry in _entries(line.replace("`", " ")):
+            toks = list(_PATH_TOKEN.finditer(entry))
+            if not toks:
+                continue
+            marked = [False] * len(toks)
+            if _REWRITE_WORDS.search(entry[: toks[0].start()]):
+                marked[0] = True
+            if _REWRITE_WORDS.search(entry[toks[-1].end() :]):
+                marked[-1] = True
+            for k in range(1, len(toks)):
+                if _REWRITE_WORDS.search(entry[toks[k - 1].end() : toks[k].start()]):
+                    marked[k - 1] = True
+                    marked[k] = True
+            for tok, rewrite in zip(toks, marked, strict=True):
+                p = tok.group().rstrip(",;.")
+                if p:
+                    found[p] = found.get(p, False) or rewrite
+    return found
+
+
+def _shared_path(a: dict[str, bool], b: dict[str, bool]) -> str:
+    """A path of `a` that equals a path of `b` or lies below it (or the reverse); else ''.
+
+    An overlap on a registry path counts only if either entry marks a rewrite."""
+    for x in sorted(a):
+        for y in sorted(b):
+            xs, ys = x.rstrip("/"), y.rstrip("/")
+            if not (xs == ys or xs.startswith(ys + "/") or ys.startswith(xs + "/")):
+                continue
+            hit = xs if len(xs) >= len(ys) else ys
+            if _is_registry(hit) and not (a[x] or b[y]):
+                continue
+            return hit
+    return ""
 
 
 def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None:
