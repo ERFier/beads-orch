@@ -22,8 +22,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2250
-reason = "ratchet start 2141; +55 REQ-736 boundary_budget check (beads-orch-bdne1.10); +54 REQ-742 path_debt check (beads-orch-l5r2j.10); both tickets place the check in doctor.py beside the other repo checks; reduce through the size-debt candidate"
+lines = 2251
+reason = "ratchet start 2141; +1 beads-orch-bdpnz.9 (REQ-751) _GATE_FIELDS entry, cannot move; +55 REQ-736 boundary_budget (bdne1.10); +54 REQ-742 path_debt (l5r2j.10); checks sit beside the other repo checks; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
@@ -50,8 +50,8 @@ lines = 1302
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
-lines = 1800
-reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; beads-orch-l5r2j.8 adds _check_path_debt (REQ-742), which must sit beside _check_flaky_debt in this file; reduce through the size-debt candidate"
+lines = 1807
+reason = "beads-orch-bdpnz.9 (REQ-751) key checks sit in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742) sits beside _check_flaky_debt; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1484

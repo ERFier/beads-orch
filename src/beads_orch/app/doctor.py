@@ -88,6 +88,7 @@ GATE_TIMEOUT_MAX = 600
 _GATE_FIELDS = (
     "test_command",
     "integration_test_command",
+    "standalone_test_command",
     "attempt_test_command",
     "attempt_check_command",
     "gate_rerun",

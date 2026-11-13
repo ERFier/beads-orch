@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from types import SimpleNamespace
+
 import pytest
 
 from beads_orch.app import doctor
@@ -166,3 +169,58 @@ def test_req182_a_test_budget_keys(tmp_path, repo, message):
             assert not any(key.startswith("test_budget_") for key in cfg.repos["sys"])
         return
     fails(tmp_path, message, repo=repo)
+
+
+@pytest.mark.req("REQ-751")
+@pytest.mark.parametrize(
+    ("repo", "key"),
+    [
+        ("base_gate_every = true\n", "base_gate_every"),
+        ("base_gate_every = 0\n", "base_gate_every"),
+        ("base_gate_every = '3'\n", "base_gate_every"),
+        ("standalone_test_command = 5\n", "standalone_test_command"),
+    ],
+)
+def test_req751_wrong_type_names_repo_and_key_and_reload_keeps_config(tmp_path, repo, key):
+    with pytest.raises(ConfigError) as e:
+        load(tmp_path, repo=repo)
+    assert f"[repos.sys] {key} must be" in str(e.value)
+    good = write(tmp_path, repo="base_gate_every = 4\n")
+    cfg = Config().load(good)
+    old = os.stat(good).st_mtime_ns
+    write(tmp_path, repo=repo)
+    os.utime(good, ns=(old + 10**9, old + 10**9))
+    cfg.reload_if_changed()
+    assert cfg.repos["sys"]["base_gate_every"] == 4
+
+
+@pytest.mark.req("REQ-751")
+def test_req751_valid_values_load_and_unset_keys_stay_unset(tmp_path):
+    repos = load(
+        tmp_path, repo="standalone_test_command = 'pytest -q'\nbase_gate_every = 1\n"
+    ).repos
+    assert (repos["sys"]["standalone_test_command"], repos["sys"]["base_gate_every"]) == (
+        "pytest -q",
+        1,
+    )
+    plain = load(tmp_path, roles="").repos["sys"]
+    assert "standalone_test_command" not in plain and "base_gate_every" not in plain
+
+
+@pytest.mark.req("REQ-751")
+def test_req751_doctor_gate_probes_standalone_test_command(monkeypatch):
+    probed: list[str] = []
+
+    def probe(db, tmp, script, timeout):
+        probed.append(script)
+        return 1, False
+
+    monkeypatch.setattr(doctor.gate_adapter, "probe_gate", probe)
+    cfg = SimpleNamespace(
+        repos={"sys": {"standalone_test_command": "no-such-prog-x -q"}},
+        general={},
+    )
+    ctx = doctor.Context(cfg=cfg, config_error=None, repos=("sys",), tools=(), item="sys")
+    (line,) = doctor._gate(ctx)
+    assert (line.status, line.message) == ("fail", "no-such-prog-x not found after gate_setup")
+    assert "no-such-prog-x" in probed[0]
