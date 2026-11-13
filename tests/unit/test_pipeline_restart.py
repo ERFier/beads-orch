@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from beads_orch import __version__
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
@@ -103,7 +104,11 @@ def test_a_b_restart_advances_saves_and_returns_the_fixed_argv(env, monkeypatch)
         and e["state"] == "running"
         and e["since"] == LATER.isoformat(timespec="seconds")
     )
-    assert e["restart"] == {"from_pid": os.getpid(), "at": "2026-10-19T12:05:00+00:00"}
+    assert e["restart"] == {
+        "from_pid": os.getpid(),
+        "at": "2026-10-19T12:05:00+00:00",
+        "version": __version__,
+    }
     assert [(j["step"], j["outcome"]) for j in env.journal] == [("restart-self", "restart")]
     assert "--config=/tmp/x" not in r.argv
 

@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from ... import __version__
 from ...adapters import specs as adapters_specs
 from ...adapters import strategies
 from ...core import approval as core_approval
@@ -38,6 +39,7 @@ from .. import admission as _admission
 from .. import dispatch as app_dispatch
 from .. import readmodel as _read_model
 from ..gitops import paths_text
+from ..pipeline import run as pipeline_run
 from .approve import _approved_text, _marker_text, _request_lines
 from .common import _ACTIVITY_MAX_DEPTH, _LOG_TAIL, QUEUE_REASONS
 from .pipeline import (
@@ -508,6 +510,8 @@ def cmd_status(a):
                 print(line)
     for line in _pipeline_lines(model):
         print(line)
+    for kind, db, mark in pipeline_run.restart_pending(s):
+        print(f"{kind.prefix} " + pipeline_run.restart_pending_text(db, mark, __version__))
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     snap = _job_snapshot(s)

@@ -42,12 +42,12 @@ lines = 1035
 reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-urpkm: the change merge must pass no trailers inside the one MergeService path (REQ-166 (e)), so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
-lines = 1788
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1806
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: the restart-pending read for `orch status` sits with the restart code in this module, so it cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/core/units.py"]
-lines = 1302
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1303
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: RestartMark gains its version field next to the other run-record types, so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
 lines = 1800
@@ -74,8 +74,8 @@ lines = 1651
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."tests/unit/test_pipeline_state.py"]
-lines = 1581
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1627
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: the tests for the restart record and status line belong with the pipeline state tests, so they cannot move in this change; reduce through the size-debt candidate"
 
 [files."tests/unit/test_state.py"]
 lines = 1687
