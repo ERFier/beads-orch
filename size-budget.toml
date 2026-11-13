@@ -38,8 +38,8 @@ lines = 1040
 reason = "recorded at ratchet start; raised by beads-orch-qhd0x: _review_parts wires the earlier-findings parts into the prompt and the processor calls _log_checklist, both in this ticket's Files; pure code is in core/reviewresult.py"
 
 [files."src/beads_orch/app/merge.py"]
-lines = 1023
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1035
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-urpkm: the change merge must pass no trailers inside the one MergeService path (REQ-166 (e)), so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1788
