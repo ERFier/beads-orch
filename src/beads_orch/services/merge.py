@@ -183,8 +183,10 @@ class MergeService:
         row: dict[str, object] = {}
         try:
             row = dict(self._tracker.get(tid, check=False) or {})
-        except (OSError, subprocess.SubprocessError):
-            row = {}
+        except (OSError, subprocess.SubprocessError) as e:
+            # a stale row could miss a flag set since (`release_after_merge`): retry, never close
+            self._log(f"{tid}: could not read the ticket before closing it: {e}")
+            return False
         if row.get("status") == "closed":  # closed by hand: only the hooks around the close run
             self._effects.before_close(spec)
             self._effects.after_close(spec)
@@ -197,6 +199,10 @@ class MergeService:
         except (OSError, subprocess.SubprocessError) as e:
             self._log(f"{tid}: could not close the ticket after the merge: {e}")
             return False
+        try:  # a flag accepted before the close (`orch release after` refuses closed tickets)
+            row = dict(self._tracker.get(tid, check=False) or row)
+        except (OSError, subprocess.SubprocessError):
+            pass  # keep the row read before the close
         self._log(f"{tid}: {after.what}merged into {db}/{target}")
         version = 0
         if not after.change_merge:
