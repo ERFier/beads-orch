@@ -126,9 +126,11 @@ def test_round_two_prompt_has_the_earlier_findings_as_escaped_data(make_review_p
     assert p.count("````") == 2
     assert "Sent back: base conflict" not in p and "## Earlier failed attempts" not in p
 
+    huge = "- f: x ``` y\n" * 100_000
+    assert len(huge) > 1_000_000
     parts = review.review_prompt_parts(
         {"prompt": "reviewer.md"}, "csaf-toolkit", (), "x-1",
-        {"id": "x-1", "title": "T", "description": "d"}, {**state, "review_findings": "- f: x ``` y\n" * 20000},
+        {"id": "x-1", "title": "T", "description": "d"}, {**state, "review_findings": huge},
         rid="x-1.r", branch="b", base="develop", path=tmp_path,
     )  # fmt: skip
     part = next(p for p in parts if p.source.startswith("earlier review findings"))

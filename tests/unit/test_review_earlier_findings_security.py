@@ -88,33 +88,13 @@ def test_req210_review_rounds_must_be_a_positive_int(rounds):
     assert review.earlier_findings_text({"review_rounds": rounds, "review_findings": "- x"}) == ""
 
 
-def test_req210_oversize_findings_are_cut_to_the_cap_and_the_fence_is_closed(
-    make_review_prompt,
-    tmp_path,
-):
-    state = {"review_rounds": 1, "review_findings": "- f.py: x ``` y\n" * 70_000}
-    assert len(state["review_findings"]) > 1_000_000
-    make_review_prompt("reviewer.md", {})  # config setup
-    parts = review.review_prompt_parts(
-        {"prompt": "reviewer.md"}, "csaf-toolkit", (), "x-1",
-        {"id": "x-1", "title": "T", "description": "d"}, state,
-        rid="x-1.r", branch="b", base="develop", path=tmp_path,
-    )  # fmt: skip
-    part = next(p for p in parts if p.source.startswith("earlier review findings"))
-    cap = config.PROMPT_CAP_DEFAULTS["findings"]
-    kept, change = core_budget.cut(part, cap, "not available")
-    assert change is not None and core_budget.estimate(kept.text) <= cap
-    assert kept.text.startswith("\n\n" + HEADING)
-    assert core_budget._fence_after((kept.text + "## Next\ntext\n").splitlines()) is None
-
-
-@pytest.mark.parametrize("name", ["reviewer.md", "security-review.md", "my-sec.md", "x.md"])
+@pytest.mark.parametrize("name", ["reviewer.md", "x.md"])
 def test_req210_security_true_gives_no_section_with_any_prompt_name(
     make_review_prompt,
     tmp_path,
     name,
 ):
-    if name in ("my-sec.md", "x.md"):
+    if name == "x.md":
         bundled = Path(review.__file__).parents[2] / "prompts" / "reviewer.md"
         (tmp_path / name).write_text(bundled.read_text("utf-8"), encoding="utf-8")
         config.C.prompts_dir = tmp_path

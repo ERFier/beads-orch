@@ -35,7 +35,7 @@ reason = "recorded at ratchet start (debt-size-detector); reduce through the siz
 
 [files."src/beads_orch/app/kinds/review.py"]
 lines = 1064
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-qhd0x: the checklist size log belongs to _process_review, which parses the review result here, and the earlier-findings section and the reviewed commit belong to the review prompt built here; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-qhd0x: the checklist log and earlier-findings section use this module's private helpers; moving them needs a new module outside the ticket's Files (parsing is already in core/reviewresult.py)"
 
 [files."src/beads_orch/app/merge.py"]
 lines = 1023
@@ -55,7 +55,7 @@ reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; 
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1506
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-qhd0x: the per-tool review findings rows sit beside the other journal summaries"
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-qhd0x: review_rows uses this module's private row readers; a new module is outside the ticket's Files"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1230
