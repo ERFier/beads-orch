@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from beads_orch.adapters.git import ops
-from beads_orch.app import boundarydebt, debt
-from beads_orch.platform import hooks, journal
+from beads_orch.app import boundarydebt, debt, doctor
+from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from tests.conftest import git as conftest_git
 
@@ -143,10 +143,32 @@ def data_of(ticket) -> dict:
 
 
 @pytest.mark.req("REQ-736")
-def test_req736_feature_registered_off_by_default():
-    (f,) = [f for f in hooks.builtin_features() if f.name == "boundary-debt"]
-    assert f.default_on is False
-    assert "docs/guide/how/boundary-debt.md" in f.docs
+def test_req736_doctor_lists_feature_off_by_default(workspace):
+    ws = workspace()
+    path = ws.sys / "orch.toml"
+    template = path.read_text()
+
+    def config_coverage(with_budget: bool) -> list:
+        text = template
+        if with_budget:
+            text = text.replace(
+                f"[repos.{DB}]\n", f'[repos.{DB}]\nboundary_budget = "{BUDGET}"\n', 1
+            )
+        path.write_text(text)
+        C.load(path)
+        ctx = doctor.Context(cfg=C, config_error=None, repos=(), tools=())
+        return [
+            x for x in doctor.run(ctx, only=["config-coverage"]) if "boundary-debt" in x.message
+        ]
+
+    (line,) = config_coverage(with_budget=False)
+    assert line.status == "warn"
+    assert line.message.startswith("boundary-debt (since ")
+    assert "is not set up" in line.message
+    assert "repos.*.boundary_budget" in line.hint
+    assert "docs/guide/how/boundary-debt.md" in line.hint
+
+    assert not [x for x in config_coverage(with_budget=True) if "is not set up" in x.message]
 
 
 @pytest.mark.req("REQ-737")
