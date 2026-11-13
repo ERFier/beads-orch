@@ -134,6 +134,17 @@ The size-debt detector of one repo ([ADR-0169](../adr/0169-size-debt.md), REQ-73
 | `size_budget` | unset | Repo-relative path of the size-budget file; no `..` segment, not absolute, no backslash. Unset: the detector is off. |
 | `size_debt_target` | `0` | Integer of 0 or more: excess lines over the size limits that the detector tolerates before it files a ticket. |
 
+### `repos.<db>.standalone_test_command` and `repos.<db>.base_gate_every`
+
+The standalone gate scope and the base gate of one repo ([ADR-0175](../adr/0175-gate-selection.md),
+REQ-748, REQ-749). Both are off unless `standalone_test_command` is set. A wrong value fails the
+config load and names the repo and the key.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `standalone_test_command` | unset | Non-empty string: the gate command of a ticket merge into the base (scope `standalone`). Unset: those merges run `test_command`. |
+| `base_gate_every` | `10` | Integer of 1 or more: the standalone merges after which orch runs `test_command` on the base tip (the base gate). Read only with `standalone_test_command`. |
+
 ### `repos.<db>.path_registry` and `repos.<db>.path_debt_target`
 
 The path-debt detector of one repo ([ADR-0173](../adr/0173-path-debt.md), REQ-742). It is off
