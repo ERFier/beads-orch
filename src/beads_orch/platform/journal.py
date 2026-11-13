@@ -197,6 +197,7 @@ def append_agent(
     prompt: dict | None = None,
     step: str | None = None,
     prompt_bytes: int | None = None,
+    findings: tuple[int, int] | None = None,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -234,6 +235,8 @@ def append_agent(
         d["step"] = _cut(step, _NAME)
     if prompt_bytes is not None:
         d["prompt_bytes"] = prompt_bytes
+    if findings is not None:  # review runs: findings reported and how many were late
+        d["findings"], d["late_findings"] = findings
     return append(d)
 
 

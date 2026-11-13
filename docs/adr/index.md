@@ -10,7 +10,7 @@ ADRs that change it. Since [ADR-0174](0174-adr-threshold.md) every ADR names wha
 changes in its `Amends:` and `Supersedes:` lines; the links of older ADRs come from
 the review of 2026-11-12.
 
-141 ADRs: 53 accepted, 83 amended, 1 superseded, 4 withdrawn.
+142 ADRs: 53 accepted, 84 amended, 1 superseded, 4 withdrawn.
 
 | ADR | Title | Status | Changed by |
 | --- | --- | --- | --- |
@@ -49,7 +49,7 @@ the review of 2026-11-12.
 | [0033](0033-shared-gate-failure.md) | Shared merge-gate failures, empty branches and repeated questions | Amended | [ADR-0037](0037-question-triage.md) (D5): replay, repeat, deferral, triage order; deferred question records triage_role<br>[ADR-0046](0046-parallel-dispatch.md) (D5): one-at-a-time premise gone; deferred notification claimed under the state lock<br>[ADR-0048](0048-needs-human-triage.md) (D5): question_total skips limit-stop questions<br>[ADR-0082](0082-gate-command-field.md) (D2): fix matching reads the metadata test field first, TEST: line as fallback |
 | [0034](0034-test-budget-measurement.md) | The test budget estimates test cost from counts; orch measures test-debt changes | Amended | [ADR-0049](0049-gate-profile-journal.md) (D2, D4): noise and wall reference from like gates only<br>[ADR-0166](0166-debt-framework.md) (D3, D4, D5): filing via debt framework: ensure_ticket per epic key, candidate frame, P1 |
 | [0035](0035-secrets.md) | Secret references in orch.toml and the optional keyring extra | Amended | [ADR-0067](0067-notification-routing.md) (D1): [notify] events may hold tables of event settings<br>[ADR-0077](0077-completion-ids.md) (D3): argcomplete is a second optional extra, completion<br>[ADR-0083](0083-container-engine.md) (D1): containers.endpoint is a new secret-capable key<br>[ADR-0090](0090-review-requests.md) (D1): [repos.<db>.review_requests] token is a new secret-capable key |
-| [0036](0036-review-quality.md) | Complete, round-independent reviews | Accepted |  |
+| [0036](0036-review-quality.md) | Complete, round-independent reviews | Amended | [ADR-0178](0178-review-sees-earlier-findings.md) (D2) |
 | [0037](0037-question-triage.md) | Question triage — environment and test-scope questions go to the agent answerer first | Amended | [ADR-0048](0048-needs-human-triage.md) (D8): needs-human triage decided: limit stop goes to the triage answer role first<br>[ADR-0071](0071-gate-setup-placeholder.md): rejected alternative (b), a $GATE_SETUP placeholder, adopted |
 | [0038](0038-integration-conflicts.md) | Integration conflicts — an agent resolves a base conflict through a reviewed resolution ticket | Amended | [ADR-0140](0140-merge-service-rest.md) (D4): auto merge is Vcs.auto_merge via MergeService.preview; merge kind resolution |
 | [0039](0039-metrics-speed.md) | One `bd list` per repo for change grouping in `orch metrics` and the ranking input | Accepted |  |
@@ -155,6 +155,7 @@ the review of 2026-11-12.
 | [0171](0171-status-parked-jobs.md) | `orch status` counts and marks parked jobs; parked pool.json rows name their job | Accepted |  |
 | [0173](0173-path-debt.md) | Path debt: a registry of single code paths, one check, and a `path-debt` detector | Accepted |  |
 | [0174](0174-adr-threshold.md) | An ADR records only a decision that outlives its change | Accepted |  |
+| [0178](0178-review-sees-earlier-findings.md) | A code review sees the previous round's findings | Accepted |  |
 
 ## Module names in older ADRs
 
