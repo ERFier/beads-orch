@@ -757,14 +757,18 @@ Every failure is classified by `core/failures.py` — the single point of truth 
 ### Gate scopes and data files
 
 `app.gate.run_gate(db, i, path, merge=False, st=None, *, scope="full", changed_base=None)` gates
-one of three scopes (`gitops.SCOPES`): `attempt` (every attempt gate), `integration` (a ticket
-merge whose target is a change's integration branch) and `full` (a ticket merge into the base
-branch, the change merge, the release gate). `do_merge` passes `integration` when `change_of`
+one of four scopes (`gitops.SCOPES`): `attempt` (every attempt gate), `integration` (a ticket
+merge whose target is a change's integration branch), `standalone` (a ticket merge into the base
+branch that belongs to no change, when `standalone_test_command` is set; ADR-0175) and `full` (a
+ticket merge into the base branch otherwise, the change merge, the base gate, the release gate). `do_merge` passes `integration` when `change_of`
 found the ticket's integration record and the target is not the base branch, else `full`, with
 `changed_base = refs/heads/<target>`; the change merge passes `full` against
 `refs/heads/<base>`; `app.gate.release_gate` is always `full`. The scope comes only from orch's state and
 merge target, never from ticket text, labels or result fields. A merge gate with another scope
-raises `ValueError`.
+raises `ValueError`. The base gate (`app/basegate.py`) runs with scope `full` and journal stage `base`,
+ticket `base:<db>`. A standalone merge is the stage `base` for gate rules, and its journal scope is `standalone`.
+Since ADR-0175 an attempt gate also gets `ORCH_GATE_CHANGED`, the diff of the ticket's merge
+target against the attempt's `HEAD`.
 
 - **Environment.** `adapters.gate.gate_files(path, scope, *, changed, changed_base, report)` builds the
   gate's `GateFiles` once per `adapters.gate.execute` call, before the first run, and

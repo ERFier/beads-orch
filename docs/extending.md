@@ -316,9 +316,27 @@ Every gate has one scope:
 |---|---|---|
 | `attempt` | every attempt gate and its rerun | unchanged: the `TEST:` line, else `attempt_test_command`, else `test_command` |
 | `integration` | a ticket merge into a change's integration branch | `integration_test_command`, else `test_command` |
-| `full` | a ticket merge into the base branch, the change merge and the release gate | `test_command` |
+| `standalone` | a ticket merge into the base branch that belongs to no change (not a mini change, bug batch or resolution), when `standalone_test_command` is set | `standalone_test_command` |
+| `full` | a ticket merge into the base branch (when no standalone command applies), the change merge, the base gate and the release gate | `test_command` |
 
-For both merge scopes the ticket's `TEST:` line is used only when the scope's command and `test_command` are empty, as before. orch derives the scope from the merge target it computed from its own state; ticket text, labels and result fields never select a scope. Everything that reaches the base branch has passed a `full` gate.
+For the merge scopes the ticket's `TEST:` line is used only when the scope's command and `test_command` are empty, as before. orch derives the scope from the merge target it computed from its own state; ticket text, labels and result fields never select a scope. A standalone merge reaches the base branch with a `standalone` pass, not a `full` one; the base gate below checks the base after every few of them. Every other change to the base branch has passed a `full` gate.
+
+A passed `standalone` gate is reused only by a later `standalone` gate of the same tree and command (ADR-0175).
+
+**Standalone merges and the base gate (ADR-0175).** Two optional per-repo keys:
+
+```toml
+[repos.my-app]
+standalone_test_command = "pytest -m 'not e2e'"   # ticket merges into the base branch; unset = off
+base_gate_every         = 10                       # full base gate after this many standalone merges
+```
+
+| Key | Type, default | Meaning |
+|---|---|---|
+| `standalone_test_command` | string, unset = off | the gate of a ticket merge into the base branch that belongs to no change (scope `standalone`); unset keeps every such merge on `full` and counts nothing |
+| `base_gate_every` | integer ≥ 1, default `10` | read only with `standalone_test_command`: after this many standalone merges the loop runs the base gate |
+
+The base gate runs `test_command` with scope `full` in a detached worktree of the base tip that orch owns, after the merge pass, like a merge gate. Its `ORCH_GATE_CHANGED` holds the paths changed since the last passed full gate (`*` when there is none). A code failure after the rerun, or a timeout, files one priority 1 bug labelled `base-gate`; an environment failure files nothing. It moves no branch, pushes nothing and holds no merge. The count, the bug and the journal stage `base` are described in [Gate selection](guide/how/gate-selection.md).
 
 A passed integration gate is never reused by a later full gate, even when both commands are equal: the reuse fingerprint of an integration gate differs from that of a full gate. The fingerprints of `full` and `attempt` gates are unchanged, so earlier `gate_ok` records stay valid. `gate_rerun` follows a failed gate in every scope.
 
@@ -328,17 +346,19 @@ orch passes data to the gate command through environment variables that name fil
 
 | Gate | `ORCH_GATE_SCOPE` | `ORCH_GATE_CHANGED` | `ORCH_GATE_REPORT` |
 |---|---|---|---|
-| attempt, and its rerun | `attempt` | no | no |
-| ticket merge | `integration` or `full` | yes | yes |
+| attempt, and its rerun | `attempt` | yes | no |
+| ticket merge | `integration`, `standalone` or `full` | yes | yes |
 | ticket merge rerun | as the merge | yes (the same file) | no |
 | change merge | `full` | yes | yes |
 | change merge rerun | `full` | yes (the same file) | no |
+| base gate (ADR-0175) | `full` | yes | yes |
 | release | `full` | yes (empty) | yes |
 | `orch doctor --gate` probe, pipeline `command:` step | none | none | none |
 
 **`ORCH_GATE_CHANGED`** names a temporary file (mode 0600, in the system temporary directory, never inside the worktree) with the paths the merge changes:
 
-- **Ticket and change merge:** the output of `git diff --name-only -z --no-renames --no-ext-diff refs/heads/<target>...HEAD --` in the gate's worktree, after the target was merged into it. For the change merge that is the integration branch against the base branch.
+- **Attempt, ticket and change merge:** the output of `git diff --name-only -z --no-renames --no-ext-diff refs/heads/<target>...HEAD --` in the gate's worktree, after the target was merged into it. For an attempt gate the target is the ticket's integration branch (of a change member), else the base branch, and `HEAD` is the attempt's commit. For the change merge that is the integration branch against the base branch.
+- **Base gate:** the paths changed since the commit of the last passed full gate, in the detached base-tip worktree; `*` when there is none.
 - **Format:** each path followed by one NUL byte, as git's `-z` writes it, encoded as UTF-8. Paths are relative to the repo root. A rename shows as the deleted and the added path.
 - **`*`:** when orch cannot tell (the diff fails, or the caller knows no target), the file holds the single entry `*` (the bytes `*\0`). A selector must then select everything.
 - **Empty at release:** the release gate gets an empty file. A selector that sees no entries should run the whole suite.
@@ -462,7 +482,7 @@ Go's test cache often makes the Go selection unnecessary: `go test ./...` re-run
 
 ### Journal fields `scope` and `tests`
 
-Every gate line in the run journal gets the field `scope` (`attempt`, `integration` or `full`); a rerun line carries the scope of the gate it reruns, a reused line the scope of its gate. Lines written by an older orch have no `scope` and are read as `full` for stage `merge` and `release`, `attempt` for stage `attempt`, and the rerun stage's scope for stage `rerun`.
+Every gate line in the run journal gets the field `scope` (`attempt`, `integration`, `standalone` or `full`); a rerun line carries the scope of the gate it reruns, a reused line the scope of its gate. Lines written by an older orch have no `scope` and are read as `full` for stage `merge` and `release`, `attempt` for stage `attempt`, and the rerun stage's scope for stage `rerun`.
 
 A merge or release gate whose report held at least one test case also gets the field `tests`:
 
@@ -587,7 +607,7 @@ Any other key, and a `gate_rules` value that is not a list of tables, stops ever
 |---|---|
 | `attempt` | the attempt gate |
 | `integration` | a ticket merge into a change's integration branch (scope `integration`) |
-| `base` | a ticket merge or the change merge into the base branch (scope `full`), but not the release |
+| `base` | a ticket merge or the change merge into the base branch (scope `full`, or `standalone` for a standalone ticket merge), but not the release; also the base gate (scope `full`, ADR-0175) |
 
 The stage names follow the gate target, not `ORCH_GATE_SCOPE`, because a narrowed gate is not "full". `ORCH_GATE_SCOPE` keeps its value for a rule gate: a `base` rule gate still has scope `full`.
 
