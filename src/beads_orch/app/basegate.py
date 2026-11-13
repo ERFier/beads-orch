@@ -10,6 +10,7 @@ Decisions 3 and 4). It moves no branch and holds no merge; every error is logged
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from ..platform import hooks, journal
 from ..platform.config import C, base_of
 from ..platform.statelock import rewrite_state
 from ..platform.util import git, log, utc_z
-from ..services.gate import gate_test_ids
+from ..services.gate import _ID_OK, gate_test_ids
 from ..store.state import load_state
 from . import gate as gates
 
@@ -179,16 +180,28 @@ def due(state: dict, db: str, every: int) -> bool:
     return _read(state, db)["count"] >= every
 
 
+def _safe_ids(since: list[str]) -> list[str]:
+    """The newest `SINCE_MAX` counted ticket ids that are safe to show (REQ-95 (k))."""
+    ok = [x for x in since if isinstance(x, str) and _ID_OK.fullmatch(x) and not x.startswith("-")]
+    return ok[-SINCE_MAX:]
+
+
 def bug_text(base: str, commit: str, out: str, since: list[str]) -> tuple[str, str]:
-    """The title and description of the bug of a failed base gate (REQ-6: ids for display)."""
+    """The title and description of the bug of a failed base gate (REQ-6, REQ-95 (k)).
+
+    The failing test ids and the counted ticket ids appear only inside one escaped JSON block,
+    so no line of the description can start a `TEST:` line.
+    """
     title = f"Full gate fails on {base} at {commit[:12]}"
-    ids = gate_test_ids(out)
+    data = {"commit": commit, "failing_tests": gate_test_ids(out), "tickets": _safe_ids(since)}
+    block = json.dumps(data, ensure_ascii=True, sort_keys=True, indent=2)
     lines = [
         f"The full gate (`test_command`) failed on the tip of `{base}`.",
         "",
-        f"Commit: {commit}",
-        "Failing tests: " + (", ".join(ids) if ids else "names not found"),
-        "Standalone merges since the last full gate: " + (", ".join(since) or "none"),
+        "Failing tests, commit and the standalone merges since the last full gate (display only):",
+        "```json",
+        block,
+        "```",
     ]
     return title, "\n".join(lines)
 

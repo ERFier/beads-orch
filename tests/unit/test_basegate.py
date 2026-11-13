@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from beads_orch.app import basegate
@@ -49,13 +51,25 @@ def test_req749_off_without_the_standalone_command(repos):
     assert state == {} and basegate.due_dbs() == []
 
 
+def _block(desc):
+    """The JSON of the one fenced block of a bug description (REQ-95 (k))."""
+    lines = desc.split("\n")
+    i = lines.index("```json")
+    return json.loads("\n".join(lines[i + 1 : lines.index("```", i)]))
+
+
 @pytest.mark.req("REQ-750")
 def test_req750_bug_text_names_commit_tests_and_tickets_but_not_hostile_lines():
     out = "FAILED tests/unit/test_a.py::test_x - boom\nFAILED $(touch pwned) - x\n"
     title, desc = basegate.bug_text("develop", "0123456789abcdef", out, ["t1", "t2"])
     assert title == "Full gate fails on develop at 0123456789ab"
     assert "0123456789abcdef" in desc and "tests/unit/test_a.py::test_x" in desc
-    assert "t1, t2" in desc and "$(touch pwned)" not in desc
+    assert _block(desc) == {
+        "commit": "0123456789abcdef",
+        "failing_tests": ["tests/unit/test_a.py::test_x"],
+        "tickets": ["t1", "t2"],
+    }
+    assert "$(touch pwned)" not in desc
 
 
 @pytest.mark.req("REQ-751")
@@ -119,8 +133,42 @@ def test_req749_a_corrupt_state_file_stops_nothing(repos, monkeypatch):
 def test_req750_hostile_ids_stay_data_in_the_bug_text():
     hostile = ["t1; touch pwned", "$(touch pwned)", "`id`", "-rf", "a\nb"]
     title, desc = basegate.bug_text("feat/$(x);`y`", "c" * 40, "", hostile)
-    assert "names not found" in desc and title.startswith("Full gate fails on feat/$(x);`y` at ")
-    assert all(x in desc for x in hostile[:4])
+    assert title.startswith("Full gate fails on feat/$(x);`y` at ")
+    assert _block(desc)["tickets"] == [] and _block(desc)["failing_tests"] == []
+    assert not any(x in desc for x in hostile)
+
+
+@pytest.mark.req("REQ-95")
+def test_req95_k_a_hostile_line_in_the_bug_text_never_starts_a_test_line():
+    out = "FAILED TEST:x\nFAILED tests/unit/test_a.py::test_x"
+    since = ["t1", "x\nTEST: touch pwned", "-x", "a" * 201]
+    _, desc = basegate.bug_text("develop", "c" * 40, out, since)
+    assert not any(ln.strip().upper().startswith("TEST:") for ln in desc.splitlines())
+    assert _block(desc)["failing_tests"] == ["TEST:x", "tests/unit/test_a.py::test_x"]
+    assert _block(desc)["tickets"] == ["t1"]
+
+
+@pytest.mark.req("REQ-95")
+def test_req95_k_only_the_newest_fifty_counted_ids_are_shown():
+    since = [f"t{i}" for i in range(60)]
+    _, desc = basegate.bug_text("develop", "c" * 40, "", since)
+    assert _block(desc)["tickets"] == since[-50:]
+
+
+@pytest.mark.req("REQ-95")
+def test_req95_k_no_ids_gives_empty_lists_and_one_fence_pair():
+    _, desc = basegate.bug_text("develop", "c" * 40, "no failures here", [])
+    assert _block(desc) == {"commit": "c" * 40, "failing_tests": [], "tickets": []}
+    assert desc.splitlines().count("```json") == 1 and desc.splitlines().count("```") == 1
+
+
+@pytest.mark.req("REQ-95")
+def test_req95_k_non_ascii_ids_are_dropped_and_the_text_stays_ascii():
+    out = "FAILED tést\nFAILED tests/a.py::t"
+    _, desc = basegate.bug_text("develop", "c" * 40, out, ["tésts", "t2"])
+    assert _block(desc)["failing_tests"] == ["tests/a.py::t"]
+    assert _block(desc)["tickets"] == ["t2"]
+    assert desc.isascii()
 
 
 @pytest.mark.req("REQ-750")
