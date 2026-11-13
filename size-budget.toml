@@ -34,8 +34,8 @@ lines = 1031
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/review.py"]
-lines = 1071
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-qhd0x: the checklist log and earlier-findings section use this module's private helpers; moving them needs a new module outside the ticket's Files (parsing is already in core/reviewresult.py)"
+lines = 1040
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x: _review_parts wires the earlier-findings parts into the prompt and the processor calls _log_checklist, both in this ticket's Files; pure code is in core/reviewresult.py"
 
 [files."src/beads_orch/app/merge.py"]
 lines = 1023
@@ -55,7 +55,7 @@ reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; 
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1487
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-qhd0x: append_agent writes the findings and late_findings fields beside its other agent-line fields with its private _cut helper and cannot move in this change"
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x: append_agent gains the findings parameter and fills the line dict it builds for the private append; aggregation is in core/reviewresult.py"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1230

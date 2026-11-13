@@ -231,3 +231,12 @@ def test_req226_merge_resolution_section_is_appended_and_equal_in_every_round(
     assert build({}) == build({"findings": "- x", "review_rounds": 0, "attempts": 3})
     assert build({}).endswith("CTX\n\n" + section)
     assert with_none.endswith("CTX") and "## Merge resolution" not in plain
+
+
+def test_earlier_findings_text_is_bounded_before_it_is_processed():
+    from beads_orch.core import reviewresult
+
+    state = {"review_rounds": 1, "review_findings": "- f.py:1: x\n" * 200_000}
+    out = review.earlier_findings_text(state)
+    assert len(out) < reviewresult.MAX_EARLIER_CHARS + 2_000
+    assert "[cut by orch: earlier findings too long]" in out
