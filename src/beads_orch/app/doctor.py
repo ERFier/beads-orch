@@ -65,7 +65,7 @@ from ..platform.util import (
     sh,
     temp_usage,
 )
-from ..services import boundaries, sizebudget
+from ..services import boundaries, singlepaths, sizebudget
 from .pipeline import run as _pipeline  # noqa: F401  (registers the built-in features)
 
 STATUSES = ("ok", "warn", "fail")
@@ -1558,6 +1558,54 @@ def _flaky_debt(ctx: Context) -> list[Result]:
     ]
 
 
+def _path_debt(ctx: Context) -> list[Result]:
+    """A repo's path-debt check can run: the journal is on and the registry parses at the base tip.
+
+    REQ-742, ADR-0173. The registry is agent-written repo content: it is read as one regular blob
+    at the base branch tip (ADR-0150) and parsed by the singlepaths service, never trusted further.
+    """
+    db = _item(ctx)
+    rel = _cfg(ctx).repos[db].get("path_registry")
+    if rel is None:
+        return [Result("ok", "no path registry")]
+    base = base_of(db)
+    warns: list[Result] = []
+    if not _cfg(ctx).general.get("journal", True):
+        warns.append(
+            Result(
+                "warn",
+                "path_registry is set but [general] journal = false; the path-debt check does "
+                "not run",
+                "set [general] journal = true",
+            )
+        )
+    kind, text = tree_file(repo_path(db), f"refs/heads/{base}", rel)
+    if kind != "text":
+        why = "absent" if kind == "absent" else "not a regular file"
+        warns.append(
+            Result(
+                "warn",
+                f"path_registry file {rel} is {why} at the tip of {base} in repo {db}",
+                f"commit {rel} to {base} or remove path_registry from [repos.{db}]",
+            )
+        )
+    else:
+        try:
+            singlepaths.parse(text or "")
+        except ValueError as exc:
+            warns.append(
+                Result(
+                    "warn",
+                    f"path_registry file {rel} at the tip of {base} in repo {db} does not parse: "
+                    f"{_clean(str(exc), 200)}",
+                    f"fix {rel} on {base} or remove path_registry from [repos.{db}]",
+                )
+            )
+    if warns:
+        return warns
+    return [Result("ok", f"path registry {rel} parses at the tip of {base}")]
+
+
 def _size_budget(ctx: Context) -> list[Result]:
     """A repo's size budget can run: the journal is on and the file parses at the base tip.
 
@@ -2149,6 +2197,12 @@ _BUILTINS: tuple[Check, ...] = (
         "repo",
         _flaky_debt,
         doc="A repo's flaky-debt check has journal and rerun data.",
+    ),
+    Check(
+        "path-debt",
+        "repo",
+        _path_debt,
+        doc="A repo's path-debt check has journal data and a registry that parses at its base tip.",
     ),
     Check(
         "size-budget",
