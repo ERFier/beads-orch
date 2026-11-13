@@ -488,3 +488,35 @@ def test_deleted_source_file_selects_everything(tmp_path):
     (tmp_path / "src/beads_orch/cli.py").write_text("from beads_orch import util\n")
     (tmp_path / "tests/e2e/test_drive.py").write_text("def test_x(workspace):\n    pass\n")
     assert select_affected(["src/beads_orch/adapters/git/helper.py"], tmp_path) is None
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changelog_and_source_keep_importers_contract_items_and_reader(
+    tmp_path, monkeypatch
+):
+    tests = tmp_path / "tests"
+    files = {
+        "src/beads_orch/platform/journal.py": "",
+        "tests/integration/test_importer.py": "import beads_orch.platform.progress\n",
+        "tests/integration/test_marked.py": "import json\n",
+        "tests/integration/test_extending.py": "",
+        "tests/integration/test_unrelated.py": "import json\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    changed = tmp_path / "changed"
+    changed.write_bytes(f"{SRC_JOURNAL}\0changelog.d/+x.added.md\0".encode())
+    monkeypatch.setenv("ORCH_GATE_CHANGED", str(changed))
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "attempt")
+    monkeypatch.setattr(conftest, "TESTS", tests)
+    base = tests / "integration"
+    importer = _Item(base / "test_importer.py")
+    marked = _Item(base / "test_marked.py", contract="telemetry")
+    reader = _Item(base / "test_extending.py")
+    unrelated = _Item(base / "test_unrelated.py")
+    items = [importer, marked, reader, unrelated]
+    config = _Config()
+    conftest._deselect_unaffected(config, items)
+    assert items == [importer, marked, reader]
+    assert config.hook.items == [unrelated]
