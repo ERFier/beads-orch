@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol, Self, TypeVar
 
@@ -97,6 +98,27 @@ def _split(text: str) -> tuple[str, str]:
     return text[:offset], text[offset:]
 
 
+_FENCE = re.compile(r"^ {0,3}(`{3,})([^`]*)$")
+
+
+def _fence_after(lines: list[str], state: str | None = None) -> str | None:
+    """The fence still open after `lines` (CommonMark rules), given the fence open before them."""
+    for line in lines:
+        m = _FENCE.match(line.rstrip("\r\n"))
+        if m is None:
+            continue
+        if state is None:
+            state = m.group(1)
+        elif len(m.group(1)) >= len(state) and not m.group(2).strip():
+            state = None
+    return state
+
+
+def _longest_fence(body: str) -> int:
+    """Length of the longest backtick fence line in `body`, 0 without one."""
+    return max((len(m.group(1)) for ln in body.splitlines() if (m := _FENCE.match(ln))), default=0)
+
+
 def _marker(kind: str, orig: int, kept: int, omitted: int, where: str) -> str:
     side = "newest" if kind in {"ticket-notes", "answers", "findings", "history"} else "first"
     return (
@@ -123,8 +145,9 @@ def cut(part: P, cap: int, where: str) -> tuple[P, Cut | None]:
     raw = body.encode("utf-8")
     lines = raw.splitlines(keepends=True)
     reserve = len((heading + _max_marker(part.kind, body, where)).encode("utf-8"))
-    # A balancing fence needs four bytes, or five if a final newline is missing.
-    room = max(0, cap * 4 - reserve - 5)
+    # A balancing fence needs its length plus a newline, one more if a final newline is missing.
+    fence_len = _longest_fence(body)
+    room = max(0, cap * 4 - reserve - (fence_len + 2 if fence_len else 5))
     end = KEEP[part.kind] == "end"
     selected: list[bytes] = []
     for line in reversed(lines) if end else lines:
@@ -149,11 +172,21 @@ def cut(part: P, cap: int, where: str) -> tuple[P, Cut | None]:
     ):
         omitted += 1
     rendered = kept
-    if sum(line.startswith("```") for line in kept.splitlines()) % 2:
-        if end:
-            rendered = "```\n" + kept
-        else:
-            rendered = kept + ("" if kept.endswith("\n") else "\n") + "```\n"
+    kept_lines = kept.splitlines()
+    if end:
+        # a kept tail may start inside a fence whose opening line was cut off
+        cut_lines = len(lines) - len(selected)
+        if selected and kept_bytes < sum(map(len, lines[-len(selected) :])):
+            cut_lines += 1  # the first kept line is a fragment: content, never a fence line
+            kept_lines = kept_lines[1:]
+        before = _fence_after([b.decode("utf-8", errors="replace") for b in lines[:cut_lines]])
+        if before:
+            rendered = before + "\n" + kept
+        still = _fence_after(kept_lines, before)
+    else:
+        still = _fence_after(kept_lines)
+    if still:
+        rendered = rendered + ("" if rendered.endswith("\n") else "\n") + still + "\n"
     marker = _marker(part.kind, len(raw), kept_bytes, omitted, where)
     result = part._replace(text=heading + marker + rendered)
     return result, Cut(part.kind, len(raw), kept_bytes, omitted)
@@ -173,9 +206,10 @@ def core_tokens(parts: list[Part], tid: str) -> int:
             heading, body = _split(part.text)
             where = where_of(part.kind, tid)
             size += len((heading + _max_marker(part.kind, body, where)).encode("utf-8"))
-            if any(line.startswith("```") for line in body.splitlines()):
+            fence_len = _longest_fence(body)
+            if fence_len:
                 # Include a separator newline for a body without a final newline.
-                size += 5
+                size += fence_len + 2
     return (size + 3) // 4
 
 
