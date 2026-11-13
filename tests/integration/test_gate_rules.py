@@ -287,7 +287,7 @@ def test_req323_no_rules(env):
     assert scripts[-1] == (selected, "true")
     assert st["last_gate"]["command"] == f"true && {selected}"
     assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
-        gitops.C.gate_shell, "", f"true && {selected}"
+        gitops.C.gate_shell, "", f"true && {selected}", "attempt"
     )
     env.mp.setattr(gate_adapter, "changed_paths", real_diff)  # merge gates always diff
     for scope in ("full", "integration"):
