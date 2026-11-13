@@ -28,6 +28,24 @@ def _files(line: str) -> dict[str, bool]:
         ("src/x.py (split) size-budget.toml", {"src/x.py": True, "size-budget.toml": True}),
         # backticks are ignored by the marker grammar
         ("`docs/adr/index.md` (rewritten)", {"docs/adr/index.md": True}),
+        # a repeated path is rewritten if any occurrence is, in either order
+        (
+            "docs/adr/index.md, split docs/adr/index.md",
+            {"docs/adr/index.md": True},
+        ),
+        (
+            "split docs/adr/index.md, docs/adr/index.md",
+            {"docs/adr/index.md": True},
+        ),
+        ("docs/adr/index.md, docs/adr/index.md", {"docs/adr/index.md": False}),
+        # commas and semicolons inside parentheses do not end an entry, so the marker
+        # still reaches the path across them
+        ("(split, src/x.py)", {"src/x.py": True}),
+        (
+            "src/x.py (kept; split, size-budget.toml)",
+            {"src/x.py": True, "size-budget.toml": True},
+        ),
+        ("src/x.py (split, see note)", {"src/x.py": True}),
     ],
 )
 def test_files_paths_marker_grammar(line: str, expected: dict[str, bool]) -> None:
@@ -55,6 +73,12 @@ def test_files_paths_leading_marker_on_first_path_of_several() -> None:
         # a registry directory overlap without a marker is not a dependency
         ({"docs/reference/": False}, {"docs/reference/labels.md": False}, ""),
         ({"src/a.py": False}, {"src/b.py": False}, ""),
+        # several overlaps: the first hit in sorted order wins, not the first inserted one
+        (
+            {"src/z.py": False, "src/a.py": False},
+            {"src/z.py": False, "src/a.py": False},
+            "src/a.py",
+        ),
     ],
 )
 def test_shared_path(a: dict[str, bool], b: dict[str, bool], expected: str) -> None:
