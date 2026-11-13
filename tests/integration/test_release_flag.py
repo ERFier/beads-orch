@@ -448,8 +448,10 @@ def _merge_kind(env, kind: str) -> tuple[str, str | None]:
         g(env.repo, "worktree", "remove", "--force", str(wt))
         assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
         return "app:app-9", None
-    tid = {"ticket": "app-7", "mini-change": "app-9.2", "resolution": "app-7.r1"}[kind]
-    if kind == "mini-change":  # a change without an integration branch merges into the base
+    tid = {"ticket": "app-7", "change-ticket-into-base": "app-9.2", "resolution": "app-7.r1"}[kind]
+    if (
+        kind == "change-ticket-into-base"
+    ):  # a change without an integration branch merges into the base
         env.s["specs"][CHANGE_KEY] = {"epic": "app-9", "tickets": {tid: {}}, "done": False}
     ticket_branch(env, tid, "develop")
     assert gitops.do_merge("app", tid, env.s)[0] is True
@@ -458,7 +460,7 @@ def _merge_kind(env, kind: str) -> tuple[str, str | None]:
 
 @pytest.mark.req("REQ-599")
 @pytest.mark.parametrize(
-    "kind", ["ticket", "change-branch", "change-merge", "mini-change", "resolution"]
+    "kind", ["ticket", "change-branch", "change-merge", "change-ticket-into-base", "resolution"]
 )
 def test_req599_every_merge_kind_writes_one_trigger(env, kind):
     env.meta.update(FLAG)
@@ -605,6 +607,81 @@ def test_req599_a_flag_set_after_the_merge_job_started_still_triggers(fake_bd, m
     with bd_adapter.pass_cache():
         assert not bd_adapter.issue("app", tid).get("metadata")  # cached before the flag exists
         assert gitops.do_merge("app", tid, env.s)[0] is True
+    ((got, trig),) = triggers(env).items()
+    assert got == f"app:{tid}" and trig["after"] is None
+    e = release_tick(env)
+    assert e["by"] == [tid] and env.calls == ["release"]
+    assert any(f"run {e['run']} started by {tid}" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-599")
+@pytest.mark.parametrize("when", ["before-the-job", "during-the-gate"])
+def test_req599_a_flagged_replanned_ticket_merging_through_its_mini_change_triggers_once(
+    fake_bd, monkeypatch, when
+):
+    from beads_orch.adapters.beads import bd as bd_adapter
+
+    env = fake_bd
+    tid = bd_cli(env, "create", "t")["id"]
+    member = f"{tid}.1"
+    monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
+    monkeypatch.setattr(
+        C, "roles", {"impl": {"kind": "work"}, "replan": {"kind": "replan"}}, raising=False
+    )
+    repos = {"app": {"base_branch": "develop", "integration_branches": True}}
+    monkeypatch.setattr(C, "repos", repos, raising=False)
+    patched = SimpleNamespace(
+        wt_root=env.repo.parent / "wt", repos=repos, general=C.general, roles=C.roles
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.C", patched)
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.C",
+        patched,
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.open_issues",
+        lambda db: [
+            {"id": m, "status": "open", "labels": ["role:impl"]} for m in (member, f"{tid}.2")
+        ],
+    )
+
+    def flag():
+        db = env.repo / ".beads" / "db.json"
+        doc = json.loads(db.read_text())
+        doc["i"][tid]["metadata"] = {"release_after_merge": True}
+        db.write_text(json.dumps(doc))
+
+    key = f"app:replan/{tid}"
+    parent = {"id": tid, "title": "Parent", "issue_type": "bug", "labels": []}
+    assert gitops.open_replan_change("app", parent, env.s) == key
+    rec = env.s["specs"][key]
+    assert rec["format"] == "replan" and rec["integration"] is True and rec["epic"] == tid
+    path, _ = gitops.ticket_worktree("app", {"id": member, "title": "one"}, env.s)
+    commit(path, "member.py")
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.gitops.issue", lambda db, t: {"id": t, "metadata": {}})
+    assert gitops.do_merge("app", member, env.s) == (True, "", "")
+    monkeypatch.setattr("beads_orch.app.gitops.issue", bd_adapter.issue)
+    assert triggers(env) == {}
+
+    if when == "before-the-job":
+        flag()
+    else:
+
+        def gate(*a, **k):
+            flag()
+            return True, "", "code"
+
+        monkeypatch.setattr(gates, "run_gate", gate)
+    path, _ = gitops.ticket_worktree("app", {"id": tid, "title": "Parent"}, env.s)
+    commit(path, "own.py")
+    with bd_adapter.pass_cache():
+        assert bool(bd_adapter.issue("app", tid).get("metadata")) == (when == "before-the-job")
+        assert gitops.do_merge("app", tid, env.s)[0] is True
+    assert env.s["specs"][key]["done"] is True  # the mini-change effect ran
+    assert f"fix/replan-{tid}" not in g(env.repo, "branch", "--format=%(refname:short)").split()
+    files = g(env.repo, "ls-tree", "--name-only", "develop").split()
+    assert {"member.py", "own.py"} <= set(files)
     ((got, trig),) = triggers(env).items()
     assert got == f"app:{tid}" and trig["after"] is None
     e = release_tick(env)
