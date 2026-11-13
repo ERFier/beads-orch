@@ -39,7 +39,7 @@ reason = "recorded at ratchet start; raised by beads-orch-qhd0x: _review_parts w
 
 [files."src/beads_orch/app/merge.py"]
 lines = 1092
-reason = "beads-orch-bdpnz.11.6 (REQ-749) _TestedGate and _reset_base_gate reset the base gate count beside the merge results they read, and beads-orch-bdpnz.11 counts standalone merges there; also beads-orch-urpkm (change merge passes no trailers in the one MergeService path, REQ-166) and beads-orch-6w797.4 (_GitopsTracker.get reads inside fresh_reads); none of it can move in this change; reduce through the size-debt candidate"
+reason = "beads-orch-bdpnz.11.6/.11 (REQ-749) base gate count reset beside the merge results; beads-orch-urpkm (REQ-166) merge trailers; beads-orch-6w797.4 fresh_reads in _GitopsTracker.get; none can move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1788
