@@ -847,18 +847,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 def _deselect_unaffected(config: pytest.Config, items: list[pytest.Item]) -> None:
-    from tests.affected import selection
+    from tests.affected import affected_components, changed_paths, selection
 
     root = TESTS.parent
     keep = selection(os.environ, root)
     if keep is None:
         return
+    comps = affected_components(changed_paths(os.environ), root) or frozenset()
     kept, removed = [], []
     for item in items:
         path = Path(str(item.path)).resolve()
         rel = path.relative_to(root) if path.is_relative_to(root) else path
         tier = tier_of(path)
-        if tier in (None, "unit") or rel in keep:
+        contract = any(m.args and m.args[0] in comps for m in item.iter_markers("contract"))
+        if tier in (None, "unit") or rel in keep or contract:
             kept.append(item)
         else:
             removed.append(item)
