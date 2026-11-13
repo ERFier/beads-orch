@@ -201,14 +201,14 @@ def main(argv: list[str] | None = None) -> None:
         if a.cmd == "result":
             cmd_result(a)
         elif a.cmd == "ids":
-            C.load(Path(os.environ["ORCH_AGENT_CONFIG"]))
+            C.load(Path(os.environ["ORCH_AGENT_CONFIG"]), machine=False)
             hooks.load_plugins()
             a.repo = os.environ.get("ORCH_DB") or ""
             a.owner = os.environ.get("ORCH_TICKET") or "unknown"
             questions.cmd_ids(a)
         else:
             free_text_from_stdin(a.cmd, a)
-            C.load(Path(os.environ["ORCH_AGENT_CONFIG"]))
+            C.load(Path(os.environ["ORCH_AGENT_CONFIG"]), machine=False)
             hooks.load_plugins()
             if a.cmd == "ask":
                 questions.cmd_ask(a)
