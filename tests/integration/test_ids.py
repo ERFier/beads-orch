@@ -193,6 +193,16 @@ def test_req290_command_repo_without_id_paths(workspace):
     assert not state.exists()
 
 
+def test_req366_ids_ignore_a_legacy_decisions_file(repo, monkeypatch):
+    repo_cfg = {**C.repos["db"], "decisions_file": "docs/decisions.md"}
+    monkeypatch.setattr(C, "repos", {"db": repo_cfg}, raising=False)
+    commit(repo, "develop", "docs/decisions.md", "REQ-77\n")
+    assert gitops.id_scan("db", "REQ-") == {}
+    monkeypatch.setattr(C, "repos", {"db": {"decisions_file": "docs/decisions.md"}}, raising=False)
+    with pytest.raises(ValueError, match="configures no adr_dir or security_dir"):
+        gitops.id_scan("db", "REQ-")
+
+
 def test_req290_command_unreadable_branches(workspace):
     ws, repo, state = ids_ws(workspace)
     shutil.rmtree(repo / ".git")

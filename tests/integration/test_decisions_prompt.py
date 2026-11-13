@@ -110,3 +110,15 @@ def test_req363_part(ws, monkeypatch, case):
         assert "Imports run" not in decisions_text(DB, other)
         assert "Imports run" in decisions_text(DB, TICKET)
         assert json.dumps(decisions.registry(load_state(), DB), sort_keys=True) == reg
+
+
+@pytest.mark.req("REQ-366")
+def test_req366_legacy_decisions_file_is_not_read(ws):
+    from beads_orch.platform.config import repo_path
+
+    C.repos[DB]["decisions_file"] = "docs/decisions.md"
+    path = repo_path(DB) / "docs/decisions.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("LEGACY-RULE", encoding="utf-8")
+    assert "LEGACY-RULE" not in decisions_text(DB, TICKET)
+    assert "decisions_file" not in decisions_text(DB, TICKET)

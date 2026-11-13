@@ -2030,7 +2030,7 @@ Commands (for humans; `orch-agent` has none):
 |---|---|---|
 | `[repos.<db>] decisions_file` | **removed** (ADR-0074) | No longer a known key and no longer read; `orch doctor` warns if it is still set. Import the file with `orch decisions import --repo <db> <path>` and delete the key. The placeholders `$DECISIONS` and `$SYS_DECISIONS` are removed with it. |
 
-**Migration from a `decisions_file`.** None is required at upgrade: `decisions_file` is no longer read, and older results without `decision` work as before. A workspace migrates when it wants to: `orch decisions import --repo <db> <decisions_file> --dry-run`, then the import, then removing `decisions_file` from `orch.toml`. Rollback reverts the change merge: an older orch ignores the `decisions` map and the result field, and a repo that already removed `decisions_file` has to put the key and its file back to see its decisions again.
+**Migration from a `decisions_file`.** Import the file when you upgrade: `decisions_file` is no longer read, so its decisions no longer reach prompts until they are records, and the key is reported as unknown. Run `orch decisions import --repo <db> <decisions_file> --dry-run`, then the import, then remove `decisions_file` from `orch.toml`. Older results without `decision` work as before. Rollback reverts the change merge: an older orch ignores the `decisions` map and the result field, and a repo that already removed `decisions_file` has to put the key and its file back to see its decisions again.
 
 ## 3. Plugins: new kinds and hooks
 
