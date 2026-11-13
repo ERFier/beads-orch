@@ -54,7 +54,6 @@ base_branch = "main"
 path = "app"
 base_branch = "develop"
 role_notes_dir = "docs/agents"
-decisions_file = "docs/decisions.md"
 [roles.worker]
 level = "repo"
 kind = "work"
@@ -200,16 +199,9 @@ def test_req331_hostile_text_in_the_role_view(ws, capsys):
 
 
 def test_req331_source_header_is_cleaned(ws, capsys, monkeypatch):
-    """A hostile decisions_file path and role notes name reach the header cleaned."""
+    """A hostile role notes name reaches the header cleaned."""
     root, _ = ws
-    bad = "d\x1b[31m\u2028x\u202e.md"
-    escaped = "d\\u001b[31m\\u2028x\\u202e.md"  # TOML basic-string escapes of `bad`
-    (root / "orch.toml").write_text(
-        TOML.replace(
-            'decisions_file = "docs/decisions.md"', f'decisions_file = "{escaped}"'
-        ).replace('notes = "worker"', 'notes = "wo\\u001brker"')
-    )
-    (root / "app" / bad).write_text("- decided\n")
+    (root / "orch.toml").write_text(TOML.replace('notes = "worker"', 'notes = "wo\\u001brker"'))
     (root / "app" / "docs" / "agents" / "wo\x1brker.md").write_text("- hostile name\n")
     c = Config().load(root / "orch.toml")
     for mod in list(sys.modules.values()):
@@ -222,7 +214,6 @@ def test_req331_source_header_is_cleaned(ws, capsys, monkeypatch):
     assert not CONTROLS.search(out)
     headers = [x for x in out.splitlines() if x.startswith("── ")]
     assert any("role notes" in h and "wo?rker.md" in h for h in headers)
-    assert any("project decisions" in h and "d?[31m?x?.md" in h for h in headers)
     assert all(
         x.startswith(("── ", "│ ", "placeholders: ", "run time: ")) for x in out.splitlines()
     )
