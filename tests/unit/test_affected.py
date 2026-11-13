@@ -520,3 +520,101 @@ def test_req175_changelog_and_source_keep_importers_contract_items_and_reader(
     conftest._deselect_unaffected(config, items)
     assert items == [importer, marked, reader]
     assert config.hook.items == [unrelated]
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize("scope", [" integration", "INTEGRATION", "full", ""])
+def test_req175_scope_spelling_variants_select_everything(tmp_path, scope):
+    _tree(tmp_path)
+    changed = tmp_path / "changed"
+    changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
+    env = {"ORCH_GATE_CHANGED": str(changed), "ORCH_GATE_SCOPE": scope}
+    assert selection(env, tmp_path) is None
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/beads_orch/core/brand_new_module.py",  # new module inside a contract package prefix
+        "src/beads_orch/core/sub/deeper.py",
+        "src/beads_orch/ports/vcs.py",  # contract module, deleted below (never written)
+    ],
+)
+def test_req175_contract_package_path_or_deleted_contract_module_selects_everything(tmp_path, path):
+    _tree(tmp_path)
+    assert components.is_contract(path.removeprefix("src/").removesuffix(".py").replace("/", "."))
+    assert select_affected([path], tmp_path) is None
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("")
+    assert select_affected([path], tmp_path) is None
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_source_that_fails_to_parse_keeps_the_tests_that_drive_the_cli(tmp_path):
+    _tree(tmp_path)
+    (tmp_path / "src/beads_orch/__main__.py").write_text("def (:\n")
+    (tmp_path / "tests/e2e/test_drive.py").write_text("def test_x(workspace):\n    pass\n")
+    kept = _names(select_affected([SRC_JOURNAL], tmp_path))
+    assert "tests/e2e/test_drive.py" in kept
+    assert "tests/e2e/test_bad.py" in kept
+    assert "tests/integration/test_other.py" not in kept
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_test_module_that_fails_to_parse_is_kept(tmp_path):
+    _tree(tmp_path)
+    kept = _names(select_affected(["tests/e2e/test_bad.py"], tmp_path))
+    assert "tests/e2e/test_bad.py" in kept
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "gate",  # a name computed at runtime, e.g. NAMES[0]
+        "GATE",
+        42,
+        pytest.param(
+            [1],
+            marks=pytest.mark.xfail(
+                strict=True, reason="beads-orch-wegfd: unhashable marker argument crashes"
+            ),
+        ),
+    ],
+)
+def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
+    tmp_path, monkeypatch, arg
+):
+    base = tmp_path / "tests" / "integration"
+    base.mkdir(parents=True)
+    (tmp_path / "src/beads_orch/platform").mkdir(parents=True)
+    (tmp_path / SRC_JOURNAL).write_text("")
+    (base / "test_dyn.py").write_text("import pytest\npytestmark = pytest.mark.contract(NAME)\n")
+    changed = tmp_path / "changed"
+    changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
+    monkeypatch.setenv("ORCH_GATE_CHANGED", str(changed))
+    monkeypatch.setenv("ORCH_GATE_SCOPE", "attempt")
+    monkeypatch.setattr(conftest, "TESTS", tmp_path / "tests")
+    assert select_affected([SRC_JOURNAL], tmp_path) == frozenset()  # the selector reads no marker
+
+    class _Marked(_Item):
+        def iter_markers(self, name):
+            return [pytest.mark.contract(arg).mark]
+
+    item = _Marked(base / "test_dyn.py")
+    items = [item]
+    conftest._deselect_unaffected(_Config(), items)  # must not raise
+    assert items in ([], [item])
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_selection_is_identical_across_calls_in_order(tmp_path):
+    _tree(tmp_path)
+    changed = tmp_path / "changed"
+    changed.write_bytes(f"{SRC_JOURNAL}\0tests/e2e/test_e.py\0".encode())
+    env = {"ORCH_GATE_CHANGED": str(changed), "ORCH_GATE_SCOPE": "integration"}
+    first = selection(env, tmp_path)
+    second = selection(env, tmp_path)
+    assert first is not None and first == second
+    assert sorted(first) == sorted(second)
