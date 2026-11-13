@@ -1353,6 +1353,12 @@ def _restart_unpend(db: str, kind: Kind) -> None:
         _restart_pending.discard((db, kind))
 
 
+def _step_admitted(db: str, kind: Kind) -> bool:
+    """Whether this pipeline may start a step: no other pipeline's restart is published (lock)."""
+    with _agent_lock:
+        return not (_restart_pending - {(db, kind)})
+
+
 @contextmanager
 def agent_start() -> Iterator[bool]:
     """Hold the agent lock for the block; yields whether a new agent job may start."""
@@ -1500,9 +1506,9 @@ def _tick_repo(
                 return None
         else:
             release_agent_hold(db, kind)
-        with _agent_lock:
-            other_restart = bool(_restart_pending - {(db, kind)})
-        if other_restart:  # another pipeline asked for a restart: no further step in this process
+        # every step is admitted under the lock; a restart published after the admission finds
+        # the step running, one published before it refuses the step (no step after publication)
+        if not _step_admitted(db, kind):
             return None
         try:
             out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
@@ -1512,9 +1518,11 @@ def _tick_repo(
         if not isinstance(out, _Restart) and rec.installed:
             again, rec = _after_install(db, rec, out, now, halt, kind)
             if again and not stopping():
-                out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
+                if _step_admitted(db, kind):
+                    out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         if isinstance(out, _Parked) and not stopping():
-            out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
+            if _step_admitted(db, kind):
+                out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         if isinstance(out, _Restart) and not stopping():
             _publish_restart(db, kind)
             return Restart(_restart_argv(), db, kind)

@@ -755,3 +755,45 @@ def test_a_pending_restart_of_the_release_kind_stops_the_change_step(env):
     s, e, r = tick(env, ["other"], name="x", change="x")
     assert r is None
     assert e["index"] == 0 and not env.journal
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_restart_published_after_the_early_check_starts_no_row(monkeypatch, approved):
+    from beads_orch.app import approval
+    from beads_orch.app.loop import merges
+
+    merged: list[str] = []
+
+    def issue(db, tid):  # runs after the early check, before the row is admitted
+        pipeline._restart_pending.add(KEY)
+        return {"id": tid, "labels": []}
+
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+    monkeypatch.setattr(merges, "approval_of", lambda s, db, tid: {"tip": "t", "by": "me"})
+    monkeypatch.setattr(merges, "base_of", lambda db: "main")
+    monkeypatch.setattr(merges, "ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr(merges, "issue", issue)
+    monkeypatch.setattr(merges, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(merges, "do_merge", lambda db, tid, *a, **kw: merged.append(tid))
+    s: dict = {"approvals": {}} if approved else {}
+    merges._merge_queue(s, "a", "main", [{"id": "a-1"}])
+    assert merged == []
+
+
+@pytest.mark.req("REQ-154")
+def test_a_restart_published_between_two_steps_runs_no_follow_on_step(env, monkeypatch):
+    calls: list[str] = []
+    real = pipeline._step_once
+
+    def step(*a, **kw):
+        calls.append("step")
+        out = real(*a, **kw)
+        pipeline._restart_pending.add(("sys", pipeline.RELEASE))  # a release job publishes now
+        return out
+
+    monkeypatch.setattr(pipeline, "_step_once", step)
+    s, e, r = tick(env, ["other", "other"], name="x", change="x")
+    assert calls == ["step"] and r is None

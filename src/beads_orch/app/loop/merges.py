@@ -165,7 +165,10 @@ def _merge_approved(s, db, x, e, tried):
         return
     target = ticket_base(db, x, s)
     tried.add(tid)
-    with _merging(s, tid):
+    with _merging(s, tid) as admitted:
+        if not admitted:
+            tried.discard(tid)
+            return
         ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
     approvals = s["approvals"]
     k = key(db, tid)
@@ -242,15 +245,23 @@ def _expedite_first(s, db: str, rows: list[dict]) -> list[dict]:
 
 @contextmanager
 def _merging(s, tid: str):
-    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021)."""
+    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021).
+
+    Yields whether the row may start: the check and the entry (the row counts as started) happen
+    under the lock a restart-self publishes under, so no row starts after the publication.
+    """
     job_id = current_job.get()
     run = runs(s).get(job_id) if job_id else None
-    if run is not None:
-        run["merging"] = tid
-        run["step"] = "merge"
-        save_state(s)
+    with pipeline.job_start() as admitted:
+        if not admitted:
+            yield False
+            return
+        if run is not None:
+            run["merging"] = tid
+            run["step"] = "merge"
+            save_state(s)
     try:
-        yield
+        yield True
     finally:
         if run is not None:
             run["merging"] = None
@@ -299,7 +310,9 @@ def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
             if held:
                 continue
         taken += 1
-        with _merging(s, tid):
+        with _merging(s, tid) as admitted:
+            if not admitted:
+                return
             if decision is not None:
                 ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
             else:
