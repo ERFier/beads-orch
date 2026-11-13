@@ -296,6 +296,18 @@ def run(once=False, max_tickets=None):
                 collect(SLICE_S)
             collect(0)
 
+        def exec_restart() -> None:
+            """Drain the jobs, then re-execute orch for a collected restart (ADR-0026 Decision 7).
+
+            Called before every wait and before every exit, so a restart collected at any point
+            runs before the loop idles or ends.
+            """
+            nonlocal release
+            drain()
+            if restarts:
+                release = _exec_restart(s, restarts.pop(0), release, lambda: stop_requested[0])
+                restarts.clear()
+
         serial_waiting = [False]
 
         def offer_pipelines(skipped: set[str]) -> None:
@@ -481,11 +493,7 @@ def run(once=False, max_tickets=None):
                         else:
                             offer_pipelines(skipped_ticks)
                         if restarts:
-                            drain()  # an exec would end the other jobs
-                            release = _exec_restart(
-                                s, restarts.pop(0), release, lambda: stop_requested[0]
-                            )
-                            restarts.clear()
+                            exec_restart()  # an exec would end the other jobs
                     collect(0)  # judge jobs that ended since the last pass against fresh rows
                     ready_by_db = read_ready()
                     notify_human_tasks(s, ready_by_db)
@@ -587,6 +595,9 @@ def run(once=False, max_tickets=None):
                     if refused is None and (why := pipeline.restart_block_reason()):
                         refused = (None, why)
                     watch.note(C.data / "dispatch-refusal.json", *(refused or (None, None)))
+                    if restarts:  # collected since the restart block: run it before any wait
+                        exec_restart()
+                        continue
                     if started and schedule.current().max_parallel == 1 and not jobs.running():
                         continue
                     if jobs.running():
@@ -594,13 +605,13 @@ def run(once=False, max_tickets=None):
                         continue
                     if not started:
                         collect(0)
-                        if pending or jobs.running():
+                        if pending or jobs.running() or restarts:
                             continue  # a completion found now needs a fresh read first
                         stalled.clear()  # idle: no job runs and nothing started, so retry them
                         if once or stop_requested[0]:
                             break
                         idle_wait(C.general.get("poll_s", 30))
-            drain()
+            exec_restart()  # a restart collected in the last pass or the final drain runs too
             if jobs.failed:
                 failed_exit = True
         except KeyboardInterrupt:
