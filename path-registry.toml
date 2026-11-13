@@ -1,0 +1,62 @@
+roots = ["src"]
+
+[[operation]]
+name = "branch-move"
+methods = ["merge_into", "update_ref"]
+literals = ["update-ref"]
+owners = ["beads_orch.services.merge", "beads_orch.adapters.git"]
+why = "a base or integration branch moves only by the compare-and-swap merge commit of GitVcs.merge_into (ADR-0019, ADR-0119)"
+
+[[operation]]
+name = "atomic-replace"
+calls = ["os.replace", "os.rename"]
+owners = ["beads_orch.platform.util"]
+why = "an atomic file write fsyncs before the rename, a decision of beads-orch-2lov, and only util.py does it"
+
+[[operation]]
+name = "process-start"
+calls = [
+  "subprocess.run",
+  "subprocess.Popen",
+  "subprocess.call",
+  "subprocess.check_call",
+  "subprocess.check_output",
+]
+owners = ["beads_orch.platform.util"]
+why = "every child process scrubs its environment and tracks its process group, as util.sh does"
+
+[[operation]]
+name = "ticket-create"
+calls = ["beads_orch.adapters.beads.bd_create", "beads_orch.adapters.beads.bd.bd_create"]
+owners = ["beads_orch.adapters.beads"]
+why = "ensure_ticket finds an existing ticket before it creates one, so creation has one owner"
+
+[[allow]]
+operation = "atomic-replace"
+caller = "beads_orch.adapters.skills"
+reason = "recorded at registry start (debt-duplicate-path-detector); remove through the path-debt candidate"
+
+[[allow]]
+operation = "atomic-replace"
+caller = "beads_orch.app.cli.work"
+reason = "recorded at registry start (debt-duplicate-path-detector); remove through the path-debt candidate"
+
+[[allow]]
+operation = "atomic-replace"
+caller = "beads_orch.platform.statelock"
+reason = "recorded at registry start (debt-duplicate-path-detector); remove through the path-debt candidate"
+
+[[allow]]
+operation = "process-start"
+caller = "beads_orch.app.doctor"
+reason = "recorded at registry start (debt-duplicate-path-detector); remove through the path-debt candidate"
+
+[[allow]]
+operation = "process-start"
+caller = "beads_orch.app.loop.recovery"
+reason = "recorded at registry start (debt-duplicate-path-detector); remove through the path-debt candidate"
+
+[[allow]]
+operation = "ticket-create"
+caller = "beads_orch.app.cli.work"
+reason = "recorded at registry start (debt-duplicate-path-detector); remove through the path-debt candidate"
