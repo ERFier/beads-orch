@@ -7,7 +7,6 @@ import pytest
 from beads_orch.app.kinds import review
 from beads_orch.core import budget as core_budget
 from beads_orch.core import reviewresult
-from beads_orch.platform import journal
 from tests.unit import test_review_prompt as _trp
 
 make_review_prompt = _trp.make_review_prompt
@@ -149,7 +148,7 @@ def test_req210_review_rows_skip_bool_negative_and_non_str_tools():
         {**ok, "tool": ["claude"]},
         {**ok, "type": "gate"},
     ]
-    assert journal.review_rows([*bad, ok]) == [
+    assert reviewresult.review_rows([*bad, ok]) == [
         {"tool": "claude", "runs": 1, "findings": 2, "late": 1}
     ]
-    assert journal.review_rows(bad) == []
+    assert reviewresult.review_rows(bad) == []

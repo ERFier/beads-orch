@@ -152,7 +152,10 @@ def _review_parts(
     # only the code review gets the history; a security review stays round-independent (ADR-0178)
     earlier = "" if security else earlier_findings_text(st_impl)
     if earlier:
-        parts.append(Part("earlier review findings (state.json)", "findings", f"\n\n{earlier}"))
+        # the heading, commit and instructions are never cut; only the fenced data is budgeted
+        head, body = re.split(r"\n(?=`{3})", earlier, maxsplit=1)
+        parts.append(Part("earlier review instructions", "earlier-attempt", f"\n\n{head}\n"))
+        parts.append(Part("earlier review findings (state.json)", "findings", body))
     if merge_resolution:
         parts.append(Part("merge resolution", "merge-resolution", f"\n\n{merge_resolution}"))
     return parts

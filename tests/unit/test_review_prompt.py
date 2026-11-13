@@ -151,6 +151,30 @@ def test_round_two_prompt_has_the_earlier_findings_as_escaped_data(make_review_p
     assert "\n````text\n" in kept.text
 
 
+def test_a_cut_of_oversized_earlier_findings_keeps_commit_instructions_and_closed_fence(
+    make_review_prompt, tmp_path
+):
+    state = {
+        "review_rounds": 1,
+        "review_findings": "- f.py:1: problem ``` x\n" * 20_000,
+        "findings_commit": "abc1234def",
+    }
+    make_review_prompt("reviewer.md", state)  # sets up the config
+    parts = review.review_prompt_parts(
+        {"prompt": "reviewer.md"}, "csaf-toolkit", (), "x-1",
+        {"id": "x-1", "title": "T", "description": "d"}, state,
+        rid="x-1.r", branch="b", base="develop", path=tmp_path,
+    )  # fmt: skip
+    caps = dict(config.PROMPT_CAP_DEFAULTS)
+    fitted = core_budget.fit(parts, 20_000, caps, "x-1")
+    text = "".join(p.text for p in fitted.parts)
+    assert "[cut by orch: findings" in text
+    assert "commit `abc1234def`" in text and "git diff abc1234def..HEAD" in text
+    assert 'gets `"late": true` in the result' in text
+    assert core_budget._fence_after(text.splitlines()) is None  # the data fence is closed
+    assert not fitted.over and core_budget.estimate(text) <= 20_000
+
+
 def test_a_huge_backtick_run_in_the_findings_cannot_make_the_prompt_unrunnable(
     make_review_prompt, tmp_path
 ):

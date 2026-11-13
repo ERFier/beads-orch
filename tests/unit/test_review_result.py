@@ -46,7 +46,7 @@ def test_journal_counts_findings_and_metrics_rows_group_late_by_tool():
         {"type": "agent", "tool": "claude"},
         {"type": "agent", "tool": "claude", "findings": "x", "late_findings": 1},
     ]
-    assert journal.review_rows(lines) == [
+    assert reviewresult.review_rows(lines) == [
         {"tool": "claude", "runs": 1, "findings": 0, "late": 0},
         {"tool": "codex-terra", "runs": 2, "findings": 4, "late": 2},
     ]

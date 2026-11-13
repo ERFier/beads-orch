@@ -1095,25 +1095,6 @@ def summarize(lines: list[dict], key: Callable[[dict], str | None], *, gates: bo
     return sorted(rows.values(), key=lambda r: (r["first"] is None, r["first"] or "", r["name"]))
 
 
-def review_rows(lines: list[dict]) -> list[dict]:
-    """One row per tool of the review runs that reported findings: runs, findings, late ones."""
-    acc: dict[str, dict] = {}
-    for ln in lines:
-        found, late = ln.get("findings"), ln.get("late_findings")
-        tool = ln.get("tool")
-        if ln.get("type") != "agent" or not isinstance(tool, str):
-            continue
-        if not all(
-            isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (found, late)
-        ):
-            continue
-        r = acc.setdefault(tool, {"tool": tool, "runs": 0, "findings": 0, "late": 0})
-        r["runs"] += 1
-        r["findings"] += found
-        r["late"] += late
-    return sorted(acc.values(), key=lambda r: r["tool"])
-
-
 def _median(times: list[float]) -> float | None:
     try:
         return statistics.median(times) if times else None
