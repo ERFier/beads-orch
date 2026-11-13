@@ -224,12 +224,19 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
             "attempt_check_command",
             "fix_command",
             "integration_test_command",
+            "standalone_test_command",
             "gate_rerun",
         ):
             if name in repo and not isinstance(repo[name], str):
                 raise ConfigError(
                     f"orch.toml: [repos.{db}] {name} must be a string, got {repo[name]!r}"
                 )
+        every = repo.get("base_gate_every", 1)
+        if not _is_number(every, int) or every < 1:
+            raise ConfigError(
+                f"orch.toml: [repos.{db}] base_gate_every must be an integer >= 1, "
+                f"got {repo['base_gate_every']!r}"
+            )
         if "reuse_gate_results" in repo and not isinstance(repo["reuse_gate_results"], bool):
             raise ConfigError(
                 f"orch.toml: [repos.{db}] reuse_gate_results must be a boolean, "
