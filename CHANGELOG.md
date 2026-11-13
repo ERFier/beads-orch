@@ -6,6 +6,18 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.67.0] - 2026-11-13
+
+### Changed
+
+- Code reviews may report an optional per-item checklist and mark late findings; `orch metrics` shows findings and late findings per reviewer tool.
+- From round 2 on, a code review gets the previous round's findings as data; security reviews stay round-independent.
+
+### Fixed
+
+- A planned ticket waits only for the open ticket of another in-flight change that shares a path with it, not for the whole change; shared registry files (such as `docs/adr/index.md` or `size-budget.toml`) no longer create a wait unless a `Files` entry marks them moved, split, deleted or rewritten.
+
+
 ## [0.66.0] - 2026-11-13
 
 ### Added
