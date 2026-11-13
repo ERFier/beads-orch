@@ -1443,9 +1443,16 @@ def _gate(ctx: Context) -> list[Result]:
     parts: list[tuple[str, str, str]] = []
     progs: list[str] = []
     seen: set[str] = set()
+    key_labels: dict[str, list[str]] = {}
     for field in _GATE_FIELDS:
         command = repo.get(field)
-        if not isinstance(command, str) or not command or command in seen:
+        if not isinstance(command, str) or not command:
+            continue
+        if field == "standalone_test_command":
+            labeled = _first_program(command)
+            if labeled is not None:
+                key_labels.setdefault(labeled, []).append(field)
+        if command in seen:
             continue
         seen.add(command)
         prog = _first_program(command)
@@ -1493,8 +1500,9 @@ def _gate(ctx: Context) -> list[Result]:
             if rc != 0:
                 hint = f"install {prog} into the environment that gate_setup activates"
                 message = f"{prog} not found after gate_setup"
-                if prog in rule_labels:
-                    message += f" ({', '.join(rule_labels[prog])})"
+                labels = key_labels.get(prog, []) + rule_labels.get(prog, [])
+                if labels:
+                    message += f" ({', '.join(labels)})"
                 parts.append(("fail", message, hint))
             else:
                 found.append(prog)

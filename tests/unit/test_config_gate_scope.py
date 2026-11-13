@@ -222,5 +222,8 @@ def test_req751_doctor_gate_probes_standalone_test_command(monkeypatch):
     )
     ctx = doctor.Context(cfg=cfg, config_error=None, repos=("sys",), tools=(), item="sys")
     (line,) = doctor._gate(ctx)
-    assert (line.status, line.message) == ("fail", "no-such-prog-x not found after gate_setup")
+    assert (line.status, line.message) == (
+        "fail",
+        "no-such-prog-x not found after gate_setup (standalone_test_command)",
+    )
     assert "no-such-prog-x" in probed[0]
