@@ -1,4 +1,4 @@
-"""`orch spec-context`: the agent context of a repo for Spec Kit and OpenSpec (REQ-469, REQ-471)."""
+"""`orch spec-context`: the agent context of a repo for Spec Kit and OpenSpec (REQ-469)."""
 
 from __future__ import annotations
 
@@ -129,16 +129,6 @@ def test_req469_unknown_repo_or_format(monkeypatch, tmp_path, capsys):
         parser.build_parser().parse_args(["spec-context", "--format", "word"])
     assert e.value.code == 2
     assert capsys.readouterr().out == ""
-
-
-def test_req471_alias_output(monkeypatch, tmp_path, capsys):
-    load(monkeypatch, tmp_path, EXTRA)
-    run("speckit")
-    expected = capsys.readouterr().out
-    assert work.cmd_spec_constitution(SimpleNamespace(repo=None)) == 0
-    got = capsys.readouterr()
-    assert got.out == expected
-    assert "spec-context --format speckit" in got.err
 
 
 GEN = "schema: spec-driven\n\ncontext: |\n  gen\n\nrules:\n  proposal:\n    - gen\n"

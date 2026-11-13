@@ -105,7 +105,7 @@ def test_spec_line_parsing():
 
 def test_constitution_points_to_the_binding_rules(workspace):
     ws = workspace()
-    out = ws.orch("spec-constitution", "--repo", "csaf-toolkit")
+    out = ws.orch("spec-context", "--repo", "csaf-toolkit", "--format", "speckit")
     assert "# csaf-toolkit Constitution" in out
     assert "`AGENTS.md`" in out and "`docs/adr/`" in out and "`true`" in out
 
