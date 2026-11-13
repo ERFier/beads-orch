@@ -203,11 +203,16 @@ def test_member_attempt_gate_gets_changed_paths_against_the_integration_branch(w
     wrapper.write_text(
         "#!/bin/bash\n"
         'if [ "$ORCH_GATE_SCOPE" = attempt ] && [ -n "$ORCH_GATE_CHANGED" ]; then\n'
-        f'  d="{marks}/$$"; mkdir "$d"\n'
+        f'  n=$(ls "{marks}" | wc -l); d="{marks}/$((n + 1))"; mkdir "$d"\n'
         '  printf %s "$ORCH_GATE_CHANGED" > "$d/path"\n'
         '  cat "$ORCH_GATE_CHANGED" > "$d/contents"\n'
         '  if [ -n "${ORCH_GATE_REPORT+x}" ]; then echo set > "$d/report"; fi\n'
         '  echo ok > "$d/done"\n'
+        # after the first member's gate the base branch gains a commit no member touched
+        f'  if [ "$n" = 0 ]; then cd "{ws.root / REPO}" && echo b > base-only.py && '
+        "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git add base-only.py && "
+        "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t -c user.email=t@t "
+        'commit -qm "Base-only commit" || echo fail > "$d/commit-failed"; cd - >/dev/null; fi\n'
         "fi\n"
         'exec bash "$@"\n',
         encoding="utf-8",
@@ -226,23 +231,25 @@ def test_member_attempt_gate_gets_changed_paths_against_the_integration_branch(w
     text = text.replace("[general]\n", f'[general]\ngate_shell = ["{wrapper}", "-lc"]\n', 1)
     path.write_text(text, encoding="utf-8")
     add_change(ws)
-    (ws.root / REPO / "base-only.py").write_text("b\n", encoding="utf-8")
-    _git(ws, "add", "base-only.py")
-    _git(ws, "commit", "-qm", "Base-only commit")
     ws.orch("plan", "--repo", REPO, "--change", FOLDER)
     for _ in range(40):
         ws.orch("run", "--once")
-        if any((d / "done").exists() for d in marks.iterdir()):
+        if (marks / "2" / "done").exists():
             break
-    runs = sorted(d for d in marks.iterdir() if (d / "done").exists())
-    assert runs, "no attempt gate ran with ORCH_GATE_CHANGED"
-    run = runs[0]
+    assert (marks / "1" / "done").exists() and (marks / "2" / "done").exists()
+    assert not (marks / "1" / "commit-failed").exists()
+    assert "base-only.py" in _git(ws, "ls-tree", "--name-only", "develop")
+    # the second member ran on feature/<change> holding the first member's work, after develop
+    # diverged: a diff against develop would add base-only.py and the first member's paths
+    run = marks / "2"
     listed = (run / "contents").read_bytes().decode().split("\0")[:-1]  # NUL-separated
     members = _titled(ws, "Implement spec task").values()
     member_files = {x["title"].split()[-1] + ".py" for x in members}
     # exactly the member's own paths from the fake agent, never the base-only commit's file
     assert "base-only.py" not in listed
-    assert len(listed) == 2 and len(set(listed) & member_files) == 1
+    # only this member's own paths (the fake agent's file and its change marker), not the
+    # earlier member's files that a base-branch diff would add
+    assert len(listed) == 2 and len(set(listed) & member_files) == 1, listed
     assert all(x in member_files or x.startswith("fake-change-") for x in listed), listed
     assert not (run / "report").exists()
     assert not Path((run / "path").read_text(encoding="utf-8")).exists()
