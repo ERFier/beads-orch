@@ -55,7 +55,7 @@ reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; 
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1499
-reason = "recorded at ratchet start; raised by beads-orch-qhd0x: append_agent gains the findings parameter and fills the line dict it builds for the private append; aggregation is in core/reviewresult.py; raised by beads-orch-x7qd5.5: debt_windows (REQ-752) is the journal's window reader beside debt_window, which now returns its newest list, and it cannot move out of the journal's gate readers in this change"
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x (append_agent findings parameter) and beads-orch-x7qd5.5 (debt_windows, REQ-752, beside debt_window; it cannot leave the gate readers in this change)"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1237
