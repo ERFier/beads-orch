@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import specs
+from beads_orch.app import agents, specs
 from beads_orch.app.cli import main as app_cli_main
 from beads_orch.app.cli import work
 from beads_orch.app.kinds import plan as kinds_plan
@@ -372,3 +372,59 @@ def test_new_change_reusing_an_archived_name_is_in_flight_and_planned_against_ne
     ref = adapters_specs.Ref("r", "openspec/changes/x")
     gap = specs.coverage(ref, "r", {}, s, {}, view=("openspec", {"1.1": "a", "3.1": "b"}))
     assert gap.missing == ["1.1", "3.1"]  # the old record's tickets cover nothing
+
+
+def test_last_line_prefers_stderr_over_stdout():
+    assert agents._last_line("progress\n", "Failed to authenticate. API Error: 403\n") == (
+        "Failed to authenticate. API Error: 403"
+    )
+
+
+def test_last_line_falls_back_to_stdout_skipping_blank_lines():
+    assert agents._last_line("a\nb\n\n", "") == "b"
+
+
+def test_last_line_none_when_both_streams_are_empty():
+    assert agents._last_line("", None) is None
+
+
+def test_last_line_is_capped_at_200_characters():
+    assert len(agents._last_line("", "x" * 500)) == 200
+
+
+def test_last_line_replaces_non_printable_characters():
+    assert agents._last_line("", "bad\x1b[0m line\n") == "bad?[0m line"
+
+
+def _agent_run(stdout="", stderr="", timed_out=False):
+    return {
+        "res": None,
+        "returncode": 1,
+        "exc": None,
+        "timed_out": timed_out,
+        "stdout": stdout,
+        "stderr": stderr,
+        "seconds": 1.0,
+        "result_error": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("run", "detail"),
+    [
+        (_agent_run(stderr="boom: API Error 403\n"), "no result file: boom: API Error 403"),
+        (_agent_run(), "no result file"),
+    ],
+)
+def test_classify_run_agent_detail_names_last_output_line(monkeypatch, run, detail):
+    logged = []
+    monkeypatch.setattr(agents, "log", logged.append)
+    monkeypatch.setattr(agents, "C", SimpleNamespace(general={}))
+    monkeypatch.setattr(agents, "_safe_classify", lambda *a: None)
+    monkeypatch.setattr(agents, "classify_agent", lambda *a, **k: "agent")
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda db, tid: [])
+    )
+    kind, failure, got = agents._classify_run("db", "t-1", "/w", None, run)
+    assert (kind, failure, got) == ("agent", None, detail)
+    assert logged == [f"t-1: agent \u2014 {detail}"]
