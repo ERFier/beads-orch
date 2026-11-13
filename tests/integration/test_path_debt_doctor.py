@@ -74,7 +74,7 @@ def test_req742_malformed_registry_names_the_key(workspace):
         (False, "warn", JOURNAL_WARN),
     ],
 )
-def test_valid_committed_registry_warns_only_without_journal(workspace, journal, status, message):
+def test_req742_valid_registry_warns_only_without_journal(workspace, journal, status, message):
     _, repo, ctx = _ctx(workspace, journal=journal)
     _commit(repo, {REGISTRY: VALID})
     x = _line(ctx)
