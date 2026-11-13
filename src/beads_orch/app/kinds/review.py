@@ -33,6 +33,7 @@ from ...adapters.beads.bd import (
 from ...adapters.git.ops import (
     ensure_base,
 )
+from ...core import reviewresult
 from ...core.text import change_value_ok, one_line
 from ...core.units import (
     BugBatchRecord,
@@ -822,6 +823,9 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         wi.repo.unlink_review(db, rid)
         return
 
+    items = reviewresult.checklist(res)
+    if items:
+        log(f"{rid}: checklist of {len(items)} items, {sum(v != 'ok' for _, v in items)} not ok")
     findings = "\n".join(
         f"- {f}"
         if isinstance(f, str)

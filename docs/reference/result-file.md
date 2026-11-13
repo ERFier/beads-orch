@@ -23,6 +23,21 @@ An architect's result may carry one decision (ADR-0074):
 
 A result with a wrong `decision` is rejected as a failed run with the reason (`decision: …`). Without the field nothing changes. orch only validates the field and keeps the text with the ticket's commit. The record is created during the merge, before the ticket merges, and registered and closed after the merge succeeds, so a ticket awaiting review has no record yet; see [Decision records](../extending.md#decision-records-adr-0074).
 
+## `checklist` and `late` (reviews)
+
+A code review may add an optional per-item verdict before its decision, and mark late findings:
+
+```json
+{"status": "changes_requested",
+ "checklist": [{"item": "REQ-737 Name as data", "verdict": "F1"}, {"item": "src/a.py", "verdict": "ok"}],
+ "findings": [{"id": "F1", "file": "src/a.py:3", "issue": "…", "fix": "…", "late": true}]}
+```
+
+- `checklist`: optional list of `item` and `verdict` (`ok` or a finding id). Entries of another shape are ignored; a `changes_requested` without it is accepted.
+- `late`: optional boolean of a finding; `true` marks a finding that is new in a later round on code unchanged since the previous round.
+
+From round 2 on, the review prompt holds the previous round's findings of the ticket as fenced data. orch journals the number of `findings` and `late_findings` of every review run, and `orch metrics` shows them per tool (table `review findings`).
+
 ## `new_threats`
 
 A security review may report threats as strings or objects:
