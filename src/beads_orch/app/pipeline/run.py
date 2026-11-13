@@ -43,6 +43,7 @@ from ...core.units import (
     PipelineRunRecord,
     ProposalRecord,
     ReleaseRunRecord,
+    RestartMark,
     RunHold,
     RunRequest,
     RunState,
@@ -1582,6 +1583,23 @@ def note_start(s) -> None:
             changed = True
     if changed:
         save_state(s)
+
+
+def restart_pending(s) -> list[tuple[Kind, str, RestartMark]]:
+    """The repos whose run waits for a restart: (kind, repo, the mark), for `orch status`."""
+    out: list[tuple[Kind, str, RestartMark]] = []
+    for kind in KINDS:
+        for db in run_dbs(s, kind.unit):
+            rec = _run(s, db, kind)
+            if rec.restart is not None:
+                out.append((kind, db, rec.restart))
+    return out
+
+
+def restart_pending_text(db: str, mark: RestartMark, installed: str) -> str:
+    """One line of `orch status` for a restart that waits: the old and the installed version."""
+    old = mark.version or "unknown"
+    return f"{db}: restart pending since {mark.at}, running {old}, installed {installed}"
 
 
 def restart_cancelled(s, db: str, kind: Kind = CHANGE) -> None:
