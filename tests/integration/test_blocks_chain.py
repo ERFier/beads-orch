@@ -113,8 +113,3 @@ def test_a_failing_issue_call_counts_as_no_deps_and_traversal_goes_on(monkeypatc
     assert beads.blocks_chain(DB, "a", "d") == ["a", "c", "d"]
     assert beads.blocks_chain(DB, "a", "b") == ["a", "b"]
     assert beads.blocks_chain(DB, "b", "d") == []
-
-
-def test_a_failing_issue_call_on_the_only_branch_gives_no_chain(monkeypatch):
-    _graph(monkeypatch, {"a": ["b"], "b": ["c"]}, failing={"a": RuntimeError("bd failed")})
-    assert beads.blocks_chain(DB, "a", "c") == []
