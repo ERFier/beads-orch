@@ -791,13 +791,13 @@ class Config:
     layers: Loaded | None = None  # set by load()
     tmp_root: Path | None = None  # set by load(); None: per-run dirs go to the system temp dir
 
-    def load(self, path: Path) -> Config:
+    def load(self, path: Path, machine: bool = True) -> Config:
         from . import layers  # lazily: confkeys imports this module
 
         path = Path(path).resolve()
         self._mtime_ns = path.stat().st_mtime_ns
         try:
-            loaded = layers.load_layers(path)
+            loaded = layers.load_layers(path, machine=machine)
         except layers.LayerError as e:
             raise ConfigError(str(e)) from None
         data = loaded.merged.data
