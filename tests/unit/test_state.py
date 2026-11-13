@@ -1368,9 +1368,6 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
         "beads_orch.app.kinds.review.git", lambda *a, **k: SimpleNamespace(returncode=1)
     )
     monkeypatch.setattr(
-        "beads_orch.app.kinds.plan.git", lambda *a, **k: SimpleNamespace(returncode=1)
-    )
-    monkeypatch.setattr(
         "beads_orch.app.kinds.summary.git", lambda *a, **k: SimpleNamespace(returncode=1)
     )
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch.platform import schedule
-from beads_orch.platform.config import Config
+from beads_orch.platform.config import Config, ConfigError
 from beads_orch.platform.layers import load_layers
 from tests.conftest import CONFIG, roles_toml
 from tests.unit.test_schedule import EXAMPLE
@@ -96,3 +96,17 @@ def test_empty_override_counts_as_unset_for_both_files() -> None:
     env = {"ORCH_USER_CONFIG": "", "ORCH_MACHINE_CONFIG": "", "XDG_CONFIG_HOME": "/xdg"}
     assert user_path(env, windows=False) == Path("/xdg/orch/user.toml")
     assert schedule.settings_path(env, windows=False) == Path("/xdg/orch/machine.toml")
+
+
+@pytest.mark.parametrize("kind", ["invalid", "directory"])
+def test_agent_channel_load_ignores_a_broken_machine_file(
+    tmp_path: Path, monkeypatch, kind: str
+) -> None:
+    orch, path = _setup(tmp_path, monkeypatch, "not [valid toml" if kind == "invalid" else None)
+    if kind == "directory":
+        path.mkdir()
+    with pytest.raises(ConfigError):
+        Config().load(orch)
+    loaded = load_layers(orch, machine=False)
+    assert loaded.machine_raw is None and loaded.machine_path is None
+    assert Config().load(orch, machine=False).layers is not None

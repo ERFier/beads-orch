@@ -5,6 +5,7 @@ Moved from `kinds` in legacy-dissolution P2-10; shared helpers are in `common`.
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -33,6 +34,8 @@ from ...adapters.beads.bd import (
 from ...adapters.git.ops import (
     ensure_base,
 )
+from ...core import reviewresult
+from ...core.reviewresult import earlier_findings_text
 from ...core.text import change_value_ok, one_line
 from ...core.units import (
     BugBatchRecord,
@@ -128,8 +131,9 @@ def _review_parts(
     merge_resolution: str = "",
     snap=None,
     run_time: frozenset[str] = frozenset(),
+    security: bool = False,
 ) -> list[Part]:
-    """The unfitted parts of a review prompt."""
+    """The unfitted parts of a review prompt; a security review gets no earlier findings."""
     parts = render_parts(
         rc,
         db,
@@ -146,6 +150,13 @@ def _review_parts(
     ctx = ticket_context_parts(db, impl, {}, replanned=bool(st_impl.get("replans")))
     parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
     parts.extend(ctx[1:])
+    # only the code review gets the history; a security review stays round-independent (ADR-0178)
+    earlier = "" if security else earlier_findings_text(st_impl)
+    if earlier:
+        # the heading, commit and instructions are never cut; only the fenced data is budgeted
+        head, body = re.split(r"\n(?=`{3})", earlier, maxsplit=1)
+        parts.append(Part("earlier review instructions", "earlier-attempt", f"\n\n{head}\n"))
+        parts.append(Part("earlier review findings (state.json)", "findings", body))
     if merge_resolution:
         parts.append(Part("merge resolution", "merge-resolution", f"\n\n{merge_resolution}"))
     return parts
@@ -166,6 +177,7 @@ def review_prompt_parts(
     merge_resolution: str = "",
     snap=None,
     tool: str | None = None,
+    security: bool = False,
 ) -> Any:
     """The parts of a review prompt; fitted to the budget of `tool` when one is given."""
     parts = _review_parts(
@@ -181,6 +193,7 @@ def review_prompt_parts(
         path=path,
         merge_resolution=merge_resolution,
         snap=snap,
+        security=security,
     )
     return _fit(db, tid, tool, parts)
 
@@ -199,12 +212,14 @@ def review_prompt(
     path,
     merge_resolution: str = "",
     snap=None,
+    security: bool = False,
 ) -> str:
-    """Build the prompt of a review run, identically in every round.
+    """Build the prompt of a review run.
 
-    Of the implementer's state this reads only ``gate_result(st_impl)``; the
-    ticket context gets an empty state, so findings, history and counts never
-    reach the reviewer (ADR-0036). `merge_resolution` is the `## Merge resolution` section of a
+    Of the implementer's state this reads ``gate_result(st_impl)`` and, unless `security`, from
+    round 2 on the previous round's findings as fenced data (`earlier_findings_text`); the ticket
+    context gets an empty state, so history and counts never reach the reviewer (ADR-0036,
+    amended by ADR-0178). `merge_resolution` is the `## Merge resolution` section of a
     resolution ticket (ADR-0038), appended when not empty.
     """
     parts = _review_parts(
@@ -220,6 +235,7 @@ def review_prompt(
         path=path,
         merge_resolution=merge_resolution,
         snap=snap,
+        security=security,
     )
     return "".join(p.text for p in parts)
 
@@ -657,6 +673,8 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     wi.flush()
     path = str(worktree_path)
+    default_role = confkeys.default("general.security_review_role")
+    is_security = role == C.general.get("security_review_role", default_role)
     avoid = review_avoid_family(s, db, rc, tid)
     floor = review_floor(s, db, rc, tid)
     if pick_tool(s, db, rid, rc, avoid_family=avoid, floor=floor) is None:
@@ -682,6 +700,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
                     merge_resolution="",
                     snap=C.snap,
                     run_time=_run_time(),
+                    security=is_security,
                 ),
                 avoid_family=avoid,
                 floor=floor,
@@ -734,6 +753,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
             snap=C.snap,
             run_time=_run_time(),
+            security=is_security,
         ),
         avoid_family=avoid,
         floor=floor,
@@ -762,6 +782,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
             snap=snap,
             tool=tool,
+            security=is_security,
         )
         if fitted.over:
             _reset_checkout(path)
@@ -814,6 +835,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             notes_append(db, rid, note)
         except Exception as e:  # noqa: BLE001 - a failing note never stops the review
             log(f"{rid}: could not note the review tool: {e}")
+    _log_checklist(rid, res)  # for every decision, approvals included
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
@@ -831,6 +853,10 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     bd_close(db, rid, "Changes requested")
     st_impl.pop("review_tool", None)
     st_impl["findings"] = findings
+    st_impl["review_findings"] = findings  # `findings` is cleared when the implementer is done
+    head = git("rev-parse", "HEAD", cwd=path, check=False)
+    ok = head is not None and head.returncode == 0
+    st_impl["findings_commit"] = head.stdout.strip() if ok else None
     impl_role = role_of(impl) or ""
     flags = _escalation_flags(C.roles.get(impl_role, {}))
     why = "too many review rounds"
@@ -841,6 +867,12 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         role=impl_role, rc=C.roles.get(impl_role, {}), why=why, reason=stop,
     )  # fmt: skip
     wi.repo.unlink_review(db, rid)
+
+
+def _log_checklist(rid, res) -> None:
+    items = reviewresult.checklist(res)
+    if items:
+        log(f"{rid}: checklist of {len(items)} items, {sum(v != 'ok' for _, v in items)} not ok")
 
 
 # The effects of the review path's edges (REQ-664): the code that chose the outcome passes what an

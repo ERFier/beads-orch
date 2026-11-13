@@ -581,21 +581,23 @@ def _merge_into_calls(src):
 
 
 @pytest.mark.req("REQ-166")
-def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypatch):  # noqa: F811
+def test_req166_e_change_merge_carries_no_trailer_even_with_an_epic_review_tool(
+    change_env, rtools, monkeypatch
+):  # noqa: F811
     e = change_env
     monkeypatch.setattr(gitops.C, "tools", rtools, raising=False)
     _set_review_tool(e.s, "db", "epic", "rev")
     seen = []
 
     def spy(real, branch, target, **kw):
-        seen.append(set(kw) - {"allowed"})
+        seen.append(kw.get("trailers"))
         return real.merge_into(branch, target, **kw)
 
     patch_vcs(monkeypatch, merge_into=spy)
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
-    assert seen == [{"trailers"}]
+    assert seen == [()]
     msg = g(e.repo, "log", "-1", "--format=%B", "develop")
-    assert "Reviewed-by: " in msg
+    assert "Reviewed-by" not in msg
 
 
 @pytest.mark.req("REQ-166")

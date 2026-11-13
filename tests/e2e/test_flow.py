@@ -4074,7 +4074,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 58 (was 50): beads-orch-s624l.8, the merge transition saves each merged ticket's record
     # (REQ-585: history line and new version) via tickets.commit -> shared.write ->
     # beads.set_metadata, two bd show per ticket merge (4 merges)
-    assert names.count("show") <= 59, names.count("show")  # was 58; psvkl.4 plan-hold parent
+    assert names.count("show") <= 67, names.count("show")  # was 59: 6w797.4 fresh epilogue reads
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
@@ -4668,6 +4668,9 @@ def test_plan_ticket_waits_for_an_in_flight_change_over_the_same_files(workspace
     kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
     assert len(kids) == 1
     shown = ws.bd(repo, "show", kids[0]["id"])[0]
-    assert flying in json.dumps(shown.get("dependencies") or [])
+    dep_ids = {d.get("depends_on_id") or d.get("id") for d in shown.get("dependencies") or []}
+    assert member in dep_ids
+    assert flying not in dep_ids
     console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
     assert f"{kids[0]['id']}: waits for in-flight change {flying}" in console
+    assert "shares src/beads_orch/gitops.py" in console
