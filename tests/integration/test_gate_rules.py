@@ -270,11 +270,14 @@ def test_req323_no_rules(env):
         scripts.append((command, k.get("check", "")))
         return real(db, path, setup, command, *a, **k)
 
+    real_diff = gate_adapter.changed_paths
+
     def no_diff(*a, **k):
-        raise AssertionError("git diff ran without rules")
+        if not k.get("direct"):  # the attempt gate's direct diff is allowed (ADR-0175 D5)
+            raise AssertionError("git diff ran without rules")
+        return real_diff(*a, **k)
 
     env.mp.setattr(gate_adapter, "stage_run", spy)
-    real_diff = gate_adapter.changed_paths
     env.mp.setattr(gate_adapter, "changed_paths", no_diff)
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     i = {"id": "t2", "description": ""}
