@@ -265,7 +265,7 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
     beads._metadata_support.clear()
 
 
-def _drive(ws, monkeypatch, kind, tid, res):
+def _drive(ws, monkeypatch, kind, tid, res, *, s=None, on_close=None):
     """Run `_process_meta` for ticket `tid` with a canned agent result (orch's own plan/replan path)."""
     ran = []
     monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "fake")
@@ -355,12 +355,13 @@ def _drive(ws, monkeypatch, kind, tid, res):
         "beads_orch.app.kinds.review.bd_close", lambda db, t, *a, **k: closed.append(t)
     )
     monkeypatch.setattr(
-        "beads_orch.app.kinds.plan.bd_close", lambda db, t, *a, **k: closed.append(t)
+        "beads_orch.app.kinds.plan.bd_close",
+        lambda db, t, *a, **k: (closed.append(t), on_close and on_close(t))[0],
     )
     monkeypatch.setattr(
         "beads_orch.app.kinds.rank.bd_close", lambda db, t, *a, **k: closed.append(t)
     )
-    s = {"tickets": {}, "index": {}, "paused": {}}
+    s = s if s is not None else {"tickets": {}, "index": {}, "paused": {}}
     kinds_plan._process_meta(DB, ws.bd(DB, "show", tid)[0], kind, {"kind": kind}, s, kind)
     assert len(ran) == 1
     ws.state = s
@@ -426,3 +427,178 @@ def test_req521_plan_without_spec_opens_the_mini_change_of_its_epic(
     res = {"created": ([epic] if listed_epic else []) + subs}
     assert _drive(ws, monkeypatch, "plan", run, res) == [run]
     assert list(ws.state.get("specs", {})) == ([f"{DB}:replan/{epic}"] if keys else [])
+
+
+def _hold(run, parent_anchor, since="2020-01-01T00:00:00Z"):
+    return {f"{DB}:{run}": {"db": DB, "tid": run, "since": since, "anchors": parent_anchor}}
+
+
+def _persist(state):
+    """Make the holds and runs of `state` the ones on disk (dispatch reads them from there)."""
+    from beads_orch.store.state import load_state, save_state
+
+    disk = load_state()
+    for section in ("plan_holds", "runs"):
+        disk[section] = dict(state.get(section) or {})
+    save_state(disk)
+
+
+def _queued(ids, state, snapshot=None):
+    from beads_orch.adapters.beads.bd import open_issues, ready
+    from beads_orch.app.loop import order
+
+    if state is not None:
+        _persist(state)
+    state = state if snapshot is None else snapshot
+
+    rows = [r for r in ready(DB) if r["id"] in ids]
+    got = order.dispatchable(
+        DB, rows, frozenset(), None, state, lambda: open_issues(DB), quiet=True
+    )
+    return sorted(c.issue["id"] for c in got)
+
+
+@pytest.mark.parametrize("replan", [False, True])
+def test_tickets_of_a_running_plan_wait_for_plan_done(env, replan):
+    """A ticket a plan or replan created is not dispatchable while the run's hold exists and is
+    once orch wrote its dependency and test command and removed the hold (psvkl)."""
+    from beads_orch.store.state import add_plan_hold, remove_plan_hold
+
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    other = _create(ws, "Earlier change", "-l", "role:impl-simple")
+    run = _create(ws, "Run", "-l", f"role:{'replan' if replan else 'plan'}", "--parent", epic)
+    ws.bd(DB, "update", run, "--status", "in_progress")
+    state: dict = {}
+    anchors = [run] if replan else [run, epic]
+    add_plan_hold(state, DB, run, "2020-01-01T00:00:00Z", anchors)
+    parent = run if replan else epic
+    kid = _create(ws, "Created by the run", "-l", "role:impl-simple", "--parent", parent)
+    assert _queued([kid], state) == []
+    ws.bd(DB, "dep", "add", kid, other)
+    kinds_plan._write_test_commands(DB, run, {"test_commands": {kid: "pytest -q"}}, {kid})
+    ws.bd(DB, "close", other, "--reason", "x")
+    remove_plan_hold(state, DB, run)
+    assert _meta(ws, kid) == "pytest -q"
+    assert _queued([kid], state) == [kid]
+
+
+def test_a_closed_plan_ticket_with_its_run_entry_still_holds_its_children(env):
+    """bd_close inside the processor must not release the hold before the result is saved."""
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    ws.bd(DB, "close", run, "--reason", "Planned")
+    state = {
+        "plan_holds": _hold(run, [run, epic]),
+        "runs": {"job": {"kind": "ticket", "db": DB, "tid": run}},
+    }
+    assert _queued([kid], state) == []
+    state["runs"] = {}  # abandoned: the hold lapses
+    assert _queued([kid], state) == [kid]
+
+
+def test_a_hold_of_a_deferred_run_ticket_without_runs_entry_lapses(env):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    ws.bd(DB, "update", run, "--status", "deferred")
+    assert _queued([kid], {"plan_holds": _hold(run, [run, epic])}) == [kid]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_an_unrelated_ticket_is_never_held_by_a_plan(env, failed):
+    """Only descendants of the anchors wait; the plan's own child does."""
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    if failed:  # a failed attempt: ticket open with needs-human, hold kept
+        ws.bd(DB, "update", run, "--add-label", "needs-human")
+    else:
+        ws.bd(DB, "update", run, "--status", "in_progress")
+    kid = _create(ws, "Plan child", "-l", "role:impl-simple", "--parent", epic)
+    free = _create(ws, "Unrelated", "-l", "role:impl-simple")
+    state = {"plan_holds": _hold(run, [run, epic])}
+    assert _queued([kid, free], state) == [free]
+
+
+def test_a_plan_hold_saved_after_the_snapshot_is_honoured_and_retry_keeps_since(env):
+    from beads_orch.store.state import add_plan_hold, load_state, save_state
+
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    stale = load_state()
+    s = load_state()
+    add_plan_hold(s, DB, run, "2020-01-01T00:00:00Z", [run, epic])
+    save_state(s)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    assert _queued([kid], None, stale) == []
+    add_plan_hold(s, DB, run, "2030-01-01T00:00:00Z", [run, epic])
+    assert [h["since"] for h in s["plan_holds"].values()] == ["2020-01-01T00:00:00Z"]
+
+
+def test_a_stale_snapshot_does_not_resurrect_a_hold_or_run_removed_on_disk(env):
+    """Lapse and release use the state on disk, not the caller's older snapshot."""
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    ws.bd(DB, "close", run, "--reason", "Planned")  # closed plan: only its run keeps the hold
+    stale = {
+        "plan_holds": _hold(run, [run, epic]),
+        "runs": {"job": {"kind": "ticket", "db": DB, "tid": run}},
+    }
+    assert _queued([kid], {"plan_holds": _hold(run, [run, epic])}, stale) == [kid]  # lapsed
+    # a completed replan stays open: its hold was removed on disk, the snapshot still has it
+    replan = _create(ws, "Replan", "-l", "role:replan")
+    kid2 = _create(ws, "Replan child", "-l", "role:impl-simple", "--parent", replan)
+    stale = {"plan_holds": _hold(replan, [replan]), "runs": {}}
+    assert _queued([kid2], {}, stale) == [kid2]
+
+
+@pytest.mark.parametrize("replan", [False, True])
+def test_the_hold_lives_from_job_start_until_the_result_is_saved(env, monkeypatch, replan):
+    """Drive the real job and processor: the hold is on disk before the agent runs, still holds
+    the child after the plan was closed, and goes only with the job's final save."""
+    from beads_orch.app.loop import jobs
+    from beads_orch.store.state import load_state, plan_holds
+
+    ws = env
+    kind = "replan" if replan else "plan"
+    assert C.roles[kind]["kind"] == kind
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Run", "-l", f"role:{kind}", "--parent", epic)
+    kid = _create(ws, "Child", "-l", "role:impl-simple", "--parent", run if replan else epic)
+    seen: dict[str, object] = {}
+
+    def held():
+        return [e["tid"] for e in plan_holds(load_state())]
+
+    def proc(db, i, role, rc, s):
+        seen["start"] = held()
+        seen["child_at_start"] = _queued([kid], load_state())
+        _drive(ws, monkeypatch, kind, run, {"created": [kid]}, s=s, on_close=on_close)
+
+    def on_close(_tid):
+        seen["after_close"] = held()
+        seen["child_after_close"] = _queued([kid], load_state())
+
+    real_log = kinds_plan.log
+
+    def log(msg):
+        if "done, created" in msg:  # the processor's last line, before the job's final save
+            seen["before_final_save"] = held()
+        real_log(msg)
+
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", log)
+    monkeypatch.setitem(jobs.KINDS, kind, proc)
+    jobs._run_ticket_job(DB, ws.bd(DB, "show", run)[0], kind, "job-1")
+    assert seen["start"] == [run] and seen["child_at_start"] == []
+    assert seen["before_final_save"] == [run]
+    if not replan:
+        assert seen["after_close"] == [run] and seen["child_after_close"] == []
+    assert held() == []
+    assert _queued([kid], load_state()) == [kid]

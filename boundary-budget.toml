@@ -1,0 +1,721 @@
+roots = ["src"]
+
+[[allow]]
+module = "beads_orch.adapters.gate"
+owner = "beads_orch.adapters.git.ops"
+names = ["_head"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.adapters.gatebackends"
+owner = "beads_orch.adapters.gate"
+names = ["_collection_failure", "_gate_test_ids"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.adapters.git"
+owner = "beads_orch.adapters.git.ops"
+names = ["_base_merge_on", "_change_worktree", "_head"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.adapters.git"
+owner = "beads_orch.platform.config"
+names = ["_bad_chars"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.adapters.specs"
+owner = "beads_orch.adapters.gatebackends"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.admission"
+owner = "beads_orch.store.runs"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.agents"
+owner = "beads_orch.adapters.agents"
+names = ["_check_install", "_engine_snapshot", "_engine_sweep", "_journal_run", "_safe_classify", "_starting", "_strategy_env", "_tool_available"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.approval"
+owner = "beads_orch.core.approval"
+names = ["_OBJECT_ID", "_count", "_from_entry", "_in_dir", "_is_code", "_is_manifest", "_is_test", "_norm_dir", "_numstat", "_plain", "_seen", "_valid"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.archive"
+owner = "beads_orch.app.changeflow"
+names = ["_read"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.archreview"
+owner = "beads_orch.platform.statelock"
+names = ["_read_state_doc", "_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.candidates"
+owner = "beads_orch.core.candidates"
+names = ["_BATCH_LABEL", "_Done", "_Failed", "_Skip", "_affects_of", "_blocked_by", "_bug_diff", "_capped", "_cut_value", "_files_of", "_footer", "_int_or_none", "_json", "_mark_index", "_pin_index", "_short_part", "_short_previous", "_short_rows", "_size", "_state", "_state_line", "_str_or_none", "_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.changeflow"
+owner = "beads_orch.app.ticketflow"
+names = ["_NoEffect", "_where"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.approve"
+owner = "beads_orch.app.cli.questions"
+names = ["_plain", "_question_dicts"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.candidates"
+owner = "beads_orch.app.candidates"
+names = ["_expedited", "_s"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.checks"
+owner = "beads_orch.app.cli.common"
+names = ["_STATUS_OF_OUTCOME"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.checks"
+owner = "beads_orch.app.doctor"
+names = ["_clean"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.checks"
+owner = "beads_orch.app.gitops"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.control"
+owner = "beads_orch.app.cli.candidates"
+names = ["_note_unranked"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.control"
+owner = "beads_orch.app.gitops"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.main"
+owner = "beads_orch.app.cli.parser"
+names = ["_complete_on_tab"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.metrics"
+owner = "beads_orch.app.cli.common"
+names = ["_CSV_HEAD", "_DEBT_HEAD", "_METRIC_HEAD"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.metrics"
+owner = "beads_orch.platform.journal"
+names = ["_HOST_RE"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.parser"
+owner = "beads_orch.app.candidates"
+names = ["_expedited", "_hk_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.parser"
+owner = "beads_orch.app.cli.common"
+names = ["_COMPLETION_VALUE"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.parser"
+owner = "beads_orch.app.cli.control"
+names = ["_marks"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.parser"
+owner = "beads_orch.app.cli.pipeline"
+names = ["_run_view"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.pipeline"
+owner = "beads_orch.app.cli.common"
+names = ["_PL_REQ_KEYS", "_RL_REQ_KEYS"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.pipeline"
+owner = "beads_orch.app.cli.control"
+names = ["_check_ticket_id"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.setup"
+owner = "beads_orch.app.cli.common"
+names = ["_DECISION_SOURCES", "_SPEC_GLOB_DIR"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.show"
+owner = "beads_orch.app.cli.control"
+names = ["_check_ticket_id"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.show"
+owner = "beads_orch.app.cli.questions"
+names = ["_plain"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.show"
+owner = "beads_orch.app.kinds.common"
+names = ["_session_tool"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.status"
+owner = "beads_orch.app.cli.approve"
+names = ["_approved_text", "_marker_text", "_request_lines"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.status"
+owner = "beads_orch.app.cli.common"
+names = ["_ACTIVITY_MAX_DEPTH", "_LOG_TAIL"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.status"
+owner = "beads_orch.app.cli.pipeline"
+names = ["_pl_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.status"
+owner = "beads_orch.app.cli.questions"
+names = ["_question_dicts", "_triaged_answered"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.status"
+owner = "beads_orch.app.loop.order"
+names = ["_until_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.cli.status"
+owner = "beads_orch.app.loop.recovery"
+names = ["_claimed_in_progress", "_orphaned_in_progress"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.debt"
+owner = "beads_orch.app.gitops"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.debt"
+owner = "beads_orch.platform.journal"
+names = ["_budget_pick"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.debt"
+owner = "beads_orch.platform.statelock"
+names = ["_read_state_doc", "_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.decisions"
+owner = "beads_orch.core.decisions"
+names = ["_DATE_RE", "_id_ok", "_list_of", "_title"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.decisions"
+owner = "beads_orch.store.decisions"
+names = ["_LINE_TEXT_MAX", "_SHA_RE", "_TEXT_MAX", "_today"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.doctor"
+owner = "beads_orch.adapters.git.ops"
+names = ["_tree_file"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.doctor"
+owner = "beads_orch.platform.journal"
+names = ["_rule_gate"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.flowdef"
+owner = "beads_orch.core.flowdef"
+names = ["_RELEASE_GUARDS"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.gate"
+owner = "beads_orch.platform.layers"
+names = ["_get"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.gate"
+owner = "beads_orch.store.tickets"
+names = ["_thaw"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.gitops"
+owner = "beads_orch.adapters.gatebackends"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.gitops"
+owner = "beads_orch.adapters.git.ops"
+names = ["_base_merge_on", "_base_moved_since", "_change_worktree", "_common_git_dir", "_head", "_tree_file"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.gitops"
+owner = "beads_orch.app.approval"
+names = ["_to_entry"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.gitops"
+owner = "beads_orch.core.approval"
+names = ["_OBJECT_ID"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.answer"
+owner = "beads_orch.app.kinds.common"
+names = ["_choose_for", "_fit", "_prompt_info", "_questions", "_refused_over", "_run_time"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.answer"
+owner = "beads_orch.app.kinds.plan"
+names = ["_answer_depends_on"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.common"
+owner = "beads_orch.adapters.specs"
+names = ["_review_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.common"
+owner = "beads_orch.platform.config"
+names = ["_AR_TARGET"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.common"
+owner = "beads_orch.store.tickets"
+names = ["_thaw"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.plan"
+owner = "beads_orch.app.kinds.common"
+names = ["_choose_for", "_drop_worktree", "_fit", "_prompt_info", "_questions", "_refused_over", "_run_time", "_scope_paths", "_scope_sections", "_work"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.rank"
+owner = "beads_orch.app.kinds.common"
+names = ["_select_tool", "_work"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.review"
+owner = "beads_orch.adapters.beads.bd"
+names = ["_fresh_reads"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.review"
+owner = "beads_orch.app.kinds.common"
+names = ["_FX", "_change_review_due", "_choose_for", "_escalation_flags", "_fit", "_over_why", "_prompt_info", "_reset_checkout", "_run_time", "_stop_human", "_work"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.review"
+owner = "beads_orch.app.kinds.work"
+names = ["_decide_approval", "_fx_escalate"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.review"
+owner = "beads_orch.platform.config"
+names = ["_bad_chars"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.summary"
+owner = "beads_orch.core.approval"
+names = ["_OBJECT_ID"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.summary"
+owner = "beads_orch.store.tickets"
+names = ["_thaw"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.work"
+owner = "beads_orch.adapters.git.ops"
+names = ["_head"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.kinds.work"
+owner = "beads_orch.app.kinds.common"
+names = ["_FX", "_Work", "_arch_target", "_choose_for", "_drop_worktree", "_fire", "_fit", "_over_why", "_prompt_info", "_questions", "_restore_review_worktree", "_review_changed", "_review_role_for", "_run_time", "_stop_human", "_store_structural_debt", "_work"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.housekeeping"
+owner = "beads_orch.app.loop.common"
+names = ["_DRAIN_SEEN", "_SLOW_QUESTIONS", "_WAITING"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.housekeeping"
+owner = "beads_orch.app.loop.order"
+names = ["_dispatch_until_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.housekeeping"
+owner = "beads_orch.core.approval"
+names = ["_plain"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.housekeeping"
+owner = "beads_orch.platform.statelock"
+names = ["_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.jobs"
+owner = "beads_orch.app.loop.housekeeping"
+names = ["_summarize_waiting"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.jobs"
+owner = "beads_orch.app.loop.merges"
+names = ["_merge_queue"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.merges"
+owner = "beads_orch.app.loop.common"
+names = ["_MERGE_BLOCKED"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.order"
+owner = "beads_orch.app.loop.common"
+names = ["_CHANGE_HELD", "_HELD", "_NO_PROGRAM", "_SLOT_WAIT", "_TARGET_RED", "_WAITING"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.order"
+owner = "beads_orch.core.dispatch"
+names = ["_valid_mark"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.recovery"
+owner = "beads_orch.app.loop.common"
+names = ["_LOCK_OFFSET"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.recovery"
+owner = "beads_orch.app.loop.jobs"
+names = ["_kind_arg"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.recovery"
+owner = "beads_orch.app.loop.order"
+names = ["_full"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.run"
+owner = "beads_orch.app.loop.housekeeping"
+names = ["_bd_calls_tick", "_drain_pass", "_expire_pauses", "_flush_bd_calls", "_log_dispatch_hold", "_rank_triggers", "_run_bd_gc", "_sweep_temp"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.run"
+owner = "beads_orch.app.loop.jobs"
+names = ["_apply_flags", "_file_follow_ups", "_run_merge_job", "_run_pipeline_job", "_run_summary_job", "_run_ticket_fn"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.run"
+owner = "beads_orch.app.loop.merges"
+names = ["_merge_queues", "_sync_review_requests"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.run"
+owner = "beads_orch.app.loop.order"
+names = ["_prune_expedited", "_until_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.loop.run"
+owner = "beads_orch.app.loop.recovery"
+names = ["_acquire_lock", "_claimed_in_progress", "_exec_restart", "_interrupted_tickets", "_orphaned_in_progress", "_progress_mark", "_recover_review", "_unchanged"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.merge"
+owner = "beads_orch.adapters.specs"
+names = ["_existing_archive_ticket"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.merge"
+owner = "beads_orch.app.gitops"
+names = ["_apply", "_conflict_of", "_prepare_decision", "_proposal_coverage", "_proposal_outside", "_record_at", "_stored_branch", "_ticket", "_ticket_of", "_worktree_of"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.merge"
+owner = "beads_orch.app.pipeline.release"
+names = ["_diff_violation", "_fail", "_is_ancestor", "_keep_release", "_merge_base_into_release", "_moved", "_rb_movable", "_towncrier_paths"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.merge"
+owner = "beads_orch.app.pipeline.run"
+names = ["_rev", "_save"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.human"
+owner = "beads_orch.app.pipeline.run"
+names = ["_close_needs_confirm", "_closed_at", "_timeout"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.propose"
+owner = "beads_orch.app.candidates"
+names = ["_bug_row", "_live_bug"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.propose"
+owner = "beads_orch.app.pipeline.run"
+names = ["_Parked", "_advance_run", "_begin", "_drained", "_id_or_none", "_info", "_mark_rank", "_prune_in_flight", "_run_closed", "_step_event"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.propose"
+owner = "beads_orch.core.candidates"
+names = ["_Skip"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.release"
+owner = "beads_orch.app.pipeline.human"
+names = ["_RELEASE_TAG_RE"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.release"
+owner = "beads_orch.app.pipeline.run"
+names = ["_ARCHIVE", "_COMMIT_RE", "_chore_prefix", "_command_event", "_id_or_none", "_record", "_release_state_ok", "_released_changes", "_rev", "_run_event", "_save", "_timeout"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.release"
+owner = "beads_orch.platform.statelock"
+names = ["_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.run"
+owner = "beads_orch.app.gitops"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.pipeline.run"
+owner = "beads_orch.platform.statelock"
+names = ["_read_state_doc"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.propagation"
+owner = "beads_orch.platform.statelock"
+names = ["_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.reactions"
+owner = "beads_orch.platform.statelock"
+names = ["_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.readmodel"
+owner = "beads_orch.app.gitops"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.readmodel"
+owner = "beads_orch.app.loop.order"
+names = ["_until_text"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.reviewreq"
+owner = "beads_orch.adapters.reviewreq"
+names = ["_baseline", "_fail", "_sha"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.reviewreq"
+owner = "beads_orch.core.approval"
+names = ["_plain"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.shared"
+owner = "beads_orch.store.shared"
+names = ["_COUNTERS", "_branch_ok", "_is_int", "_last_written", "_logged", "_retry", "_unsupported"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.shared"
+owner = "beads_orch.store.tickets"
+names = ["_thaw"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.sizedebt"
+owner = "beads_orch.adapters.git.ops"
+names = ["_tree_file"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.specs"
+owner = "beads_orch.adapters.beads.bd"
+names = ["_fresh_reads"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.specs"
+owner = "beads_orch.adapters.specs"
+names = ["_MergeUnit", "_archive_ticket", "_branch", "_delta_section", "_existing_archive_ticket", "_folder_texts", "_format_of", "_int", "_late_children", "_review_state", "_review_ticket", "_security_role"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.specs"
+owner = "beads_orch.app.gitops"
+names = ["_ID_OK"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.app.specs"
+owner = "beads_orch.app.merge"
+names = ["_fx_change_ready"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.platform.hooks"
+owner = "beads_orch.platform.config"
+names = ["_check_review_providers"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.platform.hooks"
+owner = "beads_orch.platform.feature_registry"
+names = ["_FEATURE_MODULES"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.platform.layers"
+owner = "beads_orch.platform.config"
+names = ["_check_approval", "_check_candidates", "_check_conflict_role", "_check_gate_backends", "_check_gate_keys", "_check_gate_rules", "_check_gate_target", "_check_general", "_check_pipelines", "_check_test_budget"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.platform.layers"
+owner = "beads_orch.platform.confkeys"
+names = ["_matches"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.store.decisions"
+owner = "beads_orch.core.decisions"
+names = ["_day_ok", "_id_ok"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.store.outbox"
+owner = "beads_orch.platform.statelock"
+names = ["_read_state_doc", "_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.store.ranking"
+owner = "beads_orch.core.candidates"
+names = ["_batches", "_bug_batches", "_housekeeping", "_id_or_none", "_open", "_overlaps", "_pins", "_previous", "_shown", "_str_or_none", "_triage"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.store.shared"
+owner = "beads_orch.store.tickets"
+names = ["_thaw"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.store.state"
+owner = "beads_orch.platform.statelock"
+names = ["_read_state_doc", "_rewrite_state"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
+
+[[allow]]
+module = "beads_orch.store.tickets"
+owner = "beads_orch.store._fields"
+names = ["_LOGGED"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"

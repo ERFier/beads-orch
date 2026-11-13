@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-12 · Amends ADR-0007 Decision 2 (where `orch-agent result` writes) and Decision 4 (the refused command set) · Builds on ADR-0001 (extension points), ADR-0004 (stdlib only), ADR-0006 (loop safeguards), ADR-0007 (agent confinement)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0016](0016-tool-lists-and-codex.md) (D4): ticket waits only when every listed tool's provider is paused; [ADR-0017](0017-result-path-in-the-prompt.md) (D3, D5): result path is also $RESULT_PATH and {path} in rerun messages.
+
 ## Context
 
 orch treats almost every agent run that ends without a usable result as a failed attempt. `agents.run_agent` builds the command from `C.tools[tool]["cmd"]` with `{prompt}` filled in (plus `add_dir_flag` per reference directory), runs it once through `util.sh` with the scrubbed environment (ADR-0007 Decision 3) and `ORCH_DB`, `ORCH_TICKET`, `ORCH_AGENT_CONFIG` and `ORCH_RUN_ID`, restores the ticket, checks the install, then reads and deletes `<cwd>/.orch-result.json`. It returns `(ok, res, meta)`; `meta["kind"]` comes from `failures.classify_agent(exc, returncode, has_result, stderr, seconds)`, which knows two classes:

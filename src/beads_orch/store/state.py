@@ -20,7 +20,7 @@ from ..platform.statelock import (
     _read_state_doc,
     _rewrite_state,
 )
-from ..platform.util import log
+from ..platform.util import log, parse_time, utc_z
 
 # ------------------------------------------------------------------ state
 
@@ -44,6 +44,7 @@ _DICT_SECTIONS = (
     "carries",
     "approvals",
     "runs",
+    "plan_holds",
     "ids",
     "decisions",
     "beads_migrated",
@@ -144,6 +145,68 @@ def remove_run(s, job_id: str) -> None:
     """Drop a job from s["runs"]; a missing entry is fine."""
     if isinstance(s.get("runs"), dict):
         s["runs"].pop(job_id, None)
+
+
+RELEASED_KEEP_S = 600
+
+
+def _prune_released_holds(s) -> None:
+    """Drop released `plan_holds` entries older than `RELEASED_KEEP_S` s (or unreadable)."""
+    holds = s.get("plan_holds")
+    now = datetime.now(UTC)
+    for k, e in list(holds.items()) if isinstance(holds, dict) else []:
+        if not (isinstance(e, dict) and "released" in e):
+            continue
+        at = parse_time(e["released"]) if isinstance(e["released"], str) else None
+        if at is None or (now - at).total_seconds() >= RELEASED_KEEP_S:
+            del holds[k]
+
+
+def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
+    """Hold tickets a plan or replan of `tid` creates until its result is applied (psvkl).
+
+    A well-formed existing hold is kept: a retry keeps the first attempt's window."""
+    if not isinstance(s.get("plan_holds"), dict):
+        s["plan_holds"] = {}
+    _prune_released_holds(s)
+    old = s["plan_holds"].get(key(db, tid))
+    if not any(e is old for e in plan_holds(s)):
+        s["plan_holds"][key(db, tid)] = {
+            "db": db,
+            "tid": tid,
+            "since": since,
+            "anchors": list(anchors),
+        }
+
+
+def remove_plan_hold(s, db: str, tid: str) -> None:
+    """Release the hold of a plan or replan whose result orch applied; a missing hold is fine."""
+    e = s["plan_holds"].get(key(db, tid)) if isinstance(s.get("plan_holds"), dict) else None
+    if isinstance(e, dict) and "released" not in e:
+        # kept for a while: a `bd ready` snapshot taken before the release may be stale
+        e["released"] = utc_z()
+    _prune_released_holds(s)
+
+
+def plan_holds(s, released: bool = False) -> list[dict]:
+    """The well-formed `plan_holds` entries: str db, tid, since and a list of str anchors.
+
+    Only the active holds; with `released` the holds released within `RELEASED_KEEP_S` s."""
+    out = []
+    for e in _section(s, "plan_holds").values():
+        ok = isinstance(e, dict) and all(isinstance(e.get(f), str) for f in ("db", "tid", "since"))
+        if not (ok and isinstance(e.get("anchors"), list)):
+            continue
+        if not all(isinstance(a, str) for a in e["anchors"]):
+            continue
+        if "released" not in e:
+            if not released:
+                out.append(e)
+            continue
+        at = parse_time(e["released"]) if isinstance(e["released"], str) else None
+        if released and at and (datetime.now(UTC) - at).total_seconds() < RELEASED_KEEP_S:
+            out.append(e)
+    return out
 
 
 def is_new(entry: object) -> bool:

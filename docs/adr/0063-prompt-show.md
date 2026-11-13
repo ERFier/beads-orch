@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-xhzd` · Spec `openspec/changes/prompt-show` · Builds on ADR-0023 (doctor check registry), ADR-0032 (prompt rules), ADR-0057 (read-only `orch queue`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0107](0107-prompt-budget.md) (D5): show adds sizes, cuts, the budget and --tool (only 'builds on').
+
 ## Context
 
 - **Nothing shows the prompt an agent really gets.** On 2026-10-27 the user asked for a way to review it (candidate `beads-orch-xhzd`). Today a run's prompt is put together in four places at run time:

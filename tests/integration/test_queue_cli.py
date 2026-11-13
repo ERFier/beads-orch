@@ -14,7 +14,7 @@ from beads_orch.app.loop import common as loop
 from beads_orch.app.loop import order
 from beads_orch.app.loop import order as app_loop_order
 from beads_orch.platform import hooks
-from beads_orch.platform.config import C
+from beads_orch.platform.config import C, key
 from beads_orch.store.state import load_state
 from tests.loop_modules import patch_loop
 
@@ -446,3 +446,19 @@ def test_req573_members_in_the_queue(ws):
         "waiting for a change slot: 1 of 1",
     )
     assert state_file(ws).read_bytes() == before
+
+
+def test_req301_queue_plan_running_json_and_text(ws):
+    """A ticket below a running plan's run ticket waits as `plan-running`, detail the run id."""
+    run = mk(ws, None)
+    ws.bd(REPO, "update", run, "--status", "in_progress")
+    child = ws.bd(REPO, "create", "T", "-t", "task", "-l", "role:impl-simple", "--parent", run)[
+        "id"
+    ]
+    hold = {"db": REPO, "tid": run, "since": "2020-01-01T00:00:00Z", "anchors": [run]}
+    seed(ws, plan_holds={key(REPO, run): hold})
+    (row,) = doc_of(ws, "--all")["repos"][0]["waiting"]
+    assert (row["id"], row["reason"], row["detail"]) == (child, "plan-running", run)
+    assert f"{child} impl-simple: created by the running plan or replan: {run}" in queue(
+        ws, "--all"
+    )

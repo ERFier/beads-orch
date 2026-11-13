@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-11 · Amends ADR-0011 Decision 4 (merge gate) by one sentence · Builds on ADR-0006 (environment failures), ADR-0007 (agent confinement), ADR-0011 (gate setup, gate shell, merge gate)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0018](0018-send-back-integrity.md) (D2, D4): unchanged tree after send-back neither gated nor reused; flaky entries name test ids; [ADR-0040](0040-type-check.md) (D1): attempt check command prefixed to every attempt gate; [ADR-0061](0061-path-gates.md) (D1): gate_rules choose the attempt command by changed paths; [ADR-0082](0082-gate-command-field.md) (D1): first attempt source is metadata `test`, not the TEST: line; [ADR-0108](0108-gate-runtime.md) (D3): in-place amendment of ADR-0108: rerun stopped past a time bound.
+
 ## Context
 
 The acceptance gate is orch's guarantee that only tested code reaches a base branch. Since ADR-0011 it runs in two stages, and both are slower than they need to be:

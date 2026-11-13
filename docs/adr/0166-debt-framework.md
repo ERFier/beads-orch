@@ -26,6 +26,8 @@ The gate-debt check has filed 13 times since 2026-10-20. All three use `ensure_t
 
 Goals: one registry and one filing path; the three checks as its detectors; gate debt and test debt as P1 candidates with target, diagnosis and scope; flaky debt unchanged for the user; one state section; a journal line and a metrics view per filing.
 
+*Amendment 2026-11-12:* `path-debt` ([ADR-0173](0173-path-debt.md)) is a detector of this framework: the invariant registry of single code paths and a `pass` detector that files one P1 candidate.
+
 Non-goals: new detectors (the architecture review `beads-orch-uavf1` files structural-debt candidates from its own review, not through this registry), the invariant registry, a scheduled trigger, the needs-human digest route (`beads-orch-qgqn`), reserved debt capacity (`beads-orch-qy169`), removing the tester's and reviewer's `## Gate debt` modes (an open legacy gate-debt ticket still uses them), packaging for other projects.
 
 ### Requirement changes
@@ -202,3 +204,7 @@ Strangler order (tasks.md of the change, rule of ADR-0119): this ADR; then `serv
 - **Configuration:** no key is added or removed. A workspace that sets `gate_debt_role` keeps loading; `orch doctor` warns that it is ignored. Workspaces may remove the key at their own pace.
 - **Open tickets:** an open legacy gate-debt ticket (orch-key `gate-debt:<db>`, `role:<gate_debt_role>`) is reused; no candidate is filed while it is open, and the tester's and reviewer's `## Gate debt` modes stay for it. Open flaky-debt and test-debt tickets keep their keys and are reused as well.
 - **Users:** gate debt now appears as a P1 `openspec-candidate` with the label `gate-debt` (a `changed` fragment of the implementation tickets says so).
+
+*Amendment 2026-11-12:* `size-debt` is a fourth detector of this framework ([ADR-0169](0169-size-debt.md), MODIFIED REQ-712).
+
+*Amendment 2026-11-12:* `boundary-debt` is a fifth detector of this framework ([ADR-0170](0170-boundary-debt.md), MODIFIED REQ-712).

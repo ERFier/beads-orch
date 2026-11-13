@@ -64,10 +64,18 @@ def _setup(workspace, tmp_path, *, plugin=None, body=""):
     return ws, hook, dump
 
 
-def _ticket(ws, hook, extra="", role="impl-simple"):
+def _epic(ws):
+    """A role-less epic: a plan ticket below it creates siblings, so `bd close` of the plan
+    works (beads-orch-psvkl.4: the plan hold keeps the children of a plan whose result was
+    never applied)."""
+    return ws.bd("csaf-toolkit", "create", "Change", "-t", "epic", "-p", "1")["id"]
+
+
+def _ticket(ws, hook, extra="", role="impl-simple", parent=None):
+    up = ["--parent", parent] if parent else []
     return ws.bd(
         "csaf-toolkit", "create", "Result path", "-t", "task", "-l", f"role:{role}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1",
+        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1", *up,
     )["id"]  # fmt: skip
 
 
@@ -169,7 +177,7 @@ def test_req77_g_symlinked_cwd_gives_the_resolved_path_and_drops_a_stale_file(wo
     wt_real = tmp_path / "real-wt"
     wt_real.mkdir()
     (ws.root / ".orch-worktrees").symlink_to(wt_real, target_is_directory=True)
-    plan = _ticket(ws, hook, role="plan")
+    plan = _ticket(ws, hook, role="plan", parent=_epic(ws))
     ws.orch("run", "--max", "1")
     rows = [r for r in _rows(dump) if r["env"]["ORCH_TICKET"] == plan]
     assert len(rows) == 1
@@ -227,7 +235,7 @@ def test_req77_h_one_source_for_the_env_value_the_unlink_and_the_read(workspace,
 def _all_roles(ws, tmp_path, hook, dump):
     """Run a work (then its review), an answer and a plan run; return the rows by role."""
     work = _ticket(ws, hook, "Ask: yes\n")
-    plan = _ticket(ws, hook, role="plan")
+    plan = _ticket(ws, hook, role="plan", parent=_epic(ws))
     _run_all(ws, 8)
     rows = _rows(dump)
     assert {_role(r) for r in rows} >= {"work", "review", "answer", "plan"}, [
@@ -277,7 +285,8 @@ def test_req94_c_placeholder_text_in_a_ticket_and_a_question_stays_data(workspac
     ws, hook, dump = _ask_ws(workspace, tmp_path, x)
     text = HOSTILE.format(x=x)
     work = _ticket(ws, hook, text + "\n")
-    plan = _ticket(ws, hook, text + "\n", role="plan")
+    epic = _epic(ws)
+    plan = _ticket(ws, hook, text + "\n", role="plan", parent=epic)
     _run_all(ws, 8)
     rows = _rows(dump)
     for role in ("work", "answer", "plan"):
@@ -293,5 +302,7 @@ def test_req94_c_placeholder_text_in_a_ticket_and_a_question_stays_data(workspac
     # the read path is unchanged: both tickets were processed from their own result files
     assert not _state(ws, work)["history"]
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[work]["labels"]
-    assert f"{plan}.1" in ws.issues("csaf-toolkit")  # the plan result was read and used
+    issues = ws.issues("csaf-toolkit")
+    # the plan result was read and used: its tickets are siblings below the change epic
+    assert any(i.startswith(f"{epic}.") and i != plan for i in issues), sorted(issues)
     assert not x.exists()

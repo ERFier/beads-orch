@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-31 · Candidate `beads-orch-qxxo` · Spec `openspec/changes/threat-tickets-to-change` · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches), [ADR-0041](0041-change-ticket-tree.md) (change ticket tree) and [ADR-0044](0044-threat-model-scope.md) (threat-model scope; Decision 5 puts functional rules into OpenSpec specs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0165](0165-change-security-review.md) (D1): change security review counts as a member review; threats land below the epic.
+
 ## Context
 
 - **Threat tickets of a change land on `develop`.** `kinds._file_new_threats` files every `new_threats` entry of a security review as an "Update threat model" ticket with only `role:security-arch` (or `role:system-security-arch`) and `branch:docs`. It has no parent and no `change:` label, so `gitops.change_of` finds no change for it. It is based on `develop` and merged into `develop`, even when the reviewed ticket belongs to a change that runs on an integration branch (ADR-0019). The threat usually concerns the change's own new code.

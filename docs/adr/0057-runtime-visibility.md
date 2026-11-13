@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-28 · Candidates `beads-orch-6fmj`, `beads-orch-clsm` · Spec `openspec/changes/runtime-visibility` · Builds on ADR-0046 (`<data>/pool.json`, the scheduler's `collect`), ADR-0021 (dispatch order) and ADR-0026 (Decision 6, release sub-steps)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0132](0132-read-model.md) (D7, D8): orch queue built from read model (dispatchable + order_ready), running-ancestor filter.
+
 ## Context
 
 - **Long silences on the console** (candidate `beads-orch-6fmj`). On 2026-10-20 the console of `orch run` printed `pipeline <repo>: rank done` at 20:32:52 and then nothing for 13 minutes, until `release done: released v0.19.0` at 20:45:47, while the release step ran its full gate. The same run had 53 s of silence before `command:install ... done`.

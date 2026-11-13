@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-15 · Amends ADR-0012 Decision 4 (with integration branches the epic closes after the change merge, not after the archive ticket) · Builds on ADR-0006 (merge holds without a counted attempt), ADR-0011 (merge gate), ADR-0012 (ticket hierarchy, `root_of`), ADR-0013 (gate reuse by tree), ADR-0018 (`ensure_base`, send-backs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0026](0026-change-pipeline.md) (D7): security rule widened: release step moves release branch and tags; [ADR-0038](0038-integration-conflicts.md): out-of-scope item: agent resolves integration base conflict; [ADR-0125](0125-ports-tracker-vcs.md) (D1): single mover lives in adapters/git (GitVcs.merge_into); [ADR-0133](0133-merge-service.md) (D4): ticket merges run through the merge service (MergeSpec); [ADR-0137](0137-merge-service-changes.md) (D4): change merge runs through the merge service.
+
 ## Context
 
 orch merges each ticket on its own, and it runs that merge in the human's working copy. Both of these cause more trouble the more orch does (`openspec/changes/change-integration/proposal.md`, "Why").

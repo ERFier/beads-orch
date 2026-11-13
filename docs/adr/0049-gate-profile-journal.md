@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-27 · Candidate `beads-orch-p7j9` · Spec `openspec/changes/gate-profile-journal` · Amends ADR-0029 and ADR-0034 (the wall delta `added_s` and the noise `noise_s` use only gates with G's profile; ADR-0034 Decision 4's `Test debt measured` note takes its before-seconds from the wall reference), ADR-0028 Decision 6 (the debt window holds only gates with the profile of the newest counted gate) and ADR-0046 (gate admission estimates prefer gates of the active profile) · Builds on ADR-0045 (machine-local schedule profiles: `gate_workers`, `nice`, `ORCH_GATE_WORKERS` kept out of the command and the reuse fingerprint), ADR-0022 (run journal, the gate line, journal writes never fail a gate), ADR-0044 (functional rules go to OpenSpec specs; Decision 5) and ADR-0048 (format)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0064](0064-host-in-journal.md) (D1, D2, D3, D4, D5, D6): profile becomes (host, effective workers, nice); 0049 status does not list it; [ADR-0166](0166-debt-framework.md) (D4): gate debt now filed as a candidate via the debt framework; unverified overlap.
+
 ## Context
 
 - **The wall part of the test budget mixes gate profiles.** Since office hours (ADR-0045, 0.31.0), this repo's gates in the office window run with `ORCH_GATE_WORKERS=4` and `nice = 10`; outside it they run with `-n auto` (12 workers) and normal priority. On 2026-10-27 the user reported the log line `beads-orch-0zhg: test budget +3.2 s estimated gate time, +0 e2e tests; wall +390.8 s, noise 121.0 s`. The journal (`.orchestra/runs.jsonl`) shows why:

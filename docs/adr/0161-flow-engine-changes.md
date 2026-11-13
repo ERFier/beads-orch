@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-09 · Candidate `beads-orch-j1ot` · Spec `openspec/changes/flow-engine-changes` (capability `flow-engine`, ADDED REQ-687 to REQ-690, MODIFIED REQ-648, REQ-652 and REQ-665; capability `flow-show`, RENAMED and MODIFIED REQ-399, MODIFIED REQ-400, REQ-401 and REQ-405; capability `unit-records`, MODIFIED REQ-609 and REQ-611) · Implements [ADR-0119](0119-target-architecture.md) Decision 1 (step F3) for the Change, BugBatch, MiniChange and Archive units · Continues [ADR-0144](0144-flow-engine-tickets.md) (F2) · Amends [ADR-0080](0080-flow-show.md) Decisions 1 and 2, [ADR-0131](0131-unit-records-changes.md) Decision 3, [ADR-0139](0139-flow-engine-shadow.md) "Migration plan" and [ADR-0144](0144-flow-engine-tickets.md) Decisions 3 and 5 · Builds on [ADR-0122](0122-events-outbox.md) (outbox), [ADR-0133](0133-merge-service.md) (merge service) and [ADR-0145](0145-flag-propagation.md) (archive priority)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0165](0165-change-security-review.md) (D3): new node security-review, four edges, guards on tickets>archive and tickets>change-merge.
+
 ## Context
 
 This is step F3 of the architecture rework, the last step of the pinned order in `docs/architecture-target.md`. The user approved the rework on 2026-11-05 (ADR-0119). F2 (`beads-orch-r28a`, ADR-0144, merged 2026-11-08) lets the engine drive tickets and reviews and leaves the change level to F3 (ADR-0144 "Migration plan", inventory rows G-6, G-13 and A-2). ADR-0131 Decision 3 left checked change-level transitions and a stored state to F3.

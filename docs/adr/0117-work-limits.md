@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-05 · Candidates `beads-orch-rbf5`, `beads-orch-axhm` · Spec `openspec/changes/work-limits` · Amends [ADR-0075](0075-parallel-changes.md) Decision 2 (the change count also holds bug batches and mini changes; the `in_flight` validator moves to `slots.py`) and Decision 3 (the `plan` step waits on the count of every unit and on a better waiting unit; an expedited batch does not wait) · Amends [ADR-0097](0097-bug-batches.md) Decision 8 (a bug batch now takes a `max_changes` slot and can wait for one) · Amends [ADR-0105](0105-replanned-mini-change.md) Decision 1 (a mini change takes a slot at once; the open log line names the count) · Amends [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 and [ADR-0110](0110-dispatch-hold.md) Decision 1 (the ticket that a running merge job merges does not count toward `wip_limit`; the hold line splits review, queued merges and the merging ticket) · Builds on [ADR-0111](0111-expedite-ranking.md) (expedite ranking, REQ-554), [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0025](0025-candidate-ranking.md) Decision 1 (`candidates` never imports `gitops`) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0138](0138-admission-manager.md) (D8, D10): change-slot rules moved into the admission manager; in-place amendment of ADR-0138: gate waits count toward WIP.
+
 ## Context
 
 Two limits of orch let more work run at once than the workspace allowed, on 2026-11-04 (UTC) (proposal "Why"):

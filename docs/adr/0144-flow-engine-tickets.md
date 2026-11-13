@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-07 · Candidate `beads-orch-r28a` · Spec `openspec/changes/flow-engine-tickets` (capability `flow-engine`, ADDED REQ-662 to REQ-666, MODIFIED REQ-648 and REQ-652, REMOVED REQ-649 to REQ-651; capability `flow-show`, MODIFIED REQ-399, REQ-400, REQ-401 and REQ-405) · Implements [ADR-0119](0119-target-architecture.md) Decision 1 (step F2) for the Ticket and Review units · Supersedes [ADR-0139](0139-flow-engine-shadow.md) Decisions 3–6 · Amends [ADR-0080](0080-flow-show.md) Decisions 1 and 2 and [ADR-0124](0124-unit-records-tickets.md) Decision 3 · Builds on [ADR-0122](0122-events-outbox.md) (outbox), [ADR-0133](0133-merge-service.md) (merge service) and [ADR-0136](0136-unit-records-questions.md) (question routing)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0157](0157-conflict-sendback-budget.md) (D2, D4): conflict-sendbacks bound; release renews used-up send-back counters; conflict edges renamed; [ADR-0161](0161-flow-engine-changes.md) (D3, D5): same effect order and refusal hold for change and archive levels in app/changeflow.
+
 ## Context
 
 This is step F2 of the architecture rework. The user approved the rework on 2026-11-05 (ADR-0119). ADR-0119 Decision 1 says a unit changes state only by a transition of its kind's state machine. F1 (`beads-orch-26ha`, ADR-0139, archived 2026-11-07, released in v0.57.0) runs the ticket machine of `flowdef` beside the code in shadow mode. ADR-0139 "Migration plan" leaves three things to F2: the engine drives, the observation calls and the shadow go, and the review shadow becomes a Review state machine.

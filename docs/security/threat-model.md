@@ -3954,6 +3954,8 @@ Security review `beads-orch-e3ky7.9.5.2` (of `beads-orch-e3ky7.9.5`) reports: a 
 
 **REQs touched** REQ-106 (j), (k) added (security class, release-blocking, planned). **Outcome** one new risk **R-213** (L2 × I3, `Mitigate`), one `new_mitigations` entry, no new DFD id or STRIDE row, no human question, no change to `SECURITY.md` (no accepted risk).
 
+**Implementation check (beads-orch-ztktt.6, 2026-11-12).** REQ-106 (j) and (k) are implemented (beads-orch-ztktt.1 to .5) and R-213 is `Implemented`; the residual is L2 × I2, in the band. The letters stay (j) foreign commits and (k) `MERGE_HEAD`: REQ-106 already used each letter once (its ADR-0105 case is (i); the ADR-0105 case lettered (j) is REQ-101's), and the code comments and tests (`test_req106_j_*`) use these letters. Deviations from the planned wording, recorded in REQ-106: a review refusal holds the review ticket (`cannot-run`), not the reviewed ticket; the check uses every merge base; a replanned ticket's own mini-change integration branch is exempt; the `MERGE_HEAD` file must name exactly one commit. No new crossing, threat or requirement.
+
 ## Keyed-review adoption assessment (beads-orch-gu8ff.19)
 
 Security review `beads-orch-gu8ff.7.2` (of `beads-orch-gu8ff.7`, change-security-review, ADR-0165 Decision 4) reports: the effect `_fx_file_security_review` of `specs.sync_specs` files the change security review with `beads.ensure_ticket`, which returns **any** ticket whose last description line is `orch-key: security-review:<db>:<change key>:<round>`. The key is predictable (configured db, change key from the record, round 1, 2, …), and `ensure_ticket` adopts closed tickets by default (`closed_ok=True`). Rated by the reviewer **L2 × I3** (Spoofing, Elevation of privilege).
@@ -3976,6 +3978,23 @@ The cheapest treatment that reaches the band is a check of the adopted row, at t
 Not rated as threats: two passes filing the same round at once, or a crash between the create and the record write, are covered by the orch-key's purpose and the record write order: **Defect (ADR-0165 Decision 4)**, no risk row.
 
 **REQs touched** REQ-248 (f) added (security class, release-blocking, planned); REQ-706 (class `spec`, change-security-review) is the functional rule it guards. **Outcome** one new risk **R-214** (L2 × I3, `Mitigate`, residual L2 × I2), one `new_mitigations` entry, no new DFD id or STRIDE row, no human question, no change to the accepted-risk list (no accepted risk).
+
+## Boundary-debt assessment (ADR-0170)
+
+ADR-0170 and `openspec/changes/debt-boundary-detector/design.md` (Decisions, "Invariants") add the `boundary-debt` detector of the debt framework (ADR-0166): at the base branch tip it reads a TOML budget file and the `.py` blobs under the budget's `roots` from git, counts private cross-module names, and files one `openspec-candidate` with a target.
+
+**Change** a `pass` detector, a budget file in the repo, a ratchet in orch's own gate, two per-repo keys. **Crossings touched** reviewed repo content → orch: the budget file and the sources are agent-written and merged after review, the existing class of reviewed repo data; orch → Beads (D2) through `app/debt.py`'s filing, the existing debt-ticket path. No new trust boundary and no new class of untrusted input, so no new `security` REQ.
+
+**Threats rated**
+
+- (a) **Code execution or a parser bomb from the budget file or the sources (T, E, D).** Both are parsed with `tomllib` and `ast.parse` only, never imported or run; only known keys within bounds are used (at most 20 roots, 5,000 entries, 200 names, 300-character strings), and a source that fails to parse is reported as skipped, never raised (REQ-733, REQ-734, REQ-738). No risk row.
+- (b) **Ticket text from repo data (T, E on D2).** Every module name, owner, private name, path and reason reaches the candidate only inside the escaped JSON block, whose lines all start with a JSON token, so none can start a `TEST:` line, a heading or a `bd` option; title, labels and priority are fixed (REQ-737, the data-block rule of ADR-0166, REQ-712 and REQ-715). No risk row.
+- (c) **`roots` as git arguments (T, E on the git call).** `roots` come from the agent-written budget and are the only budget values that reach a subprocess: the fixed `git ls-tree` call takes them as pathspecs after `--`, and `cat-file` takes only blob ids that `ls-tree` returned. After `--` a root cannot be an option, but a root starting with `:` is pathspec magic (`:(top)`, `:!x`, `:(glob)…`) and would widen or change the selection, and a root starting with `-` has no use. The parser of REQ-733 ("a wrong value fails parsing naming the key") therefore rejects a root that starts with `-` or `:` (the service ticket's rule); the worst effect without that check is a wrong count in a candidate (a read of the repo's own tree), not a command. Covered by REQ-733 (wrong value) and the service ticket's test; no risk row.
+- (d) **A gamed count (T, R).** An agent widens the budget or hides a crossing (`getattr`, a dotted chain) so the ratchet passes. The budget file is reviewed like code, the detector reports `new` findings at the base tip, and the design names the uncounted forms; the effect is a missed or wrong debt candidate (correctness of the measurement), no security impact.
+
+- **Not applicable:** I (the detector reads only the repo's own tree and writes names from it into the repo's own Beads), R (filing is journaled and shown by `orch metrics --debt`, REQ-720), S (no identity is claimed).
+
+**REQs touched** REQ-733..REQ-738 (class `spec`, new index lines: boundary-debt). **Outcome** no new requirement and no new risk; covered by REQ-733, REQ-734, REQ-737 and the ADR-0166 data-block rule; no new DFD id or STRIDE row; no change to the accepted-risk list.
 
 ## Main threats and current controls
 

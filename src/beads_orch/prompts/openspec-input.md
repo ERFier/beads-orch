@@ -16,7 +16,7 @@ Use it like this:
    - Every REMOVED requirement needs a ticket that removes the behaviour and its tests.
    - Read the living spec next to each delta: it says what exists today. MODIFIED means "change this existing behaviour", not "add something new".
    - An open question in the proposal or the deltas is a question for the human (`--answerer human`), then stop. Never plan around it.
-3. **design.md is this change's technical design.** Anything that must still hold after the change ships (a module boundary, a dependency, a data format, a security decision) needs an ADR: create an `arch` or `security-arch` ticket for it, unless an existing ADR already covers it. A new or changed interchange format needs an `arch` ticket that writes the real schema in $SCHEMAS_DIR with tested examples.
+3. **design.md is this change's technical design.** A decision that must still hold after the change ships and changes the structure, a dependency, a contract incompatibly, the security model or an accepted ADR needs an ADR: create an `arch` or `security-arch` ticket for it, unless the change or an existing ADR already covers it. Other design decisions need no ADR; design.md is archived with the change. A new or changed interchange format needs an `arch` ticket that writes the real schema in $SCHEMAS_DIR with tested examples.
 4. **tasks.md is a checklist of what must be covered, not the ticket list.** Build tickets in the mandatory format and size them for the roles; one task may become several tickets, several small tasks one ticket. Every ticket description gets two extra lines: The ids a change names (ADR, `REQ-`, risk ids) are reserved; copy them into the tickets verbatim and never choose new ones.
    `Spec: $SPEC_REF`
    `Spec tasks: 1.1, 1.2`

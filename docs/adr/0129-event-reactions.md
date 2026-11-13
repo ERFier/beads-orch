@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-06 · Candidate `beads-orch-s7a3` · Spec `openspec/changes/event-reactions` (capability `event-reactions`, REQ-599 to REQ-607; modified REQ-585, REQ-586, REQ-515; removed REQ-513, REQ-520) · Implements [ADR-0119](0119-target-architecture.md) Decision 2 (step A2) for the release trigger, the merge and run notifications, the pipeline journal lines and the Workflow follow-up · Amends [ADR-0122](0122-events-outbox.md) (event fields; Decision 6's list), [ADR-0103](0103-release-pipeline.md) Decision 6 (one writer of the trigger, after the close) and [ADR-0062](0062-workflow-followups.md) (the follow-up is filed by the pass at the change merge, not by the step) · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (merges only through `merge_into`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0145](0145-flag-propagation.md) (D1): subscriber flag-propagation added as row 6.
+
 ## Context
 
 This is step A2 of the architecture rework. The user approved the rework on 2026-11-05 (~08:20 UTC, ADR-0119). ADR-0119 Decision 2 says the release trigger, notifications, journal lines and plugin hooks become subscribers of the domain events, and their inline call sites are removed. A1 (`beads-orch-2c40`, ADR-0122) built the outbox and moved only the plugin hooks `merged` and `closed_unchanged`. ADR-0122 Decision 6 leaves the rest to this step, the candidate `beads-orch-s7a3`.

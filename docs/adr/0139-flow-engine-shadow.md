@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-06 · Candidate `beads-orch-26ha` · Spec `openspec/changes/flow-engine-shadow` (capability `flow-engine`, ADDED REQ-648 to REQ-652; capability `flow-show`, MODIFIED REQ-399) · Implements [ADR-0119](0119-target-architecture.md) Decision 1 (step F1) in shadow mode for the Ticket and Review units · Amends [ADR-0080](0080-flow-show.md) Decision 1 (the definition is read at run time by the shadow, which decides nothing) · Builds on [ADR-0124](0124-unit-records-tickets.md) (ticket and review records) and [ADR-0133](0133-merge-service.md) (the merge service finishes ticket merges)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0144](0144-flow-engine-tickets.md) (D3, D4, D5, D6, D8): engine drives transitions, shadow removed; D1, D2, D7 survive; [ADR-0148](0148-flow-shadow-drift.md) (D5): pre-gate failure and retry read as flow steps; [ADR-0152](0152-flow-shadow-followup.md) (D5): approval in another process and retry after escalation read as flow steps; [ADR-0161](0161-flow-engine-changes.md): Migration plan: pipeline level stays a description.
+
 ## Context
 
 This is step F1 of the architecture rework. The user approved the rework on 2026-11-05 (~08:20 UTC, ADR-0119). ADR-0119 Decision 1 says a unit changes state only by a transition of its kind's state machine, that `flowdef` describes these machines today and that a flow engine will run them (F1–F3). Steps A1, C1, P1, A2, C2, E1, B1, B2 and C3 are done (`docs/architecture-target.md`, 2026-11-06).

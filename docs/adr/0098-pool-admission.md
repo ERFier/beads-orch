@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-02 · Candidates `beads-orch-nmxu`, `beads-orch-3ufu` · Spec `openspec/changes/pool-admission` · Amends [ADR-0046](0046-parallel-dispatch.md) (a start that waits in admission no longer keeps its job slot: Decisions 5–7) and [ADR-0072](0072-gate-cpu-share.md) Decision 2 (the gate share counts only running gates) and Decision 4 (the waiting-reason texts) · Builds on [ADR-0049](0049-gate-profile-journal.md) (gate estimates), [ADR-0045](0045-office-hours.md) (machine settings profiles), [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (`merge_into`), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0146](0146-release-gate-first.md) (D7): FIFO except a waiting release gate, which goes first; [ADR-0171](0171-status-parked-jobs.md): lifts the non-goals on parked jobs in orch status and the pool.json shape.
+
 ## Context
 
 Admission ([ADR-0046](0046-parallel-dispatch.md), [ADR-0049](0049-gate-profile-journal.md), [ADR-0072](0072-gate-cpu-share.md)) runs inside a job. `agents.run_agent` and `gitops._gate_once` enter `pool.admit(need, label)` before their process starts. `Admission.admit` keeps a FIFO list of waiting starts. Each pass it computes a reason for every waiting start (`Admission._reason`), admits the first one without a reason, and gives the others `waiting for earlier start`. The job thread blocks meanwhile. `Pool.free_slots` counts every running job of a kind outside `SLOT_FREE_KINDS`, so a blocked job holds its slot. The scheduler in `loop.py` starts new jobs while `jobs.free_slots()` is non-zero and otherwise sleeps in `jobs.wait(timeout)` until a job ends.
@@ -24,6 +26,8 @@ Goals:
 - a waiting gate is not starved by a stream of agent runs.
 
 Non-goals: a share for agents; per-stage or per-repo shares; throttling a running process that grows beyond its estimate (`gate_workers` stays the tool for that); splitting the load average by kind of process; showing parked jobs separately in the `Jobs` block of `orch status` (the `Waiting` line already shows the start and its reason); new settings; a new `pool.json` shape.
+
+*Amendment 2026-11-12:* Amended by [ADR-0171](0171-status-parked-jobs.md) (status parked jobs): the Non-goals "showing parked jobs separately in the `Jobs` block of `orch status`" and "a new `pool.json` shape" are lifted. A parked `pool.json` row adds `job`, `parked` and `parked_since`; the `Jobs` heading counts counted and parked jobs; `orch status --json` is added. Older rows read as not parked.
 
 ### Requirement numbers
 
@@ -126,9 +130,11 @@ Rejected: merging admission into `Pool`. The pool owns keys and threads, admissi
 - A profile without `gate_cpu_target` and `max_parallel = 1` behaves exactly as before.
 - `pool.json` keeps its fields; `state.json` keeps `runs` as is.
 
+*Amendment 2026-11-12:* Amended by [ADR-0171](0171-status-parked-jobs.md) Decision 1: `pool.json` rows keep their five fields, and a parked row adds `job`, `parked` and `parked_since`. `state.json` `runs` is unchanged.
+
 ## Consequences and risks
 
-- **New:** the waiting reasons `cpu: gates <x> of <y> cores, need <x>, gate share <n> %` and `waiting for a job slot`; the module functions `pool.park`, `pool.unpark`, `pool.slot_for_parked`. No new `orch.toml` key, machine-settings key, state field, result-file field, journal field, hook event, kind, CLI command or dependency; `pool.json` keeps its shape; `tests/fakes/` unchanged.
+- **New:** the waiting reasons `cpu: gates <x> of <y> cores, need <x>, gate share <n> %` and `waiting for a job slot`; the module functions `pool.park`, `pool.unpark`, `pool.slot_for_parked`. No new `orch.toml` key, machine-settings key, state field, result-file field, journal field, hook event, kind, CLI command or dependency; `pool.json` keeps its shape; `tests/fakes/` unchanged. *Amendment 2026-11-12:* the `pool.json` shape and the `orch status` `Jobs` block change by [ADR-0171](0171-status-parked-jobs.md).
 - **Not breaking.** A profile without `gate_cpu_target` admits by the same checks as today. With `max_parallel = 1` no job parks. A profile with `gate_cpu_target` checks a gate against the new share and, when `cpu_target` is set, against `cpu_target`; this fixes the documented meaning of the key, so the fragments (docs ticket) are `fixed`.
 - **Security.** No new risk: the change only decides when work that would run anyway starts, and who holds a slot meanwhile. It grants no code execution, path or privilege, and falls under the existing threat row for parallel-dispatch limits (R-175, Accepted (band)), as ADR-0072 did. No new `R-` id.
 - **More tickets in progress.** Up to `max_parallel` parked jobs hold a ticket each. Mitigation: the bound of Decision 6; the `Waiting` lines show them.

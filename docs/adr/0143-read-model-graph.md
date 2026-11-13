@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-07 · Candidates `beads-orch-elp4` (coverage: full) and `beads-orch-uono` (coverage: full) · Ticket `beads-orch-z7opo.3` · Spec `openspec/changes/read-model-graph` · Capabilities `read-model` (REQ-658 to REQ-661) and `orch-graph` (REQ-432 and REQ-435 modified) · Implements the read-model part of [ADR-0119](0119-target-architecture.md) Decision 5 for `orch graph` (step E2) · Builds on [ADR-0132](0132-read-model.md) (E1, the read model), [ADR-0131](0131-unit-records-changes.md) (C2, typed change-level records) and [ADR-0085](0085-orch-graph.md) (`orch graph`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0144](0144-flow-engine-tickets.md) (D4): ticket/review rows with a record take their stored node; D4 table is only the fallback; [ADR-0161](0161-flow-engine-changes.md) (D6): change/archive rows with a record take their stored node; D6 rules only the fallback.
+
 ## Context
 
 This is step E2 of the architecture rework the user approved on 2026-11-05 ([ADR-0119](0119-target-architecture.md)). ADR-0119 Decision 5 asks for one read model per pass that feeds every status view. E1 ([ADR-0132](0132-read-model.md), archived 2026-11-06) moved `orch status`, `pending` and `queue` onto it. The note under ADR-0119 Decision 5 left `orch graph` and `orch flow show` (E2, `beads-orch-elp4`) open. E2 is the next step of the pinned order in `docs/architecture-target.md`, after B3.

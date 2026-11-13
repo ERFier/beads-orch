@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-05 · Candidate `beads-orch-td2a` · Spec `openspec/changes/unit-records-tickets` · Capability `unit-records` (REQ-587 to REQ-592) · Implements [ADR-0119](0119-target-architecture.md) Decision 5 for the Ticket and Review units · Builds on [ADR-0081](0081-state-in-beads.md) (the Beads orch record and REQ-412) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0133](0133-merge-service.md) (D6): ticket events switch from the outbox rule to the saved record version; [ADR-0144](0144-flow-engine-tickets.md) (D3): records store the flow node instead of constant state 'recorded'.
+
 ## Context
 
 This is step C1 of the architecture rework the user approved on 2026-11-05 (~08:20 UTC, ADR-0119). ADR-0119 Decision 5 says that repositories in `store/` read and write the unit records over today's storage (`state.json` and the Beads orch record). The groundwork (`beads-orch-7eqh`) added only `UnitKind`, `UnitRef` and `UnitRecord` in `src/beads_orch/core/units.py`. `src/beads_orch/store/` holds only its `__init__.py`.

@@ -183,7 +183,8 @@ def _quiet_status(monkeypatch):
         lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
     monkeypatch.setattr(cli_status, "_pipeline_lines", lambda *a: [])
-    monkeypatch.setattr(cli_status, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(cli_status, "_job_snapshot", lambda s: {"rows": [], "waiting": []})
+    monkeypatch.setattr(cli_status, "_job_lines", lambda *a: ([], set()))
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})

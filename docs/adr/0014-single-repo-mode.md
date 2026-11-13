@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-12 · Builds on ADR-0003 (OpenSpec changes), ADR-0011 (`ConfigError` at load and reload, REQ-32) · Amended by ADR-0074 (decision records)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0074](0074-decision-records.md): text of the decision-documentation ticket only; routing unchanged.
+
 ## Context
 
 A workspace names one repo as `[workspace] system_repo` (`C.system`). The code uses `C.system` for two different purposes:

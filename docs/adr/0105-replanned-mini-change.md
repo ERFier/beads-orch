@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-03 · Candidate `beads-orch-jrnu` · Spec `openspec/changes/replanned-mini-change` · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0038](0038-integration-conflicts.md) (conflict hold), [ADR-0041](0041-change-ticket-tree.md) (ticket tree, replans in place) and [ADR-0097](0097-bug-batches.md) (bug batches as plan records without a change folder; `specs.is_bug_batch` becomes `specs.has_no_folder`) · Amended by [ADR-0117](0117-work-limits.md) (Decision 1: a mini change takes a change slot at once; the log line names the count)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0117](0117-work-limits.md) (D1): a mini change takes a change slot at once, also over max_changes; [ADR-0137](0137-merge-service-changes.md) (D3): merge kind mini-change; merge service after-effect finishes it; _finish_replan removed. Edited in place: 2026-11-09 (beads-orch-2813o): plans without an OpenSpec ref and 2+ tickets also open a mini change (against own non-goal); beads-orch-un39: ## Replanned scope section; replanner.md and reviewer.md changed (against D4 no prompt change).
+
 ## Amendment 2026-11-09 (`beads-orch-2813o`)
 
 A plan without an OpenSpec ref (mitigation plans, `orch plan <request>`) that files 2 or more work tickets below an epic (or below the plan ticket itself) opens the same `replan/<head>` mini change through `kinds._open_plan_changes`, calling `gitops.open_replan_change` with the epic as head, and merges into the base once. A plan with one ticket keeps the direct path.

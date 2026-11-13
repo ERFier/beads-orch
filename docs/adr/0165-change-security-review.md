@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-09 · Candidate `beads-orch-1j7c2` (coverage: full) · Ticket `beads-orch-gu8ff.3` · Spec `openspec/changes/change-security-review` · Capability `change-security-review` (ADDED REQ-704 to REQ-711); MODIFIED `flow-engine` (REQ-688) and `change-integration` ("A finished change is merged once", "A new threat from a change's security review is filed in the change") · Amends [ADR-0027](0027-role-catalog-and-cross-family-review.md) (the per-ticket swap of `review_role` for `security-sensitive` tickets) · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches), [ADR-0084](0084-threat-tickets-to-change.md) (threat tickets in the change) and [ADR-0161](0161-flow-engine-changes.md) (change level of the flow engine)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Edited in place: 2026-11-09 (beads-orch-gu8ff.18): D1 due rule reads no label; every integration-branch change.
+
 ## Context
 
 Candidate `beads-orch-1j7c2` (user input 2026-11-08) asks for one security review per change, at the change's end before the change merge into the base branch, against the change's threat model and security requirements. The user's intent (2026-11-08): the normal review checks a ticket's work; the security reviewer checks that the change meets its security boundaries and requirements, so it belongs once at the end of the change, where it sees the whole change, not one ticket's slice of it. The prompt, the role notes and the fake agent change together.

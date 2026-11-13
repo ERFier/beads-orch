@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-01 · Candidate `beads-orch-4tn5` · Spec `openspec/changes/review-requests` · Narrows the no-push rule of AGENTS.md and [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, no push), next to the widening of [ADR-0026](0026-change-pipeline.md) (release step); builds on [ADR-0024](0024-approval-policy-and-risk-score.md) and [ADR-0030](0030-short-commands-and-manual-pause.md) (approval record `{"by", "at", "tip"}`), [ADR-0035](0035-secrets.md) (secret references), [ADR-0086](0086-layered-config.md) (key catalog and trust classes) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency); ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Edited in place: 2026-11-01 (beads-orch-o5mg.24): approvals_at_head, GitLab per-tip approval baseline (D3, D5, D6).
+
 ## Context
 
 Human approval of a merge into a base branch happens only in orch's own terminal today. `orch pending` shows the waiting units with their decision and review summary ([ADR-0024](0024-approval-policy-and-risk-score.md)), and `orch approve <id>` records `{"by", "at", "tip"}` under `s["approvals"]` ([ADR-0030](0030-short-commands-and-manual-pause.md)). The loop merges every unit with a valid approval at its next pass. Nothing leaves the machine: AGENTS.md says "The dispatcher never pushes", ADR-0019 and ADR-0026 repeat it, and the threat model's "Something gets published" row is rated low for that reason.
