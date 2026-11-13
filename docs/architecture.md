@@ -622,7 +622,7 @@ Open review and fix children hold their ticket like any open sub-ticket (ADR-001
 
 ## Planned tickets and in-flight changes
 
-After a plan run, `kinds._depend_on_in_flight` adds a `blocks` dependency from each created ticket on the epic of an in-flight change whose open tickets declare overlapping `Files:` paths (prefix match). It skips the plan's own change and logs `<ticket>: waits for in-flight change <epic>`. See [Changes](guide/changes.md).
+After a plan run, `kinds._depend_on_in_flight` adds a `blocks` dependency from each created ticket on each open member ticket of an in-flight change whose `Files:` paths overlap its own (prefix match; registry files such as `docs/adr/index.md` and `size-budget.toml` do not count unless marked as moved, split, deleted or rewritten). It skips the plan's own change and logs `<ticket>: waits for in-flight change <epic> (ticket <member> shares <path>)`. See [Changes](guide/changes.md).
 
 ## Creating tickets once (`orch-key`)
 
