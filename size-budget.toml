@@ -38,8 +38,8 @@ lines = 1040
 reason = "recorded at ratchet start; raised by beads-orch-qhd0x: _review_parts wires the earlier-findings parts into the prompt and the processor calls _log_checklist, both in this ticket's Files; pure code is in core/reviewresult.py"
 
 [files."src/beads_orch/app/merge.py"]
-lines = 1023
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1035
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-urpkm: the change merge must pass no trailers inside the one MergeService path (REQ-166 (e)), so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1788
@@ -58,8 +58,8 @@ lines = 1487
 reason = "recorded at ratchet start; raised by beads-orch-qhd0x: append_agent gains the findings parameter and fills the line dict it builds for the private append; aggregation is in core/reviewresult.py"
 
 [files."src/beads_orch/platform/layers.py"]
-lines = 1230
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1237
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-pdej8 (machine=False switch for the agent channel, ADR-0045 D8, cannot move in this change); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/util.py"]
 lines = 1009
