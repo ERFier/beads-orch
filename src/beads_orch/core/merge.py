@@ -65,6 +65,7 @@ class MergeStep:
     target: str
     pinned: str
     at: str
+    closed: bool = False  # orch closed the ticket; only the post-close read and publish remain
 
 
 @dataclass(frozen=True)
