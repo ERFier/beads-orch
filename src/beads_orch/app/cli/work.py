@@ -90,11 +90,3 @@ def cmd_spec_context(a):
         raise
     print(target)
     return 0
-
-
-def cmd_spec_constitution(a):
-    print(
-        "orch: spec-constitution is deprecated, use spec-context --format speckit", file=sys.stderr
-    )
-    a.format = "speckit"
-    return cmd_spec_context(a)
