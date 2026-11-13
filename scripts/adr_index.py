@@ -6,7 +6,8 @@ Developer tool, not part of the package. Sources:
 - `docs/adr/NNNN-*.md`: the ADRs. From ADR-0174 on, each names what it changes in the header lines
   `Amends: ADR-0046 D2, D3; ADR-0081` and `Supersedes: ADR-0073` (`none` when nothing changes).
 - `docs/adr/links.toml`: the links of the ADRs written before that format, recorded by the review
-  of 2026-11-12, and the old flat module names with their current paths.
+  of 2026-11-12, the places where the code deliberately differs from an ADR (`code_differs`),
+  and the old flat module names with their current paths.
 
 Outputs: `docs/adr/index.md`, and in every ADR that a later one changed one generated line after
 its status paragraph. `python scripts/adr_index.py` rewrites both; `--check` only reports
@@ -50,6 +51,7 @@ class Adr:
     text: str
     withdrawn: str = ""
     in_place: list[str] = field(default_factory=list)
+    code_differs: list[str] = field(default_factory=list)
 
 
 def load_adrs(adr_dir: Path = ADR_DIR) -> dict[str, Adr]:
@@ -104,6 +106,7 @@ def load_links(adrs: dict[str, Adr], links_file: Path = LINKS) -> tuple[list[Lin
         if number in adrs:
             adrs[number].withdrawn = entry.get("withdrawn", "")
             adrs[number].in_place = list(entry.get("in_place", []))
+            adrs[number].code_differs = list(entry.get("code_differs", []))
         for raw in entry.get("links", []):
             links.append(
                 Link(
@@ -193,6 +196,8 @@ def status_line(adr: Adr, links: list[Link], adrs: dict[str, Adr]) -> str:
         parts.append("Amended by " + "; ".join(_change(x, adrs) for x in amd) + ".")
     if adr.in_place:
         parts.append("Edited in place: " + "; ".join(adr.in_place) + ".")
+    if adr.code_differs:
+        parts.append("Code differs, the code stands: " + "; ".join(adr.code_differs) + ".")
     return f"{MARK} {' '.join(parts)}" if parts else ""
 
 

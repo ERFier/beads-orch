@@ -10,7 +10,7 @@ ADRs that change it. Since [ADR-0174](0174-adr-threshold.md) every ADR names wha
 changes in its `Amends:` and `Supersedes:` lines; the links of older ADRs come from
 the review of 2026-11-12.
 
-139 ADRs: 51 accepted, 83 amended, 1 superseded, 4 withdrawn.
+141 ADRs: 53 accepted, 83 amended, 1 superseded, 4 withdrawn.
 
 | ADR | Title | Status | Changed by |
 | --- | --- | --- | --- |
@@ -151,7 +151,9 @@ the review of 2026-11-12.
 | [0166](0166-debt-framework.md) | One debt framework: a detector registry and one filing path for gate, test and flaky debt | Accepted |  |
 | [0168](0168-legacy-dissolution.md) | Phase 2 of the target architecture: dissolve the legacy layer | Accepted |  |
 | [0169](0169-size-debt.md) | Size debt: a size budget the repo owns, a ratchet in the gate and a `size-debt` detector | Accepted |  |
+| [0170](0170-boundary-debt.md) | Boundary debt: a boundary budget the repo owns, a private-name ratchet in the gate and a `boundary-debt` detector | Accepted |  |
 | [0171](0171-status-parked-jobs.md) | `orch status` counts and marks parked jobs; parked pool.json rows name their job | Accepted |  |
+| [0173](0173-path-debt.md) | Path debt: a registry of single code paths, one check, and a `path-debt` detector | Accepted |  |
 | [0174](0174-adr-threshold.md) | An ADR records only a decision that outlives its change | Accepted |  |
 
 ## Module names in older ADRs
