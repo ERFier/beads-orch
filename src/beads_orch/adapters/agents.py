@@ -15,6 +15,7 @@ from typing import Any
 
 import beads_orch
 
+from ..core import reviewresult
 from ..platform import journal, util
 from ..platform.config import (
     C,
@@ -191,6 +192,7 @@ def _journal_run(
             prompt=prompt_info,
             step=step if rank else None,
             prompt_bytes=len(prompt.encode("utf-8")) if rank and isinstance(prompt, str) else None,
+            findings=reviewresult.finding_counts(run["res"]) if role_kind == "review" else None,
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from ...adapters import specs as adapters_specs
+from ...core import reviewresult
 from ...core import text as core_text
 from ...core.text import one_line
 from ...platform import journal
@@ -123,6 +124,13 @@ def _phase_table(rows: list[dict]) -> list[str]:
             ]
             for r in rows
         ],
+    )
+
+
+def _review_table(rows: list[dict]) -> list[str]:
+    return _grid(
+        ["review findings", "runs", "findings", "late"],
+        [[r["tool"], str(r["runs"]), str(r["findings"]), str(r["late"])] for r in rows],
     )
 
 
@@ -361,6 +369,9 @@ def cmd_metrics(a):
         out += _scope_table(scope) + [""]
     if phases:
         out += _phase_table(phases) + [""]
+    reviews = reviewresult.review_rows(lines)
+    if reviews:
+        out += _review_table(reviews) + [""]
     hosts = journal.host_rows(lines)
     if hosts:
         out += _host_table(hosts) + [""]

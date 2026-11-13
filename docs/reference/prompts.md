@@ -11,3 +11,7 @@ it, as for the other prompts. See [Architecture review](../guide/how/architectur
 ```
 
 `change-security-review.md` is the change security reviewer (ADR-0165). orch runs it once per change, on the change's integration branch, before the archive and the change merge, when the change has an integration branch and a `security-sensitive` ticket. Its placeholders are the bundled ones plus `$CHANGE`, the change's key, which names the change in the review ticket.
+
+## Code review: checklist, earlier findings and late findings
+
+`reviewer.md` asks for a per-item `checklist` before the decision (every acceptance criterion, spec scenario, requirement id and changed file, `ok` or the id of the covering finding). From round 2 on, orch appends the section `## Findings of the previous review round` to this prompt: the previous round's findings as data in a code fence longer than any backtick run inside them, control characters replaced by `?`, and the commit that review looked at, so the reviewer can compare it with `HEAD`. A new finding on code unchanged since that commit is marked `"late": true` in the result. The section is a prompt part of kind `findings`: it counts against the prompt budget and is cut like the other findings parts (ADR-0168). The security reviews do not get it and stay round-independent (ADR-0178). The result fields are described in the [result file](result-file.md).
