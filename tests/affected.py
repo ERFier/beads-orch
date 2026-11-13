@@ -10,6 +10,8 @@ import ast
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
+from tests import components
+
 TIERS_SELECTED = ("integration", "e2e")
 DOC_ROOTS = ("docs", "openspec", "changelog.d")
 # ADR-0028 amendment (docs-only-gate); the checkout-reader guard checks these keys.
@@ -48,6 +50,7 @@ READERS: dict[str, tuple[str, ...]] = {
     "tests/integration/test_user_config_isolation.py": (),
 }
 _ALL = "*"  # marker: imports the whole package
+NARROWING_SCOPES = ("attempt", "integration", "standalone")
 
 
 def changed_paths(env: Mapping[str, str]) -> list[str] | None:
@@ -174,9 +177,31 @@ def _drives_cli(tree: ast.AST) -> bool:
     return False
 
 
+def _source_module(path: str) -> str | None:
+    """The dotted module of a `src/beads_orch` path, None for any other path."""
+    module = _module_of(path)
+    return module if module and module.startswith("beads_orch.") else None
+
+
+def affected_components(changed: list[str] | None, root: Path) -> frozenset[str] | None:
+    """The components of the changed `beads_orch` modules; None = everything is affected: the
+    paths are not all acceptable, or one is a contract module, `tests/components.py` or a source
+    module in no component (ADR-0175 Decision 8)."""
+    if not changed or not all(_acceptable(path) or _is_doc_path(path) for path in changed):
+        return None
+    names: set[str] = set()
+    for module in filter(None, map(_source_module, changed)):
+        name = components.component_of(module)
+        if name is None or components.is_contract(module):
+            return None
+        names.add(name)
+    return frozenset(names)
+
+
 def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | None:
     """The integration and e2e test files to keep (relative to root); None = keep everything."""
-    if not changed or not all(_acceptable(path) or _is_doc_path(path) for path in changed):
+    comps = affected_components(changed, root)
+    if comps is None or not changed:
         return None
     if (root / "src" / "beads_orch").is_dir() and any(
         path.startswith("src/") and not (root / path).is_file() for path in changed
@@ -212,14 +237,17 @@ def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | 
                 _ALL in found and any(m.startswith("beads_orch") for m in modules)
             ):
                 keep.add(rel)
+            elif comps and any(components.component_of(n) in comps for n in found):
+                keep.add(rel)
     return frozenset(keep)
 
 
 def selection(env: Mapping[str, str], root: Path) -> frozenset[Path] | None:
-    """What `--orch-affected` keeps: everything unless ORCH_GATE_SCOPE is exactly `integration`."""
-    if env.get("ORCH_GATE_SCOPE") != "integration":
+    """What `--orch-affected` keeps: everything unless ORCH_GATE_SCOPE is `attempt`,
+    `integration` or `standalone`."""
+    if env.get("ORCH_GATE_SCOPE") not in NARROWING_SCOPES:
         return None
     return select_affected(changed_paths(env), root)
 
 
-__all__ = ["READERS", "changed_paths", "select_affected", "selection"]
+__all__ = ["READERS", "affected_components", "changed_paths", "select_affected", "selection"]
