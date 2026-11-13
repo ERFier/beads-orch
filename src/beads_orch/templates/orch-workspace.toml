@@ -106,6 +106,8 @@ test_command     = "pytest"
 # attempt_check_command = "ruff check . && ruff format --check ."
 # fix_command = "ruff check --fix --exit-zero . && ruff format ."
 # integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
+# standalone_test_command = "pytest"   # ticket merges into the base branch that belong to no change; unset = off
+# base_gate_every = 10   # full base gate after this many standalone merges; read only with standalone_test_command
 # gate_target_s = 300   # file a gate-debt ticket when the median full merge gate exceeds 300 s
 # gate_target_window = 10   # number of full merge gates in the median
 # gate_debt_role = "test"   # role of the gate-debt ticket

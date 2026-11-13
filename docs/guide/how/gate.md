@@ -20,6 +20,7 @@ After every `done` result of a work ticket (the attempt gate) and when a unit is
 - `test_command` and `gate_setup` set the command and its setup; `gate_rules` choose a command by changed paths; `reuse_gate_results` switches reuse off.
 - `general.gate_shell` sets the shell that runs the command; `gate_backends` replaces the shell for a stage.
 - `general.gate_hang_idle_s` and `general.gate_hang_factor` tune the hang check: a local gate whose process group uses almost no CPU for `gate_hang_idle_s` seconds, after `gate_hang_factor` times its usual duration (or at once when there is no estimate), is stopped like a timeout; `0` turns it off. A flaky-gate rerun is also stopped, busy or not, once it has run longer than `gate_hang_factor` times its usual duration (at least 60 s); the log and finding then say it ran past its bound instead of naming idle CPU.
+- `standalone_test_command` and `base_gate_every` let a ticket merge into the base branch run a cheaper command, with a full base gate after every few such merges: [Gate selection](gate-selection.md).
 - Keys: [Configuration](../../reference/configuration.md). Command `gate`: [CLI](../../reference/cli.md).
 
 ## Details
