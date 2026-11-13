@@ -22,8 +22,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2251
-reason = "ratchet start 2141; +1 beads-orch-bdpnz.9 (REQ-751) _GATE_FIELDS entry, cannot move; +55 REQ-736 boundary_budget (bdne1.10); +54 REQ-742 path_debt (l5r2j.10); checks sit beside the other repo checks; reduce through the size-debt candidate"
+lines = 2259
+reason = "ratchet start 2141; +9 bdpnz.9 (REQ-751) gate-field probe, stays beside the other probes; +55 REQ-736 (bdne1.10); +54 REQ-742 (l5r2j.10); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
