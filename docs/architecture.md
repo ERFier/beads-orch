@@ -738,13 +738,16 @@ Every failure is classified by `core/failures.py` — the single point of truth 
   with all three empty there is no gate.
 - The **merge gate** (`do_merge`) runs the command of its scope (ADR-0028): `integration_test_command`
   for a ticket merge into a change's integration branch (scope `integration`; empty or unset
-  means `test_command`), and `test_command` for a ticket merge into the base branch, the change
-  merge and the release gate (scope `full`). The ticket's gate command is used only when the scope's
+  means `test_command`), `standalone_test_command` for an eligible ticket merge into the base
+  branch that belongs to no change (scope `standalone`, ADR-0175; unset means `full`), and
+  `test_command` for the other ticket merges into the base branch, the change merge and the
+  release gate (scope `full`). The base gate (ADR-0175) runs `test_command` with scope `full`.
+  The ticket's gate command is used only when the scope's
   command and `test_command` are empty; with all empty there is no gate. `attempt_test_command`
   never narrows the merge gate.
 - The repo's `gate_setup`, if set, is composed before either command and runs in the same shell
   (ADR-0011). Both gates run in the ticket's worktree.
-- Each gate execution logs `<tid>: <stage> gate started` (stage `attempt` or `merge`) and, when it
+- Each gate execution logs `<tid>: <stage> gate started` (stage `attempt`, `merge`, or `base` for the base gate, ADR-0175) and, when it
   ends, `<tid>: <stage> gate passed in <n> s` (or `failed`, `timed out`, `failed (env)`), with
   `, rerun started` appended when a rerun follows. The rerun logs `<tid>: <stage> gate rerun
   passed in <n> s` (and the other outcomes). A reused gate logs only the unchanged line
