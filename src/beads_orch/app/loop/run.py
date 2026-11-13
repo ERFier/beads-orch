@@ -364,7 +364,11 @@ def run(once=False, max_tickets=None):
         watch = RefusalWatch(lambda: bool(jobs.running()))
 
         def ticket_refusal(keys) -> str | None:
-            return pipeline.agent_block_reason() or jobs.refusal("ticket", keys)
+            return (
+                pipeline.restart_block_reason()
+                or pipeline.agent_block_reason()
+                or jobs.refusal("ticket", keys)
+            )
 
         def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
             nonlocal job_counter
@@ -376,7 +380,10 @@ def run(once=False, max_tickets=None):
                 with pipeline.agent_start() as ok:
                     job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid) if ok else None
             else:
-                job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid)
+                # a pending restart-self starts no job of any kind (the flag is published by the
+                # pipeline job under this lock before it ends)
+                with pipeline.job_start() as ok:
+                    job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid) if ok else None
             if job is None:
                 return None
             if mark is not None:
@@ -577,6 +584,8 @@ def run(once=False, max_tickets=None):
                         and any(ready_by_db.values())
                     ):
                         refused = (None, "no free slot")
+                    if refused is None and (why := pipeline.restart_block_reason()):
+                        refused = (None, why)
                     watch.note(C.data / "dispatch-refusal.json", *(refused or (None, None)))
                     if started and schedule.current().max_parallel == 1 and not jobs.running():
                         continue

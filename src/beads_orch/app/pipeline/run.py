@@ -1308,13 +1308,56 @@ _agent_hold: set[tuple[str, Kind]] = set()  # pipelines whose next step is a `co
 _agent_step: set[tuple[str, Kind]] = set()  # pipelines whose `command:` step is running now
 _install_changed = False  # a command step changed the installation in this process
 _AGENT_WAIT = "waits for running agent runs"
+# restart-self asked for a restart: this process starts no new job (published before the job ends)
+_restart_pending: set[tuple[str, Kind]] = set()
+
+
+@contextmanager
+def job_start() -> Iterator[bool]:
+    """Hold the agent lock for the block; yields whether a job of any kind may start."""
+    with _agent_lock:
+        yield not _restart_pending
+
+
+def restart_block_reason() -> str | None:
+    """Why no job starts: a restart-self waits for the exec; None when none does."""
+    with _agent_lock:
+        if _restart_pending:
+            keys = sorted(_restart_pending, key=lambda x: (x[0], x[1].prefix))
+            return "restart-self pending in pipeline " + ", ".join(
+                f"{d} {k.prefix}" for d, k in keys
+            )
+    return None
+
+
+def _publish_restart(db: str, kind: Kind) -> None:
+    """Mark the restart under the lock and log once why this process waits."""
+    with _agent_lock:
+        first = (db, kind) not in _restart_pending
+        _restart_pending.add((db, kind))
+    if not first:
+        return
+    me = pool.current_job_id()
+    others = [j for j in pool.running_jobs() if j.id != me]
+    if others:
+        n = len(others)
+        names = ", ".join(f"{j.kind} {j.tid or j.db}" for j in others)
+        log(
+            f"{kind.prefix} {db}: restart-self: waiting for {n} running job"
+            f"{'s' if n != 1 else ''} ({names})"
+        )
+
+
+def _restart_unpend(db: str, kind: Kind) -> None:
+    with _agent_lock:
+        _restart_pending.discard((db, kind))
 
 
 @contextmanager
 def agent_start() -> Iterator[bool]:
     """Hold the agent lock for the block; yields whether a new agent job may start."""
     with _agent_lock:
-        yield not (_agent_hold or _agent_step or _install_changed)
+        yield not (_agent_hold or _agent_step or _install_changed or _restart_pending)
 
 
 def agent_block_reason() -> str | None:
@@ -1417,6 +1460,9 @@ def _tick_repo(
             save_state(s)
         return None
     before = _run(s, db, kind)
+    if before.restart is not None:
+        # the steps after restart-self run in the restarted process only (note_start clears it)
+        return None
     rec = before
     handled = False
     try:
@@ -1466,6 +1512,7 @@ def _tick_repo(
         if isinstance(out, _Parked) and not stopping():
             out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         if isinstance(out, _Restart) and not stopping():
+            _publish_restart(db, kind)
             return Restart(_restart_argv(), db, kind)
         return None
     finally:
@@ -1604,6 +1651,7 @@ def restart_pending_text(db: str, mark: RestartMark, installed: str) -> str:
 
 def restart_cancelled(s, db: str, kind: Kind = CHANGE) -> None:
     """A stop arrived before the exec: `restart-self` stays current, no hold (REQ-154 (c))."""
+    _restart_unpend(db, kind)
     rec = _run(s, db, kind)
     rec = rec.evolve(
         index=max(rec.index - 1, 0),
@@ -1619,6 +1667,7 @@ def restart_cancelled(s, db: str, kind: Kind = CHANGE) -> None:
 def restart_failed(s, db: str, ex: BaseException, kind: Kind = CHANGE) -> None:
     """The exec failed: go back to `restart-self` and hold there (Decision 7)."""
     now = datetime.now(UTC)
+    _restart_unpend(db, kind)
     rec = _run(s, db, kind)
     rec = rec.evolve(index=max(rec.index - 1, 0), restart=None, installed=False)
     step = rec.steps[rec.index] if rec.index < len(rec.steps) else "restart-self"
