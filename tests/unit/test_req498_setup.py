@@ -131,6 +131,22 @@ BASELINE = [
         "add repos.*.size_budget; see docs/guide/how/size-debt.md",
         "docs/guide/how/size-debt.md",
     ),
+    (
+        "warn",
+        "config-coverage",
+        "boundary-debt (since 0.66.0) is not set up: a candidate when layer-boundary violations "
+        "exceed the repo's boundary budget",
+        "add repos.*.boundary_budget; see docs/reference/configuration.md",
+        "docs/guide/how/boundary-debt.md",
+    ),
+    (
+        "warn",
+        "config-coverage",
+        "path-debt (since 0.66.0) is not set up: a candidate when second code paths of "
+        "declared operations exceed the target",
+        "add repos.*.path_registry; see docs/guide/how/path-debt.md",
+        "docs/guide/how/path-debt.md",
+    ),
 ]
 
 

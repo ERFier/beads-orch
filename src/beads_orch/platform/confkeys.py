@@ -502,6 +502,32 @@ KEYS: tuple[Key, ...] = (
         since="0.66.0",
     ),
     Key(
+        "repos.*.path_registry",
+        "gate",
+        help="Repo-relative path of the path registry (ADR-0173); unset turns path-debt off.",
+        since="0.66.0",
+    ),
+    Key(
+        "repos.*.path_debt_target",
+        "gate",
+        default=0,
+        help="Second paths the path-debt detector tolerates (integer >= 0).",
+        since="0.66.0",
+    ),
+    Key(
+        "repos.*.boundary_budget",
+        "gate",
+        help="Repo-relative boundary-budget file (ADR-0170); unset turns boundary-debt off.",
+        since="0.66.0",
+    ),
+    Key(
+        "repos.*.boundary_debt_target",
+        "gate",
+        default=0,
+        help="Boundary violations the boundary-debt detector tolerates (integer >= 0).",
+        since="0.66.0",
+    ),
+    Key(
         "repos.*.test_budget_s",
         "gate",
         help="Added-test duration budget in seconds.",

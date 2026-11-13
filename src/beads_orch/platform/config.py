@@ -605,30 +605,64 @@ def _check_flaky_debt(repos: dict, roles: dict) -> None:
             )
 
 
-def _check_size_debt(repos: dict) -> None:
-    """Validate the size-debt keys of each repo (ADR-0169, REQ-730)."""
+def _check_debt_budgets(repos: dict) -> None:
+    """Validate the size-debt and boundary-debt keys (ADR-0169, ADR-0170, REQ-730, REQ-736)."""
     for db, repo in repos.items():
         if not isinstance(repo, dict):
             continue
-        if "size_budget" in repo:
-            value = repo["size_budget"]
+        for key, target in (
+            ("size_budget", "size_debt_target"),
+            ("boundary_budget", "boundary_debt_target"),
+        ):
+            if key in repo:
+                value = repo[key]
+                pure = PurePosixPath(value) if isinstance(value, str) else None
+                if (
+                    pure is None
+                    or not value
+                    or "\\" in value
+                    or "\0" in value
+                    or pure.is_absolute()
+                    or ".." in pure.parts
+                ):
+                    raise ConfigError(
+                        f"orch.toml: [repos.{db}] {key} must be a repo-relative path "
+                        f"without '..', got {value!r}"
+                    )
+            if target in repo:
+                value = repo[target]
+                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                    raise ConfigError(
+                        f"orch.toml: [repos.{db}] {target} must be an integer >= 0, got {value!r}"
+                    )
+
+
+def _check_path_debt(repos: dict) -> None:
+    """Validate the path-debt keys of each repo (ADR-0173, REQ-742)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        if "path_registry" in repo:
+            value = repo["path_registry"]
+            pure = PurePosixPath(value) if isinstance(value, str) else None
             if (
-                not isinstance(value, str)
+                pure is None
                 or not value
                 or "\\" in value
                 or "\0" in value
-                or PurePosixPath(value).is_absolute()
-                or ".." in PurePosixPath(value).parts
+                or pure.is_absolute()
+                or (len(value) > 1 and value[1] == ":" and value[0].isalpha())
+                or ".." in pure.parts
             ):
                 raise ConfigError(
-                    f"orch.toml: [repos.{db}] size_budget must be a repo-relative path "
+                    f"orch.toml: [repos.{db}] path_registry must be a repo-relative path "
                     f"without '..', got {value!r}"
                 )
-        if "size_debt_target" in repo:
-            value = repo["size_debt_target"]
+        if "path_debt_target" in repo:
+            value = repo["path_debt_target"]
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ConfigError(
-                    f"orch.toml: [repos.{db}] size_debt_target must be an integer >= 0, "
+                    f"orch.toml: [repos.{db}] path_debt_target must be an integer >= 0, "
                     f"got {value!r}"
                 )
 
@@ -795,7 +829,8 @@ class Config:
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
         _check_flaky_debt(self.repos, self.roles)
-        _check_size_debt(self.repos)
+        _check_debt_budgets(self.repos)
+        _check_path_debt(self.repos)
         _check_architecture_review(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)

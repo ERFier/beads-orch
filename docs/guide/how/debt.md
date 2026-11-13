@@ -26,4 +26,4 @@ orch keeps one registry of debt detectors and one path that files their tickets.
 
 ## Details
 
-[ADR-0166](../../adr/0166-debt-framework.md) and the spec `debt-framework` in `openspec/changes/debt-framework`. The detectors: [Gate debt](gate-debt.md), [Flaky debt](flaky-debt.md), [Size debt](size-debt.md) and [Test budget](test-budget.md).
+[ADR-0166](../../adr/0166-debt-framework.md) and the spec `debt-framework` in `openspec/changes/debt-framework`. The detectors: [Gate debt](gate-debt.md), [Flaky debt](flaky-debt.md), [Size debt](size-debt.md), [Boundary debt](boundary-debt.md), [Path debt](path-debt.md) and [Test budget](test-budget.md).

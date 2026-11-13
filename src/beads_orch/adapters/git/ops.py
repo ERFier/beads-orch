@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -400,16 +400,24 @@ def tree_line_counts(
         wanted.append((path, oid))
     if not wanted:
         return {}
+    blobs = _read_blobs(cwd, [oid for _, oid in wanted])
+    return {path: count(blob) for (path, _), blob in zip(wanted, blobs, strict=True)}
+
+
+def _read_blobs(cwd: str | Path, oids: list[str]) -> list[bytes]:
+    """The contents of `oids`, in order, through one `git cat-file --batch`.
+
+    A non-zero exit, a `missing` or malformed header or a short read raises RuntimeError."""
     cat_cmd = ["git", "cat-file", "--batch"]
-    stdin = "".join(f"{oid}\n" for _, oid in wanted).encode()
+    stdin = "".join(f"{oid}\n" for oid in oids).encode()
     p = git("cat-file", "--batch", cwd=cwd, check=False, binary=True, input=stdin)
     if p.returncode != 0:
         err = p.stderr.decode("utf-8", "replace")
         raise RuntimeError(f"{' '.join(cat_cmd)} failed: {one_line(err)}")
     out = p.stdout
     pos = 0
-    counts: dict[str, int] = {}
-    for path, oid in wanted:
+    blobs: list[bytes] = []
+    for oid in oids:
         nl = out.find(b"\n", pos)
         header = out[pos:nl].decode("utf-8", "replace").split(" ") if nl >= 0 else []
         if len(header) != 3 or header[1] != "blob" or not header[2].isdigit():
@@ -420,9 +428,62 @@ def tree_line_counts(
             raise RuntimeError(f"{' '.join(cat_cmd)}: short read for object {oid}")
         if out[start + size : start + size + 1] != b"\n":
             raise RuntimeError(f"{' '.join(cat_cmd)}: bad terminator after object {oid}")
-        counts[path] = count(out[start : start + size])
+        blobs.append(out[start : start + size])
         pos = start + size + 1
-    return counts
+    return blobs
+
+
+def tree_file(cwd: str | Path, rev: str, path: str) -> tuple[str, str | None]:
+    """Public reader of one tree entry at `rev` (ADR-0150): `_tree_file` for other modules."""
+    return _tree_file(cwd, rev, path)
+
+
+def tree_sources(
+    cwd: str | Path,
+    rev: str,
+    roots: Sequence[str],
+    suffix: str = ".py",
+    max_bytes: int = 1_000_000,
+) -> tuple[dict[str, str], list[str]]:
+    """Path -> decoded text of the `suffix` regular-file blobs of `rev` under `roots`, and the
+    sorted paths skipped for exceeding `max_bytes` (ADR-0170, REQ-737).
+
+    One `git ls-tree -r -z -l --full-tree` and one `git cat-file --batch`; symlinks and
+    submodules are not read, the working tree never; text is UTF-8 with replacement. A git
+    failure raises RuntimeError naming the command."""
+    if rev.startswith("-") or any(root.startswith("-") for root in roots):
+        raise ValueError(f"invalid revision or root: {rev!r} {list(roots)!r}")
+    if not roots:
+        return {}, []  # no pathspec would list the whole tree
+    ls_cmd = ["git", "ls-tree", "-r", "-z", "-l", "--full-tree", rev, "--", *roots]
+    r = git("ls-tree", "-r", "-z", "-l", "--full-tree", rev, "--", *roots,
+            cwd=cwd, check=False, binary=True)  # fmt: skip
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace")
+        raise RuntimeError(f"{' '.join(ls_cmd)} failed: {one_line(err)}")
+    wanted: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for raw in r.stdout.split(b"\0"):
+        meta, sep, path = os.fsdecode(raw).partition("\t")
+        fields = meta.split()
+        if not sep or len(fields) != 4 or not path.endswith(suffix):
+            continue
+        mode, otype, oid, size = fields
+        if otype != "blob" or mode not in ("100644", "100755") or not OID_RE.fullmatch(oid):
+            continue
+        if not size.isdigit():
+            continue
+        if int(size) > max_bytes:
+            skipped.append(path)
+            continue
+        wanted.append((path, oid))
+    if not wanted:
+        return {}, sorted(skipped)
+    blobs = _read_blobs(cwd, [oid for _, oid in wanted])
+    texts = {
+        p: b.decode("utf-8", errors="replace") for (p, _), b in zip(wanted, blobs, strict=True)
+    }
+    return texts, sorted(skipped)
 
 
 def change_proposal_text(db: str, entry: dict) -> str | None:

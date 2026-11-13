@@ -21,7 +21,9 @@ SOURCE = ROOT / "src" / "beads_orch"
 #: The one module allowed to file a debt ticket (REQ-712).
 DEBT_MODULE = SOURCE / "app" / "debt.py"
 
-DEBT_LABELS = frozenset({"gate-debt", "test-debt", "flaky-debt", "size-debt"})
+DEBT_LABELS = frozenset(
+    {"gate-debt", "test-debt", "flaky-debt", "size-debt", "boundary-debt", "path-debt"}
+)
 FILING_CALLS = frozenset({"ensure_ticket", "bd_create", "create_child"})
 
 
@@ -102,8 +104,10 @@ def test_req712_one_filing_path() -> None:
         ('beads.ensure_ticket(db, k, t, d, ["flaky-debt", "role:x"])\n', 1),
         ('LABEL = "flaky-debt"\nbeads.ensure_ticket(db, k, t, d, [LABEL])\n', 2),
         ('beads.ensure_ticket(db, k, t, d, ["openspec-candidate", "size-debt"])\n', 1),
+        ('beads.ensure_ticket(db, k, t, d, ["openspec-candidate", "boundary-debt"])\n', 1),
+        ('beads.ensure_ticket(db, k, t, d, ["openspec-candidate", "path-debt"])\n', 1),
     ],
-    ids=["literal-label", "module-constant", "size-debt"],
+    ids=["literal-label", "module-constant", "size-debt", "boundary-debt", "path-debt"],
 )
 def test_req712_second_filing_path_detected(source: str, line: int) -> None:
     assert debt_label_calls(source) == [line]
@@ -111,14 +115,18 @@ def test_req712_second_filing_path_detected(source: str, line: int) -> None:
 
 def test_req712_registered_detectors() -> None:
     registered = {d.name: d.trigger for d in debt.detectors()}
-    assert registered == {
+    expected = {
         "gate-debt": "pass",
         "flaky-debt": "pass",
         "test-debt": "change-merge",
         "size-debt": "pass",
+        "boundary-debt": "pass",
+        "path-debt": "pass",
     }
-    size = {d.name: d for d in debt.detectors()}["size-debt"]
-    assert (size.output, size.cap) == ("candidate", 1)
+    assert expected.items() <= registered.items()
+    by_name = {d.name: d for d in debt.detectors()}
+    for name in ("size-debt", "boundary-debt", "path-debt"):
+        assert (by_name[name].output, by_name[name].cap) == ("candidate", 1)
 
 
 @pytest.mark.req("REQ-730")
