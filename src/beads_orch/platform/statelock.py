@@ -94,10 +94,19 @@ def _write_state_doc(doc: dict) -> None:
     util.atomic_write(C.state_file, json.dumps(doc, indent=2, ensure_ascii=False))
 
 
-def _rewrite_state(fn: Callable[[dict], dict], who: str) -> None:
-    """Under the state lock: read and validate the disk document, write what `fn(disk)` returns."""
+def rewrite_state(fn: Callable[[dict], dict], who: str) -> None:
+    """Under the state lock: read and validate the disk document, write what `fn(disk)` returns.
+
+    The public read-modify-write of state.json: `fn` gets the current disk document and returns
+    the whole document to write, so concurrent writers never lose each other's sections. A
+    missing file reads as {}; an unreadable one raises RuntimeError naming `who` and leaves the
+    file as it is.
+    """
     with state_lock():
         _write_state_doc(fn(_read_state_doc(who)))
+
+
+_rewrite_state = rewrite_state
 
 
 def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
