@@ -18,7 +18,7 @@ TBD - created by archiving change agent-context. Update Purpose after archive.
 
 #### Scenario: Spec Kit output unchanged
 - **WHEN** `orch spec-context --repo app --format speckit` runs
-- **THEN** stdout equals the text `orch spec-context --repo app --format speckit` printed before this change for the same `orch.toml`
+- **THEN** stdout equals the text `orch spec-constitution --repo app` printed before this change for the same `orch.toml`
 
 #### Scenario: Value with a line break
 - **WHEN** repo `app` sets `test_command = "make lint\nmake test"`
