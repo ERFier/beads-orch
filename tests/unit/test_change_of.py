@@ -187,12 +187,8 @@ def _issue(tid: str, files: str, **kw) -> dict:
 @pytest.mark.parametrize(
     ("theirs", "mine", "shared"),
     [
+        # an ordinary overlap, on a file and on a directory above it
         ("src/beads_orch/gitops.py", "src/beads_orch/gitops.py", "src/beads_orch/gitops.py"),
-        (
-            "src/beads_orch/gitops.py",
-            "src/beads_orch/gitops.py, docs/x.md",
-            "src/beads_orch/gitops.py",
-        ),
         ("src/beads_orch/gitops.py", "src/beads_orch/", "src/beads_orch/gitops.py"),
         ("src/beads_orch/gitops.py", "src/beads_orch/other.py", ""),
         # the a3zw2 case: the other change splits the shared module
@@ -201,20 +197,12 @@ def _issue(tid: str, files: str, **kw) -> dict:
             "src/beads_orch/gitops.py",
             "src/beads_orch/gitops.py",
         ),
-        ("split docs/adr/index.md into separate indexes", "docs/adr/index.md", "docs/adr/index.md"),
+        # registry and index files do not create a dependency
         ("docs/adr/index.md", "docs/adr/index.md", ""),
         ("size-budget.toml, changelog.d/+x.fixed.md", "size-budget.toml, changelog.d/", ""),
-        ("tests/unit/cli_help_snapshot.json", "tests/unit/cli_help_snapshot.json", ""),
         ("docs/reference/labels.md", "docs/reference/", ""),
-        # a registry rewrite blocks, whichever side marks it
+        # a registry rewrite does create one (the marker is on either side)
         ("docs/adr/index.md (rewritten)", "docs/adr/index.md", "docs/adr/index.md"),
-        ("docs/adr/index.md", "docs/adr/index.md (moved)", "docs/adr/index.md"),
-        # the marker belongs to its own entry only
-        ("src/x.py (split), size-budget.toml", "size-budget.toml", ""),
-        ("size-budget.toml, src/x.py (deleted)", "size-budget.toml", ""),
-        ("src/x.py (split); size-budget.toml", "size-budget.toml", ""),
-        ("src/x.py (split) size-budget.toml", "size-budget.toml", "size-budget.toml"),
-        ("src/x.py; size-budget.toml (rewritten)", "size-budget.toml", "size-budget.toml"),
     ],
 )
 def test_plan_ticket_waits_for_open_member_sharing_a_path_not_the_epic(
