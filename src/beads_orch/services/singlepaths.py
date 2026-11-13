@@ -22,8 +22,12 @@ __all__ = [
     "Site",
     "Sites",
     "Violation",
+    "by_operation",
+    "check",
+    "is_owner",
     "module_of",
     "parse",
+    "second_paths",
 ]
 
 MAX_ROOTS = 20
@@ -223,3 +227,93 @@ def parse(text: str) -> Registry:
         pairs.add(pair)
         allows.append(entry)
     return Registry(parsed_roots, tuple(operations), tuple(allows))
+
+
+def is_owner(module: str, op: Operation) -> bool:
+    """True when `module` is an owner of `op` or a submodule of one."""
+    return any(module == owner or module.startswith(owner + ".") for owner in op.owners)
+
+
+def _outside(found: Sites, registry: Registry) -> list[tuple[Operation, Site]]:
+    by_name = {op.name: op for op in registry.operations}
+    return [
+        (by_name[s.operation], s)
+        for s in found.sites
+        if s.operation in by_name and not is_owner(s.module, by_name[s.operation])
+    ]
+
+
+def second_paths(found: Sites, registry: Registry) -> int:
+    """Number of call sites outside the owners, allowed or not."""
+    return len(_outside(found, registry))
+
+
+def by_operation(found: Sites, registry: Registry) -> list[tuple[str, list[str]]]:
+    """Second-path modules per operation, for the detector's data block."""
+    out: dict[str, list[str]] = {}
+    for op, site in _outside(found, registry):
+        out.setdefault(op.name, []).append(site.module)
+    return [(name, sorted(modules)) for name, modules in sorted(out.items())]
+
+
+def check(found: Sites, registry: Registry) -> list[Violation]:
+    """Compare call sites with the registry: new, stale, reason, unknown, unmatched (REQ-740)."""
+    declared = {op.name: op for op in registry.operations}
+    present = {(s.operation, s.module) for s in found.sites}
+    allowed = {(a.operation, a.caller) for a in registry.allows}
+    out: list[Violation] = []
+    for op, site in _outside(found, registry):
+        if (op.name, site.module) not in allowed:
+            out.append(
+                Violation(
+                    "new",
+                    op.name,
+                    site.module,
+                    f"{site.module} performs {op.name!r} outside its owners "
+                    f"({', '.join(op.owners)}): go through the owner, or add an [[allow]] "
+                    f"entry with a reason",
+                )
+            )
+    for entry in registry.allows:
+        if entry.operation not in declared:
+            out.append(
+                Violation(
+                    "unknown",
+                    entry.operation,
+                    entry.caller,
+                    f"[[allow]] for {entry.caller} names undeclared operation "
+                    f"{entry.operation!r}: declare the operation or remove the entry",
+                )
+            )
+        elif (entry.operation, entry.caller) not in present:
+            out.append(
+                Violation(
+                    "stale",
+                    entry.operation,
+                    entry.caller,
+                    f"{entry.caller} no longer performs {entry.operation!r}: remove the entry",
+                )
+            )
+        if not entry.reason.strip():
+            out.append(
+                Violation(
+                    "reason",
+                    entry.operation,
+                    entry.caller,
+                    f"[[allow]] for {entry.operation!r} in {entry.caller} has no reason: "
+                    f"add a reason",
+                )
+            )
+    seen = {operation for operation, _ in present}
+    for name in declared:
+        if name not in seen:
+            out.append(
+                Violation(
+                    "unmatched",
+                    name,
+                    None,
+                    f"no matcher of operation {name!r} finds a call site: fix the matcher "
+                    f"or remove the operation",
+                )
+            )
+    return sorted(out, key=lambda v: (v.operation, v.module or "", v.kind))

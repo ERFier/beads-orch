@@ -95,3 +95,59 @@ def test_req739_matcher_bound_is_per_operation():
 def test_req739_empty_reason_and_undeclared_operation_parse():
     extra = '[[allow]]\noperation = "nope"\ncaller = "pkg.a"\nreason = ""\n'
     assert reg(extra).allows == (sp.Allow("nope", "pkg.a", ""),)
+
+
+def _sites(*found: tuple[str, str]) -> sp.Sites:
+    return sp.Sites(tuple(sp.Site(op, module, (1,)) for op, module in found), ())
+
+
+def _kinds(violations: list[sp.Violation]) -> set[tuple[str, str, str | None]]:
+    return {(v.kind, v.operation, v.module) for v in violations}
+
+
+def test_req740_new_and_stale_entries():
+    registry = reg('[[allow]]\noperation = "atomic-replace"\ncaller = "pkg.app.x"\nreason = "r"\n')
+    found = _sites(("atomic-replace", "pkg.app.y"))
+    kinds = _kinds(sp.check(found, registry))
+    assert ("new", "atomic-replace", "pkg.app.y") in kinds
+    assert ("stale", "atomic-replace", "pkg.app.x") in kinds
+
+
+def test_req740_guard_renamed_away_is_unmatched():
+    found = _sites(("atomic-replace", "pkg.platform"), ("bd-create", "pkg.adapters.beads"))
+    assert ("unmatched", "branch-move", None) in _kinds(sp.check(found, reg()))
+
+
+@pytest.mark.parametrize("module", ["pkg.platform", "pkg.platform.fs"])
+def test_owner_or_owner_submodule_site_is_no_second_path(module: str):
+    found = _sites(("atomic-replace", module))
+    assert sp.second_paths(found, reg()) == 0
+    assert not any(v.kind == "new" for v in sp.check(found, reg()))
+
+
+def test_allowed_site_counts_as_second_path_but_is_not_new():
+    registry = reg('[[allow]]\noperation = "atomic-replace"\ncaller = "pkg.app.x"\nreason = "r"\n')
+    found = _sites(("atomic-replace", "pkg.app.x"))
+    assert sp.second_paths(found, registry) == 1
+    assert not any(v.kind == "new" for v in sp.check(found, registry))
+
+
+def test_unknown_allow_with_empty_reason_reports_unknown_and_reason():
+    registry = reg('[[allow]]\noperation = "nope"\ncaller = "pkg.a"\nreason = ""\n')
+    kinds = _kinds(sp.check(_sites(("atomic-replace", "pkg.platform")), registry))
+    assert ("unknown", "nope", "pkg.a") in kinds
+    assert ("reason", "nope", "pkg.a") in kinds
+
+
+def test_by_operation_lists_sorted_second_path_modules_only():
+    found = _sites(
+        ("atomic-replace", "pkg.app.y"),
+        ("atomic-replace", "pkg.app.x"),
+        ("atomic-replace", "pkg.platform"),
+        ("bd-create", "pkg.app.z"),
+        ("bd-create", "pkg.adapters.beads"),
+    )
+    assert sp.by_operation(found, reg()) == [
+        ("atomic-replace", ["pkg.app.x", "pkg.app.y"]),
+        ("bd-create", ["pkg.app.z"]),
+    ]
