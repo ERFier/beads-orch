@@ -470,7 +470,7 @@ def budget_gates(
     lines: list[dict], repo: str, change_tickets: Collection[str]
 ) -> tuple[dict, dict] | None:
     """(G, R) of a change (ADR-0029 Decision 5); None without G or R."""
-    picked = _budget_pick(lines, repo, change_tickets)
+    picked = budget_pick(lines, repo, change_tickets)
     if picked is None or not picked[1]:
         return None
     return picked[0], picked[1][-1]
@@ -480,7 +480,7 @@ def test_budget(
     lines: list[dict], repo: str, change_tickets: Collection[str], e2e_group: str
 ) -> dict | None:
     """The budget result of a change from G and R of `budget_gates`; None without them."""
-    picked = _budget_pick(lines, repo, change_tickets)
+    picked = budget_pick(lines, repo, change_tickets)
     if picked is None or not picked[1]:
         return None
     gate, earlier = picked
@@ -543,7 +543,7 @@ NOISE_GATES = 10
 NOISE_MIN = 3
 
 
-def _budget_pick(
+def budget_pick(
     lines: list[dict], repo: str, change_tickets: Collection[str]
 ) -> tuple[dict, list[dict]] | None:
     """(G, earlier) of a change; earlier counts valid gates strictly before its first gate."""

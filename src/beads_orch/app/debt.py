@@ -688,7 +688,7 @@ def _detect_test_debt(inputs: Inputs) -> list[Finding]:
     group = repo.get("test_budget_e2e_group", "tests/e2e")
     lines = journal.read()
     pair = journal.budget_gates(lines, db, {tid})
-    earlier = (journal._budget_pick(lines, db, {tid}) or ({}, []))[1]
+    earlier = (journal.budget_pick(lines, db, {tid}) or ({}, []))[1]
     res = journal.test_budget(lines, db, {tid}, group)
     inputs.record["test_budget"] = res if res is not None else {}
     if res is None:
