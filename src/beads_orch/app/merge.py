@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..adapters.beads import BeadsTracker
+from ..adapters.beads.bd import fresh_reads
 from ..adapters.git import ops
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
@@ -393,7 +394,8 @@ class GitMergeEffects:
 class _GitopsTracker(BeadsTracker):
     """The tracker whose merge-epilogue calls go through `gitops` at call time (ADR-0133).
 
-    The row of the merged ticket is the one the caller already read: the epilogue adds no read.
+    The epilogue reads the merged ticket afresh, past the pass cache: the row the caller read
+    before the merge job started can lack a flag set since (`release_after_merge`).
     """
 
     def __init__(self, db: str, row: dict | None = None) -> None:
@@ -401,9 +403,11 @@ class _GitopsTracker(BeadsTracker):
         self._row = row
 
     def get(self, issue_id: str, *, check: bool = True) -> Issue | None:
-        if self._row is not None and self._row.get("id") == issue_id:
-            return self._row
-        return gitops.issue(self.db, issue_id) or None
+        with fresh_reads():
+            row = gitops.issue(self.db, issue_id)
+        if not row:
+            raise OSError(f"{issue_id}: bd returned no row")  # the epilogue retries (ADR-0133)
+        return row
 
     def remove_label(self, issue_id: str, label: str, *, check: bool = False) -> None:
         gitops.label_rm(self.db, issue_id, label)
@@ -486,7 +490,10 @@ def _service(
     target: str,
     effects: GitMergeEffects | None = None,
     gate: Any = None,
+    *,
+    review: bool = True,
 ) -> MergeService:
+    """The merge service of one merge; `review=False` passes no Reviewed-by trailer (REQ-166)."""
     repo = tickets(s)
     return MergeService(
         gitops.vcs(db),
@@ -499,7 +506,9 @@ def _service(
         utc_z,
         steps=_SafeSteps(merge_steps(s), s),
         allowed=lambda b: gitops.movable(db, b, s),
-        trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
+        trailers=(lambda t: gitops.review_trailers(repo.ticket(db, t)))
+        if review
+        else (lambda t: ()),
     )
 
 
@@ -579,8 +588,10 @@ def merge_change(
         raise ValueError(f"{base} is not a branch orch may move in {db}.")
     spec = change_spec(db, tid, s, rec, decided=decided, approved=approved)
     unit = UnitRef(UnitKind.TICKET, db, tid)
+    # a change merge carries no review trailer: its epic's review_tool is not the reviewer of
+    # the merged tickets (REQ-166 (e), ADR-0027 D6)
     tested = _TestedGate(gates.TicketGate(s, db, tid, i, base), db)
-    result = _service(db, tid, s, i, base, gate=tested).merge(unit, spec)
+    result = _service(db, tid, s, i, base, gate=tested, review=False).merge(unit, spec)
     if result.ok:
         _reset_base_gate(db, tid, tested.tested)
     return result.as_tuple()

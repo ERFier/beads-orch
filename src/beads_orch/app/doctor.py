@@ -1317,8 +1317,8 @@ def _decisions_file(ctx: Context) -> list[Result]:
     return [
         Result(
             "warn",
-            f"decisions_file is deprecated (ADR-0074): import it with "
-            f"orch decisions import --repo {db} {_clean(str(dfile), 120)} and remove the key",
+            f"decisions_file removed (ADR-0074): import it with "
+            f"orch decisions import --repo {db} {_clean(str(dfile), 120)} and delete the key",
             f"run orch decisions import, then remove decisions_file from repo {db}",
         )
     ]
@@ -2171,7 +2171,7 @@ _BUILTINS: tuple[Check, ...] = (
         "decisions-file",
         "repo",
         _decisions_file,
-        doc="A repo does not still set the deprecated decisions_file.",
+        doc="A repo does not still set the removed decisions_file.",
     ),
     Check(
         "spec-context",

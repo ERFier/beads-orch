@@ -3,6 +3,8 @@
 # The links were recorded by the ADR review of 2026-11-12: every later ADR that changes an
 # earlier one, declared or not. `by` is the later ADR, `decisions` the changed decisions of `id`.
 # From ADR-0174 on, an ADR declares its links in its own Amends:/Supersedes: lines instead.
+# `code_differs` records where the code deliberately differs from an ADR's text and the code
+# stands, decided by the human in the review (no later ADR changes it).
 
 [modules]
 agent_env = "platform/agent_env.py"
@@ -923,6 +925,7 @@ links = []
 
 [[adr]]
 id = "0168"
+code_differs = ["D3 names adapters/agentcli for agentcli; the module is app/cli/agent.py (user decision 2026-11-13: the wrapper bytes of ADR-0009/0010 stay)"]
 links = []
 
 [[adr]]
@@ -930,5 +933,13 @@ id = "0169"
 links = []
 
 [[adr]]
+id = "0170"
+links = []
+
+[[adr]]
 id = "0171"
+links = []
+
+[[adr]]
+id = "0173"
 links = []

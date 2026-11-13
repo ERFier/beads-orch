@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-24 · Builds on ADR-0013 (gate stages, `$GATE_RESULT`, Decision 5 wordings), ADR-0018 (orch concludes merges, branch handling), ADR-0032 (agent prompt rules: review prompts put environment limits into `notes`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0178](0178-review-sees-earlier-findings.md) (D2).
+
 ## Context
 
 **Reviews drip findings one round at a time.** On 2026-10-23, codex as the tool of the `review` role reported one new finding per round on `beads-orch-tygv.13`:

@@ -9,7 +9,7 @@ import pytest
 from beads_orch.app import agents
 from beads_orch.app import decisions as app_decisions
 from beads_orch.app.state_text import decisions_text
-from beads_orch.platform.config import C, repo_path
+from beads_orch.platform.config import C
 from beads_orch.store import decisions
 from beads_orch.store.state import load_state, save_state
 
@@ -65,7 +65,6 @@ def _edit(ws, db, rid, **fields):
         "Record created by an agent",
         "Record edited after registration",
         "Label added by hand",
-        "File still read",
     ],
 )
 def test_req363_part(ws, monkeypatch, case):
@@ -103,7 +102,7 @@ def test_req363_part(ws, monkeypatch, case):
         assert "Imports run" not in decisions_text(DB, TICKET)
         assert len([x for x in logs if "changed since it was recorded" in x]) == 1
         assert json.dumps(decisions.registry(load_state(), DB), sort_keys=True) == reg
-    elif case == "Label added by hand":
+    else:  # Label added by hand
         _register(DB, rid, sha, adr="ADR-0001", areas=["import"])
         other = {**TICKET, "labels": ["area:ui"]}
         reg = json.dumps(decisions.registry(load_state(), DB), sort_keys=True)
@@ -111,10 +110,15 @@ def test_req363_part(ws, monkeypatch, case):
         assert "Imports run" not in decisions_text(DB, other)
         assert "Imports run" in decisions_text(DB, TICKET)
         assert json.dumps(decisions.registry(load_state(), DB), sort_keys=True) == reg
-    else:
-        path = repo_path(DB) / C.repos[DB]["decisions_file"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("OLD" + "x" * 5000, encoding="utf-8")
-        text = decisions_text(DB, TICKET)
-        assert f"### Decisions in {DB} (decisions_file, deprecated)\n{'x' * 5000}" in text
-        assert "OLD" not in text
+
+
+@pytest.mark.req("REQ-366")
+def test_req366_legacy_decisions_file_is_not_read(ws):
+    from beads_orch.platform.config import repo_path
+
+    C.repos[DB]["decisions_file"] = "docs/decisions.md"
+    path = repo_path(DB) / "docs/decisions.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("LEGACY-RULE", encoding="utf-8")
+    assert "LEGACY-RULE" not in decisions_text(DB, TICKET)
+    assert "decisions_file" not in decisions_text(DB, TICKET)

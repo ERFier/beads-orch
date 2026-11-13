@@ -10,8 +10,8 @@ include = ["tests/*.py"]
 lines = 1500
 
 [files."src/beads_orch/app/agents.py"]
-lines = 1028
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1044
+reason = "recorded at ratchet start (debt-size-detector); beads-orch-4onwe.4 added _last_line (the no-result-file detail) beside _classify_run, which reads the run's streams there; it cannot move out in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/candidates.py"]
 lines = 2572
@@ -34,12 +34,12 @@ lines = 1031
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/review.py"]
-lines = 1008
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1040
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x: _review_parts wires the earlier-findings parts into the prompt and the processor calls _log_checklist, both in this ticket's Files; pure code is in core/reviewresult.py"
 
 [files."src/beads_orch/app/merge.py"]
-lines = 1081
-reason = "beads-orch-bdpnz.11.6 (REQ-749) _TestedGate and _reset_base_gate reset the base gate count beside the merge results they read, and beads-orch-bdpnz.11 counts standalone merges there; neither can move in this change; reduce through the size-debt candidate"
+lines = 1092
+reason = "beads-orch-bdpnz.11.6 (REQ-749) _TestedGate and _reset_base_gate reset the base gate count beside the merge results they read, and beads-orch-bdpnz.11 counts standalone merges there; also beads-orch-urpkm (change merge passes no trailers in the one MergeService path, REQ-166) and beads-orch-6w797.4 (_GitopsTracker.get reads inside fresh_reads); none of it can move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1788
@@ -54,20 +54,20 @@ lines = 1807
 reason = "beads-orch-bdpnz.9 (REQ-751) key checks sit in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742) sits beside _check_flaky_debt; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
-lines = 1484
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1487
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x: append_agent gains the findings parameter and fills the line dict it builds for the private append; aggregation is in core/reviewresult.py"
 
 [files."src/beads_orch/platform/layers.py"]
-lines = 1230
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1237
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-pdej8 (machine=False switch for the agent channel, ADR-0045 D8, cannot move in this change); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/util.py"]
 lines = 1009
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4673
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 4676
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (the flow test asserts the member dependency and log line; the test stays in this file)"
 
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1651

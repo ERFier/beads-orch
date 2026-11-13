@@ -307,7 +307,6 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr("beads_orch.app.kinds.common.git", lambda *a, **k: h.calls.append(a))
     monkeypatch.setattr("beads_orch.app.kinds.work.git", lambda *a, **k: h.calls.append(a))
     monkeypatch.setattr("beads_orch.app.kinds.review.git", lambda *a, **k: h.calls.append(a))
-    monkeypatch.setattr("beads_orch.app.kinds.plan.git", lambda *a, **k: h.calls.append(a))
     monkeypatch.setattr("beads_orch.app.kinds.summary.git", lambda *a, **k: h.calls.append(a))
     monkeypatch.setattr("beads_orch.app.kinds.plan.keep_replanned", lambda *a: None)
     monkeypatch.setattr(plan, "_change_epic", lambda *a: "")

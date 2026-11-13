@@ -1902,9 +1902,9 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ORCH` | `orch-agent`, the command agents use to call back (`ask`, `backlog`, `ids`, `result`); see Agent environment |
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
-| `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$DECISIONS`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
+| `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
 | `$GATE_SETUP` | the repo's `gate_setup` from `orch.toml` (operator configuration, like the gate command), `(none)` when unset; the worker and tester prompts tell agents to run it in the same shell before the `TEST:` line, as the gate does |
-| `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS`, `$SYS_DECISIONS` | system repo name, snapshot path and paths |
+| `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS` | system repo name, snapshot path and paths |
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
@@ -1939,7 +1939,7 @@ The review and answer prompts are built from the same parts; their core parts, w
 Some bundled prompts are fragments rather than role prompts:
 - `openspec-input.md` and `spec-kit-input.md` are appended to planner prompts when a ticket's `Spec:` line points to a folder of that format. Placeholders: `$SPEC`, `$SPEC_REF`, `$SPEC_FILES`, `$SPEC_TASKS`, `$SCHEMAS_DIR`, and for OpenSpec also `$LIVING`.
 - `spec-delta.md` is added when the folder was planned before. Placeholders: `$ADDED`, `$CHANGED`, `$REMOVED`, `$TICKETS`, `$DIFF`, `$COMMIT`.
-- `constitution.md` is the template for `orch spec-constitution`.
+- `constitution.md` is the template for `orch spec-context --format speckit`.
 
 All of them can be overridden like any other prompt (docs/specs.md). A new spec format is an adapter module with `MARKER`, `title()`, `tasks()` and `prompt_section()`, registered in `specs.FORMATS`.
 
@@ -1988,13 +1988,13 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Without a shell:** use `orch-agent result` first, because it checks the JSON. An agent that cannot run shell commands (for example the read-only tool the template gives the answerer) writes the same JSON object with its file-writing tool directly to `$RESULT_PATH`, in one write and without temporary copies. The bundled answerer prompt leads with the file tool for that reason; the other result-writing prompts name it as a fallback. orch reads either file the same way: as untrusted JSON, known fields only (REQ-18), and an unreadable file gets one repair run. The path is orch's own value (from the run's working directory), never taken from ticket text. The continuation and repair messages name both ways and the path.
 - **Hand-written files:** custom prompts may still write `$RESULT_FILE` or `$RESULT_PATH` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed". `$RESULT_PATH` has no default: a custom prompt rendered by a custom call path keeps it literal.
 - **Migration:** additive. Custom prompts keep `$RESULT_FILE` and `$ORCH result`; users of `orch prompts --copy` can add the file-tool fallback sentence using `$RESULT_PATH`.
-- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`, the optional `depends_on` (ticket ids the blocked ticket waits for, ADR-0096) and the optional `test_commands` of plan and replan results, see [Result file](reference/result-file.md#test_commands)) are described by each role's prompt; the answerer result carries `"status": "done"`.
+- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`, the optional `depends_on` (ticket ids the blocked ticket waits for, ADR-0096) and the optional `test_commands` of plan and replan results, see [Result file](reference/result-file.md#test_commands)) and the review's optional `checklist` and per-finding `late` (see [Result file](reference/result-file.md#checklist-and-late-reviews)) are described by each role's prompt; the answerer result carries `"status": "done"`.
 
 ### Allocating sequential ids (ADR-0051, ADR-0055)
 
 Use `orch ids <prefix> [--count <n>] [--repo <db>]` to reserve ids for a human, or `orch-agent ids <prefix> [--count <n>]` from an agent run. Prefixes match `[A-Z]{1,8}-?`; `--count` is 1–20 and defaults to 1. `orch ids` defaults to the only configured repo and accepts `--repo` when the workspace has more than one repo. The agent command uses the run's repo and ticket as the reservation owner.
 
-The command scans every local branch (`refs/heads/*`) in the configured `adr_dir`, `security_dir` and `decisions_file`; for `ADR-`, ADR file names in `adr_dir` count too. Only numbers with one to six digits count. Ids found on branches and live reservations count upwards from 0 until the first number more than 100 above the previous one; for example, `REQ-999999` in a document is ignored when it is beyond that gap. A printed id never equals an id found on a branch. Padding follows the highest counted id, except `ADR-` ids start at `0001`. Each printed id is reserved in the `ids` section of `state.json` until the counted ids on the base branch reach it. A workspace whose ids start above 100 gets low ids first. Bad input or a repo without id paths exits 2; git or lock failures exit 1. There is no `orch.toml` key to configure.
+The command scans every local branch (`refs/heads/*`) in the configured `adr_dir`, and `security_dir`; for `ADR-`, ADR file names in `adr_dir` count too. Only numbers with one to six digits count. Ids found on branches and live reservations count upwards from 0 until the first number more than 100 above the previous one; for example, `REQ-999999` in a document is ignored when it is beyond that gap. A printed id never equals an id found on a branch. Padding follows the highest counted id, except `ADR-` ids start at `0001`. Each printed id is reserved in the `ids` section of `state.json` until the counted ids on the base branch reach it. A workspace whose ids start above 100 gets low ids first. Bad input or a repo without id paths exits 2; git or lock failures exit 1. There is no `orch.toml` key to configure.
 
 The bundled prompts reserve ids before writing ADR, requirement, risk or other sequential ids. Workspaces with custom prompts (including prompts copied with `orch prompts --copy`) should add the same rule: call `$ORCH ids <prefix> [--count <n>]` when ids are needed, and use the returned ids rather than choosing numbers from the current branch.
 
@@ -2049,9 +2049,9 @@ Commands (for humans; `orch-agent` has none):
 
 | Key | Status | Description |
 |---|---|---|
-| `[repos.<db>] decisions_file` | **deprecated** (ADR-0074) | The decision log appended to the prompt. Still read for one release; `orch doctor` warns. Import it and remove the key. `orch ids` still scans it. |
+| `[repos.<db>] decisions_file` | **removed** (ADR-0074) | No longer a known key and no longer read; `orch doctor` warns if it is still set. Import the file with `orch decisions import --repo <db> <path>` and delete the key. The placeholders `$DECISIONS` and `$SYS_DECISIONS` are removed with it. |
 
-**Migration from a `decisions_file`.** None is required at upgrade: every configuration loads, `decisions_file` is still read, and older results without `decision` work as before. A workspace migrates when it wants to: `orch decisions import --repo <db> <decisions_file> --dry-run`, then the import, then removing `decisions_file` from `orch.toml`. Rollback reverts the change merge: an older orch ignores the `decisions` map and the result field, and a repo that already removed `decisions_file` has to put the key and its file back to see its decisions again.
+**Migration from a `decisions_file`.** Import the file when you upgrade: `decisions_file` is no longer read, so its decisions no longer reach prompts until they are records, and the key is reported as unknown. Run `orch decisions import --repo <db> <decisions_file> --dry-run`, then the import, then remove `decisions_file` from `orch.toml`. Older results without `decision` work as before. Rollback reverts the change merge: an older orch ignores the `decisions` map and the result field, and a repo that already removed `decisions_file` has to put the key and its file back to see its decisions again.
 
 ## 3. Plugins: new kinds and hooks
 

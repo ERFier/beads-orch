@@ -576,13 +576,6 @@ KEYS: tuple[Key, ...] = (
         since="0.1.0",
     ),
     Key(
-        "repos.*.decisions_file",
-        "policy",
-        default="",
-        help="Legacy decisions document path.",
-        since="0.1.0",
-    ),
-    Key(
         "repos.*.changelog_dir",
         "policy",
         default="",

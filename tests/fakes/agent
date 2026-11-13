@@ -343,9 +343,13 @@ elif "**security reviewer**" in first:
     res({"status": "approved", "findings": [], "new_threats": [{"threat": "DF-x: deletion event to pipeline, I", "system": True}]})
 elif "**code reviewer**" in first:
     if "REVIEW: changes_requested" in p:
-        res({"status": "changes_requested", "findings": ["needs improvement"]})
+        if "## Findings of the previous review round" in p and "- needs improvement" in p:
+            res({"status": "changes_requested",
+                 "findings": [{"id": "F1", "file": "a.py:1", "issue": "again", "fix": "x", "late": True}]})
+        else:
+            res({"status": "changes_requested", "findings": ["needs improvement"]})
     else:
-        res({"status": "approved", "findings": []})
+        res({"status": "approved"})
 elif "failed repeatedly" in first:
     kids = []
     if os.environ.get("FAKE_REPLAN_SPLIT"):

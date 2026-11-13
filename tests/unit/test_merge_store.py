@@ -116,3 +116,23 @@ def test_req680_malformed_entry_is_untouched_and_not_listed():
     assert store.all() == (good,)
     assert s["merges"]["ticket:db:odd"] == {"kind": "bogus"}
     assert s["merges"]["ticket:db:junk"] == "not a dict"
+
+
+def test_req655_closed_round_trips_and_is_written_only_when_set():
+    s: dict = {}
+    plain, closed = _step("a"), _step("b", closed=True)
+    steps(s).put(plain)
+    steps(s).put(closed)
+    assert "closed" not in s["merges"][str(plain.unit)]
+    assert s["merges"][str(closed.unit)]["closed"] is True
+    assert steps(s).get(plain.unit).closed is False
+    assert steps(s).get(closed.unit) == closed
+
+
+@pytest.mark.parametrize("value", ["true", 1, "yes", None, [True]])
+def test_req655_closed_only_reads_as_the_json_boolean_true(value):
+    s: dict = {}
+    step = _step()
+    steps(s).put(step)
+    s["merges"][str(step.unit)]["closed"] = value
+    assert steps(s).get(step.unit).closed is False
