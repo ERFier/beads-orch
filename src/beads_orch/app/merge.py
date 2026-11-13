@@ -478,8 +478,16 @@ class _SafeSteps:
 
 
 def _service(
-    db: str, tid: str, s: dict, issue: dict, target: str, effects: GitMergeEffects | None = None
+    db: str,
+    tid: str,
+    s: dict,
+    issue: dict,
+    target: str,
+    effects: GitMergeEffects | None = None,
+    *,
+    review: bool = True,
 ) -> MergeService:
+    """The merge service of one merge; `review=False` passes no Reviewed-by trailer (REQ-166)."""
     repo = tickets(s)
     return MergeService(
         gitops.vcs(db),
@@ -492,7 +500,9 @@ def _service(
         utc_z,
         steps=_SafeSteps(merge_steps(s), s),
         allowed=lambda b: gitops.movable(db, b, s),
-        trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
+        trailers=(lambda t: gitops.review_trailers(repo.ticket(db, t)))
+        if review
+        else (lambda t: ()),
     )
 
 
@@ -529,7 +539,9 @@ def merge_change(
         raise ValueError(f"{base} is not a branch orch may move in {db}.")
     spec = change_spec(db, tid, s, rec, decided=decided, approved=approved)
     unit = UnitRef(UnitKind.TICKET, db, tid)
-    return _service(db, tid, s, i, base).merge(unit, spec).as_tuple()
+    # a change merge carries no review trailer: its epic's review_tool is not the reviewer of
+    # the merged tickets (REQ-166 (e), ADR-0027 D6)
+    return _service(db, tid, s, i, base, review=False).merge(unit, spec).as_tuple()
 
 
 @changeflow.effect("change", "tickets>change-merge:done")
