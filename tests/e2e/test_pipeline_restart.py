@@ -727,3 +727,106 @@ def test_req154_no_job_starts_after_restart_self_published_and_the_step_after_it
     restarted = _line(out, "restarted (pid")
     assert restart < restarted < _line(out, "pipeline csaf-toolkit: after done")
     assert out.count("after done") == 1 and len(_execs(tmp_path)) == 1
+
+
+# A restart collected while another job still runs: the held run (Slow) ends only after the
+# pipeline job published the restart (the wait line) and the scheduler went through WAITS more
+# `Pool.wait` calls, so the Restart is collected at a wait with Slow still running.
+COLLECTED_PLUGIN = (
+    DELAY_PLUGIN
+    + """
+from beads_orch.adapters.beads import bd as _bd
+from beads_orch.app import pool as _pool
+
+_published = threading.Event()
+_real_publish = pipeline._publish_restart
+
+
+def _publish(db, kind):
+    _real_publish(db, kind)
+    _published.set()
+
+
+pipeline._publish_restart = _publish
+_real_pool_wait = _pool.Pool.wait
+_after = [0]
+
+
+def _pool_wait(self, timeout):
+    ended = _real_pool_wait(self, timeout)
+    if _published.is_set() and not os.path.exists(_log):
+        _after[0] += 1
+        if _after[0] == 1:  # work that appears once the restart is pending must not start
+            _bd.bd_create(os.environ["LATE_DB"], "Late", "TEST: true", ["role:impl-simple"], 3)
+        if _after[0] == int(os.environ["WAITS"]):
+            _touch(os.environ["RELEASE"])
+    return ended
+
+
+_pool.Pool.wait = _pool_wait
+
+
+@hooks.step_kind("gate")
+def gate(ctx):
+    if not os.path.exists(os.environ["STARTED"]):  # never block: with max_parallel 1 Slow waits
+        return pipeline.Outcome("wait", "gate closed")
+    return pipeline.Outcome("done", "gate open")
+"""
+)
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize(
+    ("jobs", "args"),
+    [(2, ["run", "--once"]), (2, ["run"])],
+    ids=["final-drain", "idle-wait"],
+)
+def test_req154_a_restart_collected_while_a_job_runs_executes_after_that_job_ends(
+    workspace, monkeypatch, tmp_path, jobs, args
+):
+    """Collected at the final drain or idle_wait: exec after Slow, nothing new first."""
+    _env(monkeypatch, tmp_path, WAITS="2")
+    hold, _ = _gates(monkeypatch, tmp_path)
+    monkeypatch.setenv("STARTED", str(tmp_path / "started"))
+    _machine(tmp_path, monkeypatch, jobs)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["gate", "restart-self"], plugin=COLLECTED_PLUGIN)
+    _finish_change(ws)
+    slow = _sleeper(ws, "Slow", 1, hold)
+    monkeypatch.setenv("LATE_DB", REPO)
+
+    out = _orch(ws, *args)
+    [late] = [k for k, v in ws.issues(REPO).items() if v["title"] == "Late"]
+
+    lines = out.splitlines()
+    waits = [i for i, x in enumerate(lines) if "restart-self: waiting for" in x]
+    assert len(waits) == 1 and f"ticket {slow}" in lines[waits[0]]
+    gate_passed, restart = _line(out, f"{slow}: attempt gate passed"), _line(out, RESTART)
+    assert waits[0] < gate_passed < restart  # the wait is logged before the job ends
+    assert not [x for x in lines[waits[0] :] if f"{late} (" in x and "starting" in x]
+    assert not [x for x in lines[gate_passed:restart] if "): starting" in x]
+    assert out.count(RESTART) == 1 and len(_execs(tmp_path)) == 1
+    assert ws.issues(REPO)[late]["status"] == "open"
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_a_restart_collected_in_the_serial_wait_executes_before_any_offer(
+    workspace, monkeypatch, tmp_path
+):
+    """max_parallel 1: the restart tick is the counted job, so nothing may be offered after it.
+
+    A restart-self tick takes the only slot, so no ticket runs next to it; the restart is collected
+    in `serial_wait` and executes before the waiting ticket is offered.
+    """
+    _env(monkeypatch, tmp_path)
+    _machine(tmp_path, monkeypatch, 1)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["restart-self"], plugin=DELAY_PLUGIN)
+    _finish_change(ws)
+    late = _sleeper(ws, "Late", 2)
+
+    out = _orch(ws, "run")
+
+    assert out.count(RESTART) == 1 and len(_execs(tmp_path)) == 1
+    assert f"{late} (" not in out.split(RESTART)[0]  # no offer before the exec
+    assert "restart-self: waiting" not in out  # no other job runs
