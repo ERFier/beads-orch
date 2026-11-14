@@ -168,3 +168,4 @@ Rollback: revert the change merge; the single file returns and prompts render as
   `docs/security/`, so `misplaced()` does not read it).
 - Docs: `docs/guide/how/security-requirements.md`, `docs/architecture.md`, `docs/extending.md`,
   `docs/reference/prompts.md`, `docs/index.md`; `added` and `changed` fragments.
+- ADR-0177 Decision 6's "Blocks release value" is the verbatim cell kept as the last Requirement paragraph; the derived header is checked against that cell's first word.
