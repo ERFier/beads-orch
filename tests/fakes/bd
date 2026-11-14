@@ -87,7 +87,8 @@ if c == "create":
         d["n"] += 1; i = f"{prefix}-{d['n']:03x}"
     d["i"][i] = {"id": i, "title": a[1], "description": opt("-d", ""), "priority": int(opt("-p", 2)),
                  "issue_type": opt("-t", "task"), "status": "open", "assignee": "",
-                 "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
+                 "labels": [l for l in opt("-l", "").split(",") if l], "deps": [],
+                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{int(time.time() * 1e6) % 1000000:06d}Z"}
     if parent: d["i"][i]["parent"] = parent
     if "--metadata" in a:
         try: meta = json.loads(opt("--metadata", ""), parse_constant=bad_constant)

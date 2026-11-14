@@ -9,6 +9,10 @@ lines = 1000
 include = ["tests/*.py"]
 lines = 1500
 
+[files."src/beads_orch/adapters/beads/bd.py"]
+lines = 1019
+reason = "added by beads-orch-5n7ai: blocks_chain and BlocksGraphIncomplete are the cycle check beside blocks_ids/depends_transitively in this adapter (every bd call goes through it); cannot move in this change; reduce through the size-debt candidate"
+
 [files."src/beads_orch/app/agents.py"]
 lines = 1044
 reason = "recorded at ratchet start (debt-size-detector); beads-orch-4onwe.4 added _last_line (the no-result-file detail) beside _classify_run, which reads the run's streams there; it cannot move out in this change; reduce through the size-debt candidate"

@@ -107,7 +107,7 @@ def test_invalid_ids_are_rejected(env):
         "a descendant",
         "an ancestor",
         "show failed",
-        "would close a dependency cycle",
+        f"would close a dependency cycle (chain {cyc} -> {tid})",
     ]
     for x, why in zip(ids, reasons, strict=True):
         assert f"{tid}: depends_on {x!r} rejected: {why}" in ws.logs
