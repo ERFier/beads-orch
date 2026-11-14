@@ -10,6 +10,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from ...adapters.agents import InstallChanged
 from ...adapters.beads import bd as beads
@@ -124,7 +125,8 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
 
 
 DEADLOCK_AFTER_S = 600
-_DEADLOCK: dict[str, float] = {}
+# 'since': start of the continuous stall; 'alarmed': member-set signatures already alarmed.
+_DEADLOCK: dict[str, Any] = {}
 
 
 def _find_cycle(graph: dict[str, list[str]]) -> list[str]:
@@ -226,10 +228,9 @@ def deadlock_alarm(
             _DEADLOCK.clear()
             return ""
         sig = repr(sorted((d, t) for d, ts in open_by_db.items() for t in ts))
-        since = _DEADLOCK.setdefault(sig, now)
-        for k in [k for k in _DEADLOCK if k != sig]:
-            del _DEADLOCK[k]
-        if since < 0 or now - since < after_s:
+        since = _DEADLOCK.setdefault("since", now)
+        alarmed: set[str] = _DEADLOCK.setdefault("alarmed", set())
+        if sig in alarmed or now - since < after_s:
             return ""
         graphs = {db: _blocker_graph(db, ts) for db, ts in sorted(open_by_db.items())}
         target, db, msg = "", "", ""
@@ -253,7 +254,7 @@ def deadlock_alarm(
         log(msg)
         notify_event("needs-human", msg, db=db, subject=key(db, target))
         hold_deadlock(db, target)
-        _DEADLOCK[sig] = -1.0  # alarmed for this set of tickets
+        alarmed.add(sig)  # alarmed for this set of tickets
         return msg
     except (*_BD_ERRORS, AttributeError) as e:  # a failing alarm never stops the loop
         log(f"deadlock check failed: {safe(str(e), 200)}")

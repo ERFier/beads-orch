@@ -135,6 +135,22 @@ def test_reordered_members_keep_the_timer_and_alarm_once(workspace, logs, monkey
     assert len(labelled) == 1
 
 
+def test_a_changing_member_set_does_not_reset_the_stall_timer(workspace, logs, monkeypatch):
+    ws = workspace()
+    _load(ws)
+    members = [["t1", "t2"]]
+    monkeypatch.setattr(hk, "_in_flight_open", lambda db, s: members[0])
+    monkeypatch.setattr(hk, "issue", lambda db, t: {"id": t})
+    monkeypatch.setattr(hk, "open_blockers", lambda db, i: [])
+    monkeypatch.setattr(hk, "label_add", lambda db, t, lb: None)
+    hk._DEADLOCK.clear()
+    assert hk.deadlock_alarm({}, {DB: []}, False, now=0, after_s=60) == ""
+    members[0] = ["t1", "t2", "t3"]
+    assert hk.deadlock_alarm({}, {DB: []}, False, now=30, after_s=60) == ""
+    members[0] = ["t2", "t3"]
+    assert hk.deadlock_alarm({}, {DB: []}, False, now=61, after_s=60) != ""
+
+
 def test_unsafe_ticket_ids_are_cleaned_in_the_message_but_not_in_the_label(
     workspace, logs, monkeypatch
 ):
