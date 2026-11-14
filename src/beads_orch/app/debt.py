@@ -382,6 +382,12 @@ _GATE_SCOPE = (
 )
 
 
+_TREND_DIAGNOSIS = (
+    "The median rose by more than gate_trend_pct percent between two windows while still at "
+    "most the target: a structural signal for the architecture review."
+)
+
+
 def _gate_diagnosis(last: dict | None, phases: dict | None, previous: str | None) -> str:
     lines = [
         "Check the `utilisation` and `alone` values of the data below first: a low "
@@ -413,12 +419,15 @@ def gate_debt_text(
     profile: journal.Profile | None = None,
     window_lines: list[dict] | None = None,
     all_gates: list[dict] | None = None,
+    trend: dict | None = None,
+    trend_pct: int | None = None,
 ) -> str:
     """The candidate text of gate debt; `last` is the newest window line with tests.
 
     `previous` names the last debt ticket of the repo when it closed without a change.
     `window_lines` are the window's gate lines (phase medians, REQ-537, utilisation and
-    alone); `all_gates` are every gate line of the journal, for `alone`.
+    alone); `all_gates` are every gate line of the journal, for `alone`. `trend` is the rise
+    over the previous window (REQ-753); `trend_pct` is set for a trend finding only.
     """
     window_lines = window_lines or []
     phases = journal.debt_phases(window_lines) if window_lines else None
@@ -431,11 +440,23 @@ def gate_debt_text(
         block["profile"] = journal.profile_text(profile)
     block["utilisation"] = service.utilisation(window_lines)
     block["alone"] = service.alone(window_lines, all_gates or [])
-    target_line = (
-        f"median full merge gate <= {target} s (repos.{repo}.gate_target_s); measured "
-        f"{round(median)} s over the last {window} gates "
-        f"({journal.profile_text(profile) if profile is not None else 'unknown profile'})."
-    )
+    if trend is not None:
+        block["trend"] = trend
+    diagnosis = _gate_diagnosis(last, phases, previous)
+    if trend is not None and trend_pct is not None:
+        target_line = (
+            f"median full merge gate <= {target} s (repos.{repo}.gate_target_s); measured "
+            f"{round(median)} s, up {trend['rise_pct']} % from {trend['previous_median_s']} s "
+            f"over the previous {trend['window']} gates "
+            f"(repos.{repo}.gate_trend_pct = {trend_pct})."
+        )
+        diagnosis = _TREND_DIAGNOSIS + "\n" + diagnosis
+    else:
+        target_line = (
+            f"median full merge gate <= {target} s (repos.{repo}.gate_target_s); measured "
+            f"{round(median)} s over the last {window} gates "
+            f"({journal.profile_text(profile) if profile is not None else 'unknown profile'})."
+        )
     intro = (
         "The last test summary, the phase medians, the utilisation and the gates that ran "
         "alone in the window, from orch's run journal"
@@ -443,9 +464,7 @@ def gate_debt_text(
         else "The phase medians, the utilisation and the gates that ran alone in the window, "
         "from orch's run journal"
     )
-    return service.candidate_text(
-        "gate-debt", target_line, _gate_diagnosis(last, phases, previous), _GATE_SCOPE, intro, block
-    )
+    return service.candidate_text("gate-debt", target_line, diagnosis, _GATE_SCOPE, intro, block)
 
 
 def _unchanged_debt_ticket(db: str, entry: object) -> str | None:
@@ -476,17 +495,32 @@ def _detect_gate_debt(inputs: Inputs) -> list[Finding]:
     size = cfg.get("gate_target_window", 10)
     entry = inputs.state.get(REPO_GROUP)
     after = parse_time(entry["filed"]) if entry is not None else None
-    window = journal.debt_window(inputs.lines, inputs.db, after, size)
+    window, prev = journal.debt_windows(inputs.lines, inputs.db, after, size)
     if len(window) < size:
         return []
     median = statistics.median(d["duration_s"] for d in window)
+    tr = service.trend(prev, window)
+    pct = cfg.get("gate_trend_pct")
+    rise = 0.0
     if median <= target:
-        return []
+        if pct is None or tr is None:
+            return []
+        old = statistics.median(d["duration_s"] for d in prev)
+        rise = (median - old) / old * 100 if old else 0.0
+        if rise <= pct:
+            return []
     last = next((x for x in reversed(window) if isinstance(x.get("tests"), dict)), None)
     previous = _unchanged_debt_ticket(inputs.db, entry) if entry is not None else None
     profile = journal.gate_profile(window[-1])
     gates = [x for x in inputs.lines if x.get("type") == "gate"]
-    text = gate_debt_text(inputs.db, median, target, size, last, previous, profile, window, gates)
+    trend_pct = pct if median <= target else None
+    text = gate_debt_text(
+        inputs.db, median, target, size, last, previous, profile, window, gates, tr, trend_pct
+    )
+    if trend_pct is not None:
+        note = f"median gate {round(median)} s <= target {target} s, up {round(rise)} %"
+    else:
+        note = f"median gate {round(median)} s > target {target} s"
     return [
         Finding(
             group=REPO_GROUP,
@@ -494,12 +528,9 @@ def _detect_gate_debt(inputs: Inputs) -> list[Finding]:
             title=f"Reduce gate time of {inputs.db}",
             measured=float(median),
             target=float(target),
-            rank=median / target,
+            rank=rise / 100 if trend_pct is not None else median / target,
             text=text,
-            notes=(
-                f"median gate {round(median)} s > target {target} s, "
-                f"{journal.profile_text(profile)}",
-            ),
+            notes=(f"{note}, {journal.profile_text(profile)}",),
         )
     ]
 
