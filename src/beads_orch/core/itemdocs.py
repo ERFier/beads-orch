@@ -500,6 +500,189 @@ def _sort_key(rid: str) -> tuple[int, str]:
     return int(rid.rsplit("-", 1)[1]), rid
 
 
+class SplitError(ValueError):
+    """The single file cannot be split losslessly; the message names the row id or "history"."""
+
+
+_CASE_MARKER = re.compile(r"\(([a-z])\) ")
+_NOT_A_MARKER = frozenset({"case", "cases"})
+_INDEX_HEADING = "## Requirement index"
+_INDEX_HEADER = ["ID", "class", "where"]
+_REQ_HEADER = ["ID", "Requirement", "Security test case", "Blocks release"]
+_SEPARATOR_CELL = re.compile(r":?-+:?")
+_REQ_ROW_ID = re.compile(r"^\|\s*\*\*(REQ-\d+)\*\*")
+_INDEX_ROW_ID = re.compile(r"^(REQ-\d+)$")
+
+
+def split_cells(line: str) -> list[str]:
+    """The stripped cells of a table row; a cell ends at a `|` outside a code span."""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|") and not text.endswith("\\|"):
+        text = text[:-1]
+    masked = _mask(text)
+    cells: list[str] = []
+    start = 0
+    for pos, char in enumerate(masked):
+        if char == "|":
+            cells.append(text[start:pos].strip())
+            start = pos + 1
+    cells.append(text[start:].strip())
+    return cells
+
+
+def _scan_cases(cell: str) -> tuple[str, list[tuple[str, str]]]:
+    """The text before case (a) and the cases `(a)`, `(b)`, … of a cell, letters in order."""
+    masked = _mask(cell)
+    marks: list[tuple[int, int, str]] = []
+    expected = "a"
+    for match in _CASE_MARKER.finditer(masked):
+        start = match.start()
+        if match.group(1) != expected or (start and cell[start - 1] != " "):
+            continue
+        if cell[:start].rstrip().rsplit(" ", 1)[-1].lower() in _NOT_A_MARKER:
+            continue
+        marks.append((start, match.end(), expected))
+        expected = chr(ord(expected) + 1)
+        if expected > "z":
+            break
+    if not marks:
+        return cell.strip(), []
+    cases = []
+    for number, (_, body_start, letter) in enumerate(marks):
+        stop = marks[number + 1][0] if number + 1 < len(marks) else len(cell)
+        cases.append((letter, cell[body_start:stop].strip()))
+    return cell[: marks[0][0]].strip(), cases
+
+
+def split_cases(cell: str) -> list[tuple[str, str]]:
+    """Split a cell at `(<letter>) ` where the letters follow in order from `(a)`.
+
+    A marker right after the word "case" or "cases" is a reference inside a sentence, not a split
+    point. Text before `(a)` comes first with the letter "".
+    """
+    pre, cases = _scan_cases(cell)
+    return ([("", pre)] if pre else []) + cases
+
+
+@dataclass(frozen=True)
+class SplitTables:
+    """The two target tables of the single file and the prose around them."""
+
+    index_rows: list[list[str]]
+    req_rows: list[tuple[str, list[str]]]
+    history: str
+
+
+def _tables(lines: list[str]) -> list[tuple[int, int]]:
+    """(first, end) line ranges of the maximal runs of table lines."""
+    out: list[tuple[int, int]] = []
+    start: int | None = None
+    for number, line in enumerate(lines):
+        if line.lstrip().startswith("|"):
+            if start is None:
+                start = number
+        elif start is not None:
+            out.append((start, number))
+            start = None
+    if start is not None:
+        out.append((start, len(lines)))
+    return out
+
+
+def _find_table(
+    lines: list[str], tables: list[tuple[int, int]], header: list[str], after: int, before: int
+) -> tuple[int, int] | None:
+    for first, end in tables:
+        if first >= after and first < before and split_cells(lines[first]) == header:
+            return first, end
+    return None
+
+
+def _check_separator(lines: list[str], table: tuple[int, int], what: str) -> None:
+    first, end = table
+    if end - first < 2 or not all(
+        _SEPARATOR_CELL.fullmatch(cell) for cell in split_cells(lines[first + 1])
+    ):
+        raise SplitError(f"{what}: the table has no separator row")
+
+
+def _index_rows(lines: list[str], table: tuple[int, int]) -> list[list[str]]:
+    _check_separator(lines, table, "index")
+    rows: list[list[str]] = []
+    seen: set[str] = set()
+    for line in lines[table[0] + 2 : table[1]]:
+        cells = split_cells(line)
+        found = _INDEX_ROW_ID.match(cells[0])
+        if len(cells) != len(_INDEX_HEADER) or not found:
+            raise SplitError(f"index: not an index line: {line[:60]!r}")
+        if found.group(1) in seen:
+            raise SplitError(f"{found.group(1)}: duplicate id in the index")
+        seen.add(found.group(1))
+        rows.append(cells)
+    return rows
+
+
+def _req_rows(lines: list[str], table: tuple[int, int]) -> list[tuple[str, list[str]]]:
+    _check_separator(lines, table, "requirements")
+    rows: list[tuple[str, list[str]]] = []
+    seen: set[str] = set()
+    for line in lines[table[0] + 2 : table[1]]:
+        found = _REQ_ROW_ID.match(line.lstrip())
+        cells = split_cells(line)
+        if found and len(cells) == len(_REQ_HEADER) - 1:
+            cells.insert(2, "")
+        if not found or len(cells) != len(_REQ_HEADER):
+            raise SplitError(f"requirements: not a requirement row: {line[:60]!r}")
+        if found.group(1) in seen:
+            raise SplitError(f"{found.group(1)}: duplicate id in the requirement table")
+        seen.add(found.group(1))
+        rows.append((line, cells))
+    return rows
+
+
+def _history(prose: list[str]) -> str:
+    out: list[str] = []
+    for line in prose:
+        if line.strip() or (out and out[-1]):
+            out.append(line.rstrip())
+    return "\n".join(out).strip("\n") + "\n"
+
+
+def locate_tables(kind: ItemKind, text: str) -> SplitTables:
+    """Find the index table and the requirement table of the single file, and the history.
+
+    Every other table stays in the history. Any difference between the words of the history and
+    the words of the text outside the two tables raises SplitError and nothing is returned.
+    """
+    del kind  # the headers of the two tables are fixed (ADR-0177 Decision 6)
+    lines = text.split("\n")
+    tables = _tables(lines)
+    heading = next((n for n, line in enumerate(lines) if line.strip() == _INDEX_HEADING), None)
+    if heading is None:
+        raise SplitError(f"index: no {_INDEX_HEADING!r} heading")
+    next_heading = next(
+        (n for n in range(heading + 1, len(lines)) if lines[n].startswith("## ")), len(lines)
+    )
+    index = _find_table(lines, tables, _INDEX_HEADER, heading + 1, next_heading)
+    if index is None:
+        raise SplitError("index: no index table under the heading")
+    req = _find_table(lines, tables, _REQ_HEADER, index[1], len(lines))
+    if req is None:
+        raise SplitError("requirements: no requirement table after the index")
+    index_rows = _index_rows(lines, index)
+    req_rows = _req_rows(lines, req)
+    cut = {n for first, end in (index, req) for n in range(first, end)}
+    history = _history([line for n, line in enumerate(lines) if n not in cut])
+    outside: list[str] = []
+    for first, end in ((0, index[0]), (index[1], req[0]), (req[1], len(lines))):
+        outside.extend(lines[first:end])
+    if history.split() != "\n".join(outside).split():
+        raise SplitError("history: its words differ from the text outside the two tables")
+    return SplitTables(index_rows=index_rows, req_rows=req_rows, history=history)
+
+
 _CANDIDATE_ROW = re.compile(r"^\s*\|\s*([A-Z]+-\d+)\s*(\||$)")
 
 
