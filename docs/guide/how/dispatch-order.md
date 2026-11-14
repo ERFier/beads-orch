@@ -35,6 +35,8 @@ Where an expedited unit waits on its way to the base branch:
 - `wip_limit` does not apply to ranking tickets.
 - `orch expedite <id>` puts work first (an expedited, unranked candidate also requests a ranking); `orch unexpedite <id>` takes the mark away.
 - A change ticket takes the expedite mark of its candidates and passes it on to its tickets: [Flag propagation](flag-propagation.md).
+- Cross-change waits: planning adds no wait that closes a cycle or makes the earlier change wait for a later one; it logs the tickets, path and chain.
+- Deadlock alarm: if open in-flight tickets exist, none can start, nothing runs and no question is open for 10 minutes, orch notifies `no work can start: dependency cycle <ids>` (or `all open tickets blocked by <ids>`) and sets `needs-human` on one ticket.
 - The key is in [Configuration](../../reference/configuration.md), the commands `expedite`, `unexpedite` and `queue` in [CLI](../../reference/cli.md).
 
 ## Details

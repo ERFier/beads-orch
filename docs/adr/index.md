@@ -88,8 +88,8 @@ the review of 2026-11-12.
 | [0078](0078-language-neutral.md) | Language-neutral gate examples, JUnit recipes and init markers | Amended | [ADR-0082](0082-gate-command-field.md) (D1): planner TEST: format line dropped; examples move to result field test_commands |
 | [0079](0079-gate-backends.md) | Pluggable gate backends behind orch's gate controller | Accepted |  |
 | [0080](0080-flow-show.md) | The flow as data, and `orch flow show` | Amended | [ADR-0139](0139-flow-engine-shadow.md) (D1): shadow flow engine reads the definition while the flow runs<br>[ADR-0144](0144-flow-engine-tickets.md) (D1, D2): engine runs ticket and review levels; drift check leaves them<br>[ADR-0161](0161-flow-engine-changes.md) (D1, D2): engine runs change and archive levels; drift check leaves change level |
-| [0081](0081-state-in-beads.md) | Shared state in Beads: the ticket record, the review mapping and claims | Amended | [ADR-0082](0082-gate-command-field.md) (D2): orch writes and unsets a second metadata key `test`, against 'never another key' |
-| [0082](0082-gate-command-field.md) | The gate command field | Accepted |  |
+| [0081](0081-state-in-beads.md) | Shared state in Beads: the ticket record, the review mapping and claims | Amended | [ADR-0082](0082-gate-command-field.md) (D2): orch writes and unsets a second metadata key `test`, against 'never another key'<br>[ADR-0179](0179-closed-set-of-beads-metadata-keys.md) (D2) |
+| [0082](0082-gate-command-field.md) | The gate command field | Amended | [ADR-0179](0179-closed-set-of-beads-metadata-keys.md) (D9) |
 | [0083](0083-container-engine.md) | The container engine | Accepted |  |
 | [0084](0084-threat-tickets-to-change.md) | Threat tickets of a change are filed in the change | Amended | [ADR-0165](0165-change-security-review.md) (D1): change security review counts as a member review; threats land below the epic |
 | [0085](0085-orch-graph.md) | `orch graph` and the filled instance layer of `orch-flow` v1 | Amended | [ADR-0143](0143-read-model-graph.md) (D4, D6): graph renders from the read model; ready-to-merge step and queue positions changed |
@@ -157,6 +157,7 @@ the review of 2026-11-12.
 | [0174](0174-adr-threshold.md) | An ADR records only a decision that outlives its change | Accepted |  |
 | [0177](0177-security-docs-split.md) | Security requirements are kept one per file with a generated register | Accepted |  |
 | [0178](0178-review-sees-earlier-findings.md) | A code review sees the previous round's findings | Accepted |  |
+| [0179](0179-closed-set-of-beads-metadata-keys.md) | The closed set of Beads metadata keys orch writes | Accepted |  |
 
 ## Module names in older ADRs
 
