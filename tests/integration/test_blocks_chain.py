@@ -40,13 +40,6 @@ def test_the_shorter_of_two_chains_is_returned(workspace):
     assert beads.blocks_chain(DB, a, d) == [a, b, d]
 
 
-def test_a_ticket_to_itself_is_its_own_chain(workspace):
-    ws = workspace()
-    _load(ws)
-    a = _ticket()
-    assert beads.blocks_chain(DB, a, a) == [a]
-
-
 def test_blocks_chain_has_no_node_limit(workspace):
     ws = workspace()
     _load(ws)

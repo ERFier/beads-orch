@@ -1,4 +1,4 @@
-"""blocks_chain with bd.issue replaced: failing calls count as no deps."""
+"""blocks_chain with bd.issue replaced: an unreadable ticket on the way fails closed."""
 
 from __future__ import annotations
 
@@ -44,8 +44,8 @@ def test_a_ticket_to_itself_makes_no_issue_call(monkeypatch):
         ValueError("bad json"),
     ],
 )
-def test_a_failing_issue_call_counts_as_no_deps_and_traversal_goes_on(monkeypatch, exc):
-    # a waits on b (whose issue call fails) and on c; c waits on d.
+def test_an_unreadable_ticket_on_the_way_fails_closed(monkeypatch, exc):
+    # a waits on b (whose issue call fails) and on c; c waits on d; nothing waits on z.
     _graph(
         monkeypatch,
         {"a": ["b", "c"], "c": ["d"]},
@@ -53,4 +53,15 @@ def test_a_failing_issue_call_counts_as_no_deps_and_traversal_goes_on(monkeypatc
     )
     assert beads.blocks_chain(DB, "a", "d") == ["a", "c", "d"]
     assert beads.blocks_chain(DB, "a", "b") == ["a", "b"]
-    assert beads.blocks_chain(DB, "b", "d") == []
+    with pytest.raises(beads.BlocksGraphIncomplete) as err:
+        beads.blocks_chain(DB, "b", "d")
+    assert err.value.unread == ["b"]
+    with pytest.raises(beads.BlocksGraphIncomplete):
+        beads.blocks_chain(DB, "a", "z")
+
+
+def test_a_path_through_a_failing_ticket_is_not_invented_as_absent(monkeypatch):
+    # the only path a -> b -> d runs through b, which cannot be read: no chain may be claimed.
+    _graph(monkeypatch, {"a": ["b"], "b": ["d"]}, failing={"b": RuntimeError("bd failed")})
+    with pytest.raises(beads.BlocksGraphIncomplete):
+        beads.blocks_chain(DB, "a", "d")

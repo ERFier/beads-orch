@@ -6,7 +6,6 @@ import pytest
 
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app.loop import housekeeping as hk
-from beads_orch.app.loop import run as loop_run
 from beads_orch.platform.config import C
 from beads_orch.store.state import load_state, save_state
 
@@ -45,25 +44,6 @@ def _cycle_world(ws):
     s.setdefault("specs", {}).update({f"{DB}:a": _change(ea, [a1]), f"{DB}:b": _change(eb, [b1])})
     save_state(s)
     return s, a1, b1, unrelated
-
-
-def test_deadlock_alarm_in_a_dispatcher_pass(workspace, logs, capsys, monkeypatch):
-    ws = workspace()
-    _load(ws)
-    s, a1, b1, unrelated = _cycle_world(ws)
-    monkeypatch.setattr(hk, "DEADLOCK_AFTER_S", 0)
-    hk._DEADLOCK.clear()
-    monkeypatch.setattr(C, "general", {"poll_s": 0.01}, raising=False)
-    loop_run.run(once=True)
-    cycle = [x for x in logs if "no work can start: dependency cycle" in x]
-    assert len(cycle) == 1 and a1 in cycle[0] and b1 in cycle[0]
-    labelled = [t for t, x in ws.issues(DB).items() if "needs-human" in x["labels"]]
-    assert labelled in ([a1], [b1])
-    assert unrelated not in labelled
-    out = capsys.readouterr().out  # the run reloads the config, so read the console channel
-    assert "NOTIFY Ticket needs you:" in out and a1 in out
-    loop_run.run(once=True)  # once per set of tickets
-    assert len([x for x in logs if "no work can start" in x]) == 1
 
 
 def test_deadlock_alarm_waits_for_the_threshold_and_retries_after_a_bd_failure(

@@ -102,3 +102,23 @@ def test_an_answer_dependency_that_closes_a_cycle_names_the_chain(workspace, log
     assert plan._apply_depends_on(DB, b1, [a1], scope_ok=lambda _x, _o: "") == []
     assert _blockers(ws, b1) == []
     assert any(f"chain {a1} -> {c} -> {b1}" in x for x in logs)
+
+
+def test_an_unreadable_ticket_on_a_hidden_path_rejects_the_wait(workspace, logs, monkeypatch):
+    ws = workspace()
+    _load(ws)
+    _s, _older, _newer, a1, b1 = _two_changes(ws)
+    c = _ticket(None)
+    ws.bd(DB, "dep", "add", a1, c)
+    ws.bd(DB, "dep", "add", c, b1)
+    real_issue = beads.issue
+
+    def unreadable_c(db, tid):
+        if tid == c:
+            raise RuntimeError("bd show failed")
+        return real_issue(db, tid)
+
+    monkeypatch.setattr(beads, "issue", unreadable_c)
+    assert plan._apply_depends_on(DB, b1, [a1], scope_ok=lambda _x, _o: "") == []
+    assert _blockers(ws, b1) == []
+    assert any(a1 in x and "cannot rule out a dependency cycle" in x and c in x for x in logs)

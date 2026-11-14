@@ -14,6 +14,7 @@ from ...adapters import specs as adapters_specs
 from ...adapters.beads.bd import (
     HOLD_LABELS,
     ORCH_KEY_PREFIX,
+    BlocksGraphIncomplete,
     all_issues,
     bd_close,
     blocks_chain,
@@ -575,10 +576,18 @@ def _apply_depends_on(
                         have = []
                     if x in have:
                         pass
-                    elif chain := blocks_chain(db, x, tid):
-                        reason = f"would close a dependency cycle (chain {' -> '.join(chain)})"
-                    elif not dep_add(db, tid, x, "blocks"):
-                        reason = "refused by bd"
+                    else:
+                        try:
+                            chain = blocks_chain(db, x, tid)
+                        except BlocksGraphIncomplete as e:
+                            reason = f"cannot rule out a dependency cycle ({e})"
+                        else:
+                            if chain:
+                                reason = (
+                                    f"would close a dependency cycle (chain {' -> '.join(chain)})"
+                                )
+                            elif not dep_add(db, tid, x, "blocks"):
+                                reason = "refused by bd"
         if reason:
             log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
         else:
@@ -742,7 +751,13 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                         skip
                         + f"change {epic} started later; the change that started first goes first"
                     )
-                elif chain := blocks_chain(db, m, x):
+                    continue
+                try:
+                    chain = blocks_chain(db, m, x)
+                except BlocksGraphIncomplete as e:
+                    log(skip + f"cannot rule out a dependency cycle ({e}); not added")
+                    continue
+                if chain:
                     log(
                         skip + f"would close a dependency cycle (chain {' -> '.join(chain)}); "
                         "the change that started first goes first"
