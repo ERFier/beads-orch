@@ -166,7 +166,7 @@ def _plan_env(monkeypatch, issues: dict[str, dict]):
     monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_ids", lambda i: [])
-    monkeypatch.setattr("beads_orch.app.kinds.plan.depends_transitively", lambda db, a, b: False)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_chain", lambda db, a, b: [])
     monkeypatch.setattr(
         "beads_orch.app.kinds.work.dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True
     )
@@ -237,3 +237,35 @@ def test_plan_ticket_of_the_change_itself_gets_no_dependency(monkeypatch):
     kinds, _logs, deps = _plan_env(monkeypatch, issues)
     plan._depend_on_in_flight("db", "db-1", ["db-1.2"], state())
     assert deps == []
+
+
+def _epics(monkeypatch, created: dict[str, str], failing: tuple[str, ...] = ()) -> None:
+    def fake_issue(_db: str, e: str) -> dict:
+        if e in failing:
+            raise RuntimeError("bd failed")
+        return {"created_at": created.get(e, "")}
+
+    monkeypatch.setattr(plan, "issue", fake_issue)
+
+
+@pytest.mark.parametrize(
+    ("mine", "other", "created", "failing", "expected"),
+    [
+        ("db-1", "db-2", {"db-1": "2026-01-01", "db-2": "2026-01-02"}, (), True),
+        ("db-1", "db-2", {"db-1": "2026-01-02", "db-2": "2026-01-01"}, (), False),
+        ("db-9", "db-10", {"db-9": "t", "db-10": "t"}, (), True),
+        ("db-10", "db-9", {"db-9": "t", "db-10": "t"}, (), False),
+        ("db-a", "db-b", {"db-a": "t", "db-b": "t"}, (), True),
+        ("db-b", "db-a", {"db-a": "t", "db-b": "t"}, (), False),
+        (None, "db-2", {}, (), False),
+        ("", "db-2", {}, (), False),
+        ("db-1", "db-1", {}, (), False),
+        ("db-1", "db-2", {"db-2": "2026-01-01"}, ("db-1",), True),
+        ("db-1", "db-2", {"db-1": "2026-01-01"}, ("db-2",), False),
+    ],
+)
+def test_started_first_orders_by_created_at_then_length_and_id(
+    monkeypatch, mine, other, created, failing, expected
+):
+    _epics(monkeypatch, created, failing)
+    assert plan._started_first("db", mine, other) is expected
