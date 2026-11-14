@@ -180,6 +180,11 @@ def _blocker_graph(db: str, start: list[str]) -> dict[str, list[str]]:
     return graph
 
 
+def hold_deadlock(db: str, target: str) -> None:
+    """Hold `target` for a human: the deadlock alarm's only label write."""
+    label_add(db, target, "needs-human")
+
+
 def deadlock_alarm(
     s: dict,
     ready_by_db: dict[str, list[dict]],
@@ -197,10 +202,10 @@ def deadlock_alarm(
     """
     now = time.time() if now is None else now
     after_s = DEADLOCK_AFTER_S if after_s is None else after_s
-    if busy or any(not q.answer for q in question_repo().questions()):
-        _DEADLOCK.clear()
-        return ""
     try:
+        if busy or any(not q.answer for q in question_repo().questions()):
+            _DEADLOCK.clear()
+            return ""
         from .order import dispatch_order
 
         startable = {
@@ -247,10 +252,10 @@ def deadlock_alarm(
             target = tids[0]
         log(msg)
         notify_event("needs-human", msg, db=db, subject=key(db, target))
-        label_add(db, target, "needs-human")
+        hold_deadlock(db, target)
         _DEADLOCK[sig] = -1.0  # alarmed for this set of tickets
         return msg
-    except _BD_ERRORS as e:
+    except (*_BD_ERRORS, AttributeError) as e:  # a failing alarm never stops the loop
         log(f"deadlock check failed: {safe(str(e), 200)}")
         return ""
 
