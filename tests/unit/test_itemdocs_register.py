@@ -9,6 +9,7 @@ import pytest
 from beads_orch.core.itemdocs import (
     REQ,
     Item,
+    check_register,
     clean_title,
     parse_register,
     register_line,
@@ -75,3 +76,96 @@ def test_req755_parse_register_rows() -> None:
         ("REQ-7", "functional", "[Seven](REQ-7.md)"),
         ("REQ-900", "security", "[New one](REQ-900.md)"),
     ]
+
+
+def test_req755_stale_register() -> None:
+    old = _render(_item(900, "Old"))
+    new = _render(_item(900, "New"))
+    problems = check_register(new, old)
+    assert len(problems) == 1
+    assert "REQ-900" in problems[0] and "[Old]" in problems[0] and "[New]" in problems[0]
+
+
+def test_req755_duplicate_line_is_reported() -> None:
+    text = _render(_item(900))
+    lines = text.splitlines()
+    dup = "\n".join([*lines, lines[-1]]) + "\n"
+    problems = check_register(text, dup)
+    assert len(problems) == 1 and "duplicate" in problems[0] and "REQ-900" in problems[0]
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_req755_shuffled_lines_are_fine(seed: int) -> None:
+    text = _render(_item(1), _item(2), _item(3))
+    lines = text.splitlines()
+    head, rows = lines[:-4], lines[-4:]
+    rows = rows[seed + 1 :] + rows[: seed + 1]
+    assert check_register(text, "\n".join(head + rows) + "\n") == []
+
+
+def test_req755_spacing_only_difference_is_reported() -> None:
+    exp = "| REQ-1 | security | [T](REQ-1.md) |\n"
+    act = "|REQ-1|security|[T](REQ-1.md)|\n"
+    problems = check_register(exp, act)
+    assert len(problems) == 1
+    assert "|REQ-1|security|[T](REQ-1.md)|" in problems[0] and "| REQ-1 | security |" in problems[0]
+
+
+def test_req755_two_different_lines_for_one_id() -> None:
+    exp = "| REQ-1 | security | [T](REQ-1.md) |\n"
+    act = exp + "| REQ-1 | security | [Old](REQ-1.md) |\n"
+    problems = check_register(exp, act)
+    assert len(problems) == 1
+    assert "[Old]" in problems[0] and "[T](REQ-1.md)" in problems[0]
+    assert "expected none" not in problems[0]
+
+
+@pytest.mark.parametrize("pad", ["    ", "\t", " "])
+def test_req755_whitespace_difference_is_reported(pad: str) -> None:
+    exp = "| REQ-1 | security | [T](REQ-1.md) |"
+    problems = check_register(exp + "\n", pad + exp + pad + "\n")
+    assert len(problems) == 1
+    assert repr(pad + exp + pad) in problems[0] and repr(exp) in problems[0]
+
+
+GOOD = "| REQ-1 | security | [T](REQ-1.md) |"
+
+
+@pytest.mark.parametrize(
+    ("actual", "current", "kind"),
+    [
+        (
+            GOOD + "\n| REQ-1 | security | [Old](REQ-1.md)\n",
+            "| REQ-1 | security | [Old](REQ-1.md)",
+            "duplicate",
+        ),
+        (
+            "| REQ-1 | security | [Old](REQ-1.md)\n",
+            "| REQ-1 | security | [Old](REQ-1.md)",
+            "differing",
+        ),
+        (
+            GOOD + "\n| REQ-1 | security | [T](REQ-1.md) | x |\n",
+            "| REQ-1 | security | [T](REQ-1.md) | x |",
+            "duplicate",
+        ),
+        (
+            "| REQ-1 | security | [T](REQ-1.md) | x |\n",
+            "| REQ-1 | security | [T](REQ-1.md) | x |",
+            "differing",
+        ),
+    ],
+)
+def test_req755_malformed_row_is_reported(actual: str, current: str, kind: str) -> None:
+    problems = check_register(GOOD + "\n", actual)
+    assert len(problems) == 1
+    assert "REQ-1" in problems[0] and kind in problems[0]
+    assert repr(current) in problems[0] and repr(GOOD) in problems[0]
+
+
+def test_req755_head_lines_are_not_rows() -> None:
+    text = _render(_item(1))
+    assert check_register(text, text) == []
+    head = "\n".join(text.splitlines()[:-1]) + "\n"
+    assert check_register(head, head) == []
+    assert len(check_register(text, head)) == 1
