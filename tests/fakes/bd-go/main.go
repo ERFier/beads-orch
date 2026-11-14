@@ -25,6 +25,7 @@ type Issue struct {
 	Assignee    string     `json:"assignee"`
 	Labels      []string   `json:"labels"`
 	Deps        []string   `json:"deps"`
+	CreatedAt   string     `json:"created_at,omitempty"`
 	Parent      string     `json:"parent,omitempty"`
 	Links       [][]string `json:"links,omitempty"`
 	Notes       string     `json:"notes,omitempty"`
@@ -590,6 +591,7 @@ func main() {
 			Status:    "open",
 			Labels:    labels,
 			Deps:      []string{},
+			CreatedAt: fmt.Sprintf("2026-01-01T00:00:%02d.%03dZ", len(db.I.keys)/1000, len(db.I.keys)%1000),
 		}
 		if parentVal, ok := optMaybe(args, "--parent"); ok && parentVal != "" {
 			issue.Parent = parentVal

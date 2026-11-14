@@ -20,8 +20,6 @@ On every loop pass, for each repo that lists `pipeline.steps`. A step runs once 
 - `propose` runs only into a free change slot, from the newest ranking: with `max_changes` or more units in flight (and no expedited candidate) a run skips `propose` through `plan` (`run <run> skips propose: <n> of <max> changes in flight (<names>)`). When a slot is free and a unit is in flight, orch starts a run for it (`run <run> started for a free change slot: <n> of <max> changes in flight`; `run <run> for a free slot ended: change <name> finished first`); `orch pipeline` shows `run <run> for a free slot, started <time>`. A run without a change merge skips `release` (`run <run> skips release: no change merge in this run`). `propose_early` and a `release` after `propose` are refused at load.
 - Coverage is read only from a regular `proposal.md` or `spec.md`; other types stop the merge gate (`proposal coverage not readable`) and candidates stay open.
 - A pause or a failed step ends in `needs-human` with a comment.
-- Cross-change waits: planning never adds a wait that closes a dependency cycle or that makes the change that started first wait for a later one; it logs both tickets, the shared path and the existing chain instead.
-- Deadlock alarm: when open tickets of in-flight changes exist, none can start, no job runs and no question is open for 10 minutes, orch logs and notifies `no work can start: dependency cycle <a -> b -> ...>` (or `no work can start: all open tickets blocked by <ids>`) and sets `needs-human` on one ticket of the cycle.
 
 ## What you can decide
 
