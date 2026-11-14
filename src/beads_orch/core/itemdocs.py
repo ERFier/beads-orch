@@ -27,6 +27,9 @@ _VALUE_FORMATS = {
     "System requirement": re.compile(r"SREQ-\d+|none"),
 }
 _MOVED = frozenset({"spec", "merged", "obsolete"})
+_WIDTH = 100
+_CASE_INDENT = "      "
+_LINK_SCAN_FACTOR = 20  # char steps of link scanning allowed per text char (keeps it linear)
 
 
 @dataclass(frozen=True)
@@ -171,18 +174,187 @@ def _parse_cases(lines: list[str]) -> tuple[tuple[str, str], ...]:
     return tuple((letter, body) for letter, body in cases)
 
 
+def _backtick_run(text: str, pos: int) -> int:
+    end = pos
+    while end < len(text) and text[end] == "`":
+        end += 1
+    return end
+
+
+def _mask(text: str) -> str:
+    """`text` with code spans and backslash-escaped characters replaced by "x" (same length).
+
+    A run of n backticks opens a span that closes at the next run of exactly n; one pass from
+    the right records, per run length, the start of the next run of that length.
+    """
+    runs: list[tuple[int, int]] = []
+    pos = 0
+    while pos < len(text):
+        if text[pos] == "`":
+            end = _backtick_run(text, pos)
+            runs.append((pos, end))
+            pos = end
+        else:
+            pos += 1
+    nxt: list[int | None] = [None] * len(runs)
+    latest: dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][1] - runs[index][0]
+        nxt[index] = latest.get(length)
+        latest[length] = index
+    starts = {start: index for index, (start, _) in enumerate(runs)}
+    out = list(text)
+    pos = 0
+    while pos < len(text):
+        char = text[pos]
+        if char == "`":
+            index = starts[pos]
+            closer = nxt[index]
+            if closer is None:
+                pos = runs[index][1]
+            else:
+                end = runs[closer][1]
+                out[pos:end] = "x" * (end - pos)
+                pos = end
+        elif char == "\\" and pos + 1 < len(text) and text[pos + 1] != " ":
+            out[pos : pos + 2] = "xx"
+            pos += 2
+        else:
+            pos += 1
+    return "".join(out)
+
+
+def _label_closers(masked: str) -> dict[int, int]:
+    """For each `[` of the masked text its balanced `]`, if any."""
+    stack: list[int] = []
+    closers: dict[int, int] = {}
+    for pos, char in enumerate(masked):
+        if char == "[":
+            stack.append(pos)
+        elif char == "]" and stack:
+            closers[stack.pop()] = pos
+    return closers
+
+
+def _destination_end(masked: str, pos: int, budget: list[int]) -> int | None:
+    """End of the parenthesised part of a link whose `(` is at `pos`, or None."""
+    depth = 1
+    cur = pos + 1
+    if cur < len(masked) and masked[cur] == "<":
+        close = masked.find(">", cur)
+        if close >= 0:
+            budget[0] -= close - cur
+            cur = close + 1
+    while cur < len(masked):
+        budget[0] -= 1
+        if budget[0] < 0:
+            return None
+        char = masked[cur]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return cur + 1
+        elif char in "\"'" and masked[cur - 1] == " ":
+            close = masked.find(char, cur + 1)
+            if close < 0:
+                return None
+            budget[0] -= close - cur
+            cur = close
+        cur += 1
+    return None
+
+
+def _break_points(text: str) -> list[int]:
+    """Indexes of the single spaces where `text` may be broken (rules 2 to 4 of ADR-0177)."""
+    masked = _mask(text)
+    closers = _label_closers(masked)
+    budget = [_LINK_SCAN_FACTOR * len(text) + 1000]
+    points: list[int] = []
+    pos = 0
+    while pos < len(text):
+        char = masked[pos]
+        if char == "[" and pos in closers:
+            close = closers[pos]
+            if close + 1 < len(masked) and masked[close + 1] == "(":
+                end = _destination_end(masked, close + 1, budget)
+                if end is not None:
+                    pos = end
+                    continue
+        elif char == " " and 0 < pos < len(text) - 1:
+            if masked[pos - 1] != " " and masked[pos + 1] != " ":
+                points.append(pos)
+        pos += 1
+    return points
+
+
+def _spans_of_text(text: str) -> list[str]:
+    """`text` cut at its break points; the pieces joined by one space give `text` back."""
+    cuts = [-1, *_break_points(text), len(text)]
+    return [text[cuts[i] + 1 : cuts[i + 1]] for i in range(len(cuts) - 1)]
+
+
+def _is_heading_start(piece: str) -> bool:
+    """A line starting with this piece would read back as a `## ` heading."""
+    return piece == "##" or piece.startswith("## ")
+
+
+def _wrap(text: str, first: str = "", rest: str = "") -> list[str]:
+    """Lay `text` out in lines of at most 100 characters, as far as unbreakable pieces allow."""
+    lines: list[str] = []
+    line = first
+    fresh = True  # nothing but the prefix on `line`
+    for piece in _spans_of_text(text):
+        if fresh:
+            line += piece
+            fresh = False
+        elif len(line) + 1 + len(piece) <= _WIDTH or (
+            not rest and (piece == "##" or piece.startswith("## "))
+        ):
+            line += " " + piece
+        else:
+            lines.append(line)
+            line = rest + piece
+    lines.append(line)
+    return lines
+
+
+def _check_domain(item: Item) -> None:
+    """Raise ValueError unless every paragraph and case text can be wrapped and parsed back."""
+    for number, paragraph in enumerate(item.requirement.split("\n\n"), start=1):
+        _check_text(item.id, f"requirement paragraph {number}", paragraph)
+        if paragraph.startswith("## "):
+            raise ValueError(f"{item.id}: requirement paragraph {number} starts with '## '")
+    for letter, body in item.cases:
+        _check_text(item.id, f"case ({letter})", body)
+
+
+def _check_text(item_id: str, what: str, text: str) -> None:
+    if not text:
+        raise ValueError(f"{item_id}: {what} is empty")
+    if any(char in text for char in "\n\r\t"):
+        raise ValueError(f"{item_id}: {what} contains a line break or tab")
+    if text.startswith(" ") or text.endswith(" "):
+        raise ValueError(f"{item_id}: {what} starts or ends with a space")
+
+
 def render_item(kind: ItemKind, item: Item) -> str:
-    """Render an item file: the inverse of `parse_item`, each paragraph and case on one line."""
+    """Render an item file, the inverse of `parse_item`; prose wraps at 100 characters.
+
+    Raises ValueError for an item whose text `parse_item` could not read back unchanged.
+    """
+    _check_domain(item)
     out = [f"# {item.id}: {item.title}", ""]
     out += [f"- {name}: {value}" for name, value in item.headers]
     out += ["", _REQUIREMENT_HEADING, ""]
     for number, paragraph in enumerate(item.requirement.split("\n\n")):
         if number:
             out.append("")
-        out.append(paragraph)
+        out += _wrap(paragraph)
     out += ["", f"## {kind.case_section}", ""]
     for letter, body in item.cases:
-        out.append(f"- ({letter}) {body}")
+        out += _wrap(body, f"- ({letter}) ", _CASE_INDENT)
     return "\n".join(out) + "\n"
 
 
