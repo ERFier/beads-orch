@@ -242,8 +242,8 @@ def _destination_end(masked: str, pos: int, budget: list[int]) -> int | None:
     cur = pos + 1
     if cur < len(masked) and masked[cur] == "<":
         close = masked.find(">", cur)
+        budget[0] -= (close if close >= 0 else len(masked)) - cur
         if close >= 0:
-            budget[0] -= close - cur
             cur = close + 1
     while cur < len(masked):
         budget[0] -= 1
@@ -259,6 +259,7 @@ def _destination_end(masked: str, pos: int, budget: list[int]) -> int | None:
         elif char in "\"'" and masked[cur - 1] == " ":
             close = masked.find(char, cur + 1)
             if close < 0:
+                budget[0] -= len(masked) - cur
                 return None
             budget[0] -= close - cur
             cur = close
@@ -283,7 +284,7 @@ def _break_points(text: str) -> list[int]:
                     pos = end
                     continue
         elif char == " " and 0 < pos < len(text) - 1:
-            if masked[pos - 1] != " " and masked[pos + 1] != " ":
+            if not masked[pos - 1].isspace() and not masked[pos + 1].isspace():
                 points.append(pos)
         pos += 1
     return points
@@ -309,9 +310,7 @@ def _wrap(text: str, first: str = "", rest: str = "") -> list[str]:
         if fresh:
             line += piece
             fresh = False
-        elif len(line) + 1 + len(piece) <= _WIDTH or (
-            not rest and (piece == "##" or piece.startswith("## "))
-        ):
+        elif len(line) + 1 + len(piece) <= _WIDTH or (not rest and _is_heading_start(piece)):
             line += " " + piece
         else:
             lines.append(line)
@@ -333,9 +332,11 @@ def _check_domain(item: Item) -> None:
 def _check_text(item_id: str, what: str, text: str) -> None:
     if not text:
         raise ValueError(f"{item_id}: {what} is empty")
-    if any(char in text for char in "\n\r\t"):
+    if len(text.splitlines()) != 1 or any(
+        char in text for char in "\n\r\t\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    ):
         raise ValueError(f"{item_id}: {what} contains a line break or tab")
-    if text.startswith(" ") or text.endswith(" "):
+    if text != text.strip():
         raise ValueError(f"{item_id}: {what} starts or ends with a space")
 
 

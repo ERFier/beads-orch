@@ -234,6 +234,11 @@ def test_req754_long_text_round_trips(requirement):
         {"cases": (("a", "two\nlines"),)},
         {"cases": (("a", "tab\there"),)},
         {"cases": (("a", ""),)},
+        {"cases": (("a", "x\u2028- (b) y"),)},
+        {"cases": (("a", "x\x85- (b) y"),)},
+        {"cases": (("a", "x\x0cy"),)},
+        {"cases": (("a", "ends nbsp\xa0"),)},
+        {"requirement": "a\u2028## Security test cases\u2028- (z) injected"},
         {"requirement": "a\n\n\n\nb"},
         {"requirement": "## head"},
     ],
@@ -241,6 +246,12 @@ def test_req754_long_text_round_trips(requirement):
 def test_req754_item_outside_the_domain_is_rejected(kw):
     with pytest.raises(ValueError, match="REQ-900"):
         render_item(REQ, _item(**kw))
+
+
+@pytest.mark.parametrize("pad", range(88, 100))
+def test_req754_unicode_space_next_to_a_break_round_trips(pad):
+    text = "w" * pad + " abcd\u3000 x " + "y " * 20 + "end"
+    _round_trip(requirement=text, cases=(("a", text),))
 
 
 def test_req754_wrapping_is_linear_in_the_text():
