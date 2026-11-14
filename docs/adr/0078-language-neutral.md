@@ -2,7 +2,7 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-1ig9` · Spec `openspec/changes/language-neutral`
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0082](0082-gate-command-field.md) (D1): planner TEST: format line dropped; examples move to result field test_commands.
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0082](0082-gate-command-field.md) (D1): planner TEST: format line dropped; examples move to result field test_commands; [ADR-0181](0181-gate-command-only-from-metadata.md) (D1).
 
 ## Context
 

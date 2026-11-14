@@ -2,7 +2,7 @@
 
 Status: Accepted · Date: 2026-10-23 · Builds on ADR-0006 (`max_replans`), ADR-0012 (change label, dotted ticket hierarchy), ADR-0018 (send-back integrity, "no change after send-back", failing test ids in findings), ADR-0019 (integration branches, `merge_into`), ADR-0030 (merge pass, `MERGE_WAIT_KINDS`, the once-per-change log memory), ADR-0032 (prompt wording rules), ADR-0029 (format). Amends none of them
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0037](0037-question-triage.md) (D5): replay, repeat, deferral, triage order; deferred question records triage_role; [ADR-0046](0046-parallel-dispatch.md) (D5): one-at-a-time premise gone; deferred notification claimed under the state lock; [ADR-0048](0048-needs-human-triage.md) (D5): question_total skips limit-stop questions; [ADR-0082](0082-gate-command-field.md) (D2): fix matching reads the metadata test field first, TEST: line as fallback.
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0037](0037-question-triage.md) (D5): replay, repeat, deferral, triage order; deferred question records triage_role; [ADR-0046](0046-parallel-dispatch.md) (D5): one-at-a-time premise gone; deferred notification claimed under the state lock; [ADR-0048](0048-needs-human-triage.md) (D5): question_total skips limit-stop questions; [ADR-0082](0082-gate-command-field.md) (D2): fix matching reads the metadata test field first, TEST: line as fallback; [ADR-0181](0181-gate-command-only-from-metadata.md) (D2, D4).
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 Status: Accepted · Date: 2026-10-25 · Amends ADR-0019 (the out-of-scope item "a ticket that resolves a base conflict on the integration branch") · Builds on ADR-0018 (conflicted base merge left in progress for the agent, `unresolved_merge`, `ensure_base`), ADR-0019 (`sync_integration`, `merge_into`, the change hold), ADR-0036 (round-independent review input) and the project decision of 2026-10-24 (orch supervises itself)
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0140](0140-merge-service-rest.md) (D4): auto merge is Vcs.auto_merge via MergeService.preview; merge kind resolution. Edited in place: 2026-11-06: D4 note on ADR-0140.
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0140](0140-merge-service-rest.md) (D4): auto merge is Vcs.auto_merge via MergeService.preview; merge kind resolution; [ADR-0181](0181-gate-command-only-from-metadata.md) (D1). Edited in place: 2026-11-06: D4 note on ADR-0140.
 
 ## Context
 
