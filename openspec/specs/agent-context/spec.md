@@ -62,6 +62,10 @@ With `--write` and `--format openspec`, orch SHALL merge the text into `openspec
 ### Requirement: orch spec-constitution is removed
 REQ-471: `orch spec-constitution` SHALL NOT exist; the alias period of ADR-0091 Decision 4 is over (removed by beads-orch-kbij6). `orch spec-context --format speckit` is the only command that prints the Spec Kit constitution.
 
+#### Scenario: Removed command is refused
+- **WHEN** a user runs `orch spec-constitution --repo app`
+- **THEN** orch exits with code 2 with argparse's `invalid choice` usage error on stderr, prints nothing on stdout, and writes no file
+
 ### Requirement: Doctor warns about an OpenSpec repo without a context
 The doctor check `spec-context` (scope `repo`) SHALL give no line for a repo whose base branch has no `openspec/` folder. Otherwise it SHALL report `warn` when the base branch's `openspec/config.yaml` is missing or has no top-level `context`, with a hint naming `orch spec-context --repo R --format openspec --write`, and `ok` otherwise (REQ-472). It SHALL never report `fail`.
 
