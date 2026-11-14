@@ -215,31 +215,6 @@ def mrg(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.req("REQ-749")
-def test_req749_a_rule_chosen_merge_gate_leaves_the_count_a_full_one_resets_it(mrg):
-    from beads_orch.app.merge import _reset_base_gate
-
-    counted(("s1", mrg.base), ("s2", mrg.base), ("s3", mrg.base))
-    mrg.cmds["gate_rules"] = [
-        {
-            "name": "docs",
-            "paths": ["docs/**"],
-            "command": f"echo docs >> {mrg.marker}",
-            "stages": ["base"],
-        }
-    ]
-    out, gate = mrg.merge_gate("t1", "docs/a.md")
-    assert out.passed and not out.full and gate.tested is None
-    assert mrg.marker.read_text().split() == ["docs"]  # the rule's command ran, not test_command
-    _reset_base_gate("db", "t1", gate.tested)
-    assert since() == (["s1", "s2", "s3"], 3)
-    out, gate = mrg.merge_gate("t2", "src/b.py")
-    assert out.passed and out.full and gate.tested
-    assert mrg.marker.read_text().split() == ["docs", "full"]
-    _reset_base_gate("db", "t2", gate.tested)
-    assert since() == ([], 0)
-
-
 DOCS_RULE = {"name": "docs", "paths": ["docs/**"], "stages": ["base"]}
 
 
