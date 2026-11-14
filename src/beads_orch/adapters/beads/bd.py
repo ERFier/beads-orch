@@ -940,6 +940,24 @@ def open_blockers(db: str, i: dict) -> list[str]:
     return sorted(out)
 
 
+def blocks_chain(db: str, src: str, dst: str) -> list[str]:
+    """Shortest chain [src, ..., dst], each waiting for the next; [] if none (BFS, visited set)."""
+    if src == dst:
+        return [src]
+    prev: dict[str, list[str]] = {src: [src]}
+    queue = [src]
+    for x in queue:
+        try:
+            deps = blocks_ids(issue(db, x))
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            deps = []
+        for d in deps:
+            if d not in prev:
+                prev[d] = [*prev[x], d]
+                queue.append(d)
+    return prev.get(dst, [])
+
+
 def depends_transitively(db: str, tid: str, other: str, limit: int = 200) -> bool:
     """Whether `tid` depends on `other` through `blocks`; True too once `limit` ids were seen."""
     seen = {tid}
