@@ -166,7 +166,7 @@ def _plan_env(monkeypatch, issues: dict[str, dict]):
     monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_ids", lambda i: [])
-    monkeypatch.setattr("beads_orch.app.kinds.plan.depends_transitively", lambda db, a, b: False)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_chain", lambda db, a, b: [])
     monkeypatch.setattr(
         "beads_orch.app.kinds.work.dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True
     )
@@ -237,3 +237,85 @@ def test_plan_ticket_of_the_change_itself_gets_no_dependency(monkeypatch):
     kinds, _logs, deps = _plan_env(monkeypatch, issues)
     plan._depend_on_in_flight("db", "db-1", ["db-1.2"], state())
     assert deps == []
+
+
+def _epics(monkeypatch, created: dict[str, str], failing: tuple[str, ...] = ()) -> None:
+    def fake_issue(_db: str, e: str) -> dict:
+        if e in failing:
+            raise RuntimeError("bd failed")
+        return {"created_at": created.get(e, "")}
+
+    monkeypatch.setattr(plan, "issue", fake_issue)
+
+
+@pytest.mark.parametrize(
+    ("mine", "other", "created", "failing", "expected"),
+    [
+        ("db-1", "db-2", {"db-1": "2026-01-01", "db-2": "2026-01-02"}, (), True),
+        ("db-1", "db-2", {"db-1": "2026-01-02", "db-2": "2026-01-01"}, (), False),
+        ("db-9", "db-10", {"db-9": "t", "db-10": "t"}, (), True),
+        ("db-10", "db-9", {"db-9": "t", "db-10": "t"}, (), False),
+        ("db-a", "db-b", {"db-a": "t", "db-b": "t"}, (), True),
+        ("db-b", "db-a", {"db-a": "t", "db-b": "t"}, (), False),
+        (None, "db-2", {}, (), False),
+        ("", "db-2", {}, (), False),
+        ("db-1", "db-1", {}, (), False),
+        # an unreadable or missing start time leaves the order unknown, never a guess
+        ("db-1", "db-2", {"db-2": "2026-01-01"}, ("db-1",), None),
+        ("db-1", "db-2", {"db-1": "2026-01-01"}, ("db-2",), None),
+        ("db-1", "db-2", {"db-1": "2026-01-01"}, (), None),
+        ("db-1", "db-2", {"db-2": "2026-01-01"}, (), None),
+    ],
+)
+def test_started_first_orders_by_created_at_then_length_and_id(
+    monkeypatch, mine, other, created, failing, expected
+):
+    _epics(monkeypatch, created, failing)
+    assert plan._started_first("db", mine, other) is expected
+
+
+@pytest.mark.parametrize("broken", ["missing", "unreadable"])
+def test_plan_defers_the_wait_when_the_start_order_is_unknown(monkeypatch, broken):
+    # the planned ticket's change (ex-2) and the in-flight change (db-1) share a path, but the
+    # start time of ex-2 is missing or unreadable: no wait is added, and the reason is logged
+    s = {
+        "specs": {
+            KEY: state()["specs"][KEY],
+            "db:openspec/changes/y": {
+                "integration": True,
+                "epic": "ex-2",
+                "tickets": {"ex-2.1": []},
+            },
+        }
+    }
+    issues = {
+        "db-1": {"id": "db-1", "status": "open", "issue_type": "epic", "created_at": "2026-01-01"},
+        "db-1.1": _issue("db-1.1", "src/beads_orch/gitops.py"),
+        "ex-2": {"id": "ex-2", "status": "open", "issue_type": "epic"},
+        "ex-2.1": _issue("ex-2.1", "src/beads_orch/gitops.py"),
+    }
+    _kinds, logs, deps = _plan_env(monkeypatch, issues)
+    if broken == "unreadable":
+
+        def failing(db, x):
+            if x == "ex-2":
+                raise RuntimeError("bd failed")
+            return issues.get(x, {})
+
+        monkeypatch.setattr(plan, "issue", failing)
+    plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], s)
+    assert deps == []
+    assert any("ex-2.1: does not wait for db-1.1" in x and "start order" in x for x in logs)
+
+
+def test_cycle_log_texts_sanitize_hostile_graph_ids():
+    from beads_orch.adapters.beads.bd import BlocksGraphIncomplete
+
+    bad = "x\nFORGED line\x1b[31m"
+    chain = plan._chain_text(["a", bad, "b"])
+    assert chain == "a -> x -> b"
+    assert "\n" not in chain
+    err = plan._incomplete_text(BlocksGraphIncomplete("a", "b", [bad, "\x1b[2Jz"]))
+    assert "\n" not in err
+    assert "\x1b" not in err
+    assert "FORGED" not in err
