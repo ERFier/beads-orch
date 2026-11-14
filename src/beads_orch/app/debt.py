@@ -939,3 +939,38 @@ hooks.register_feature(
     ),
     module=__name__,
 )
+
+hooks.register_feature(
+    hooks.Feature(
+        "gate-debt",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/gate-debt.md, docs/reference/configuration.md",
+        summary="a gate slower than its target, or rising fast, files one candidate to speed it up",
+        default_on=True,
+        tunes=(
+            "repos.*.gate_target_s",
+            "repos.*.gate_target_window",
+            "repos.*.gate_trend_pct",
+            "repos.*.gate_debt_role",
+        ),
+    ),
+    module=__name__,
+)
+
+hooks.register_feature(
+    hooks.Feature(
+        "test-budget",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/test-budget.md, docs/reference/configuration.md",
+        summary="a change that adds too much test time or too many e2e tests is noted",
+        default_on=True,
+        tunes=(
+            "repos.*.test_budget_s",
+            "repos.*.test_budget_e2e",
+            "repos.*.test_budget_e2e_group",
+        ),
+    ),
+    module=__name__,
+)

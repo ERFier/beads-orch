@@ -40,7 +40,6 @@ EXEMPT: dict[str, str] = {
     "host.name": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.path": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.base_branch": "basic layout key, covered by docs/guide/getting-started.md",
-    "repos.*.gate_trend_pct": "gate-debt key, covered by docs/reference/configuration.md (ADR-0169); registered with the gate-debt feature later in this change",
 }
 
 
