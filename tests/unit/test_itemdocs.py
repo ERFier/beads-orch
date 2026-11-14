@@ -263,3 +263,13 @@ def test_req754_wrapping_is_linear_in_the_text():
     text = "[a](" * 5000 + ")"
     _round_trip(cases=(("a", text),))
     assert time.process_time() - start < 1
+
+
+@pytest.mark.parametrize("pad", [1, 80, 88, 92, 95, 98, 99])
+@pytest.mark.parametrize(
+    "tail",
+    ["`", "``", "``x``", "a\\`", "a\\``x`` b", "a\\\xa0 next", "a\\\xa0 next " + "z " * 30],
+)
+def test_req754_escapes_next_to_backticks_and_nbsp_round_trip(pad, tail):
+    text = "x" * pad + " " + tail + " end"
+    _round_trip(requirement=text, cases=(("a", text),))

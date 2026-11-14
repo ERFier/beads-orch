@@ -8,6 +8,7 @@ Nothing here reads or writes a file; the caller passes text and gets text back.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -196,27 +197,24 @@ def _mask(text: str) -> str:
             pos = end
         else:
             pos += 1
-    nxt: list[int | None] = [None] * len(runs)
-    latest: dict[int, int] = {}
-    for index in range(len(runs) - 1, -1, -1):
-        length = runs[index][1] - runs[index][0]
-        nxt[index] = latest.get(length)
-        latest[length] = index
-    starts = {start: index for index, (start, _) in enumerate(runs)}
+    by_length: dict[int, list[int]] = {}
+    for start, end in runs:
+        by_length.setdefault(end - start, []).append(start)
     out = list(text)
     pos = 0
     while pos < len(text):
         char = text[pos]
         if char == "`":
-            index = starts[pos]
-            closer = nxt[index]
-            if closer is None:
-                pos = runs[index][1]
-            else:
-                end = runs[closer][1]
-                out[pos:end] = "x" * (end - pos)
+            end = _backtick_run(text, pos)
+            starts = by_length.get(end - pos, [])
+            at = bisect_left(starts, end)
+            if at == len(starts):
                 pos = end
-        elif char == "\\" and pos + 1 < len(text) and text[pos + 1] != " ":
+            else:
+                close = starts[at] + (end - pos)
+                out[pos:close] = "x" * (close - pos)
+                pos = close
+        elif char == "\\" and pos + 1 < len(text) and not text[pos + 1].isspace():
             out[pos : pos + 2] = "xx"
             pos += 2
         else:
