@@ -366,18 +366,11 @@ def test_req169_attempt_pass_is_not_reused_by_the_full_merge_gate(env, monkeypat
 
 
 @pytest.mark.req("REQ-169")
-def test_req169_second_attempt_gate_is_reused_and_a_refused_merge_reuses_its_own_record(
-    env, monkeypatch
-):
+def test_req169_second_attempt_gate_on_the_same_tree_is_reused(env, monkeypatch):
     i, st, lines = _attempt_then_full(env, monkeypatch, "refs/heads/develop")
     assert gates.run_gate("db", i, env.repo, st=st, changed_base="refs/heads/develop")[0]
     assert ran(env) == ["full"]  # a second attempt gate on T, same command
     assert lines[-1]["outcome"] == "reused" and lines[-1]["stage"] == "attempt"
-    for _ in range(2):  # the full merge gate, refused at merge, then approved again on T
-        assert gates.run_gate("db", i, env.repo, merge=True, st=st)[0]
-    assert ran(env) == ["full", "full"]
-    assert [x["outcome"] for x in lines[-2:]] == ["passed", "reused"]
-    assert lines[-1]["stage"] == "merge" and lines[-1]["scope"] == "full"
 
 
 @pytest.mark.req("REQ-175")

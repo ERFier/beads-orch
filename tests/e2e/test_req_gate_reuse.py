@@ -49,7 +49,10 @@ def test_req46_c_gate_setup_change_reruns_gate(workspace, tmp_path):
     assert _runs(counter) == 2
 
 
+@pytest.mark.req("REQ-169")
 def test_req47_a_dirty_main_then_clean_skips_merge_gate(workspace, tmp_path):
+    from beads_orch.platform import journal
+
     ws = workspace()
     tid, counter = _setup(ws, tmp_path)
     _hold(ws, tid)
@@ -62,6 +65,10 @@ def test_req47_a_dirty_main_then_clean_skips_merge_gate(workspace, tmp_path):
     assert f"gate skipped, passed on {first} with the same tree and command" in out
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
     assert _state_ticket(ws, tid)["gate_ok"]["rerun"] is False
+    # REQ-169 (d): the refused-then-approved full merge gate reuses its own full record
+    lines = journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
+    merge = [x for x in lines if x.get("type") == "gate" and x.get("stage") == "merge"]
+    assert merge[0]["outcome"] != "reused" and merge[-1]["outcome"] == "reused"
 
 
 def test_req47_b_base_commit_between_approves_runs_gate(workspace, tmp_path):
