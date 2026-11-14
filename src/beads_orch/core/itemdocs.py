@@ -139,6 +139,8 @@ def _check_header_order(kind: ItemKind, headers: list[tuple[str, str]]) -> None:
         seen.add(name)
         last = order[name]
     for name in kind.header_fields[: kind.required_fields]:
+        if name == "Risks" and kind.prefix == REQ.prefix:
+            continue  # a requirement may name no risk; `check` flags a security one
         if name not in seen:
             raise ValueError(f"missing required header '{name}'")
 
@@ -346,7 +348,7 @@ def render_item(kind: ItemKind, item: Item) -> str:
     """
     _check_domain(item)
     out = [f"# {item.id}: {item.title}", ""]
-    out += [f"- {name}: {value}" for name, value in item.headers]
+    out += [f"- {name}: {value}" for name, value in item.headers if value or name != "Risks"]
     out += ["", _REQUIREMENT_HEADING, ""]
     for number, paragraph in enumerate(item.requirement.split("\n\n")):
         if number:
@@ -762,8 +764,6 @@ def _row_item(kind: ItemKind, cells: list[str], row: str, risks: str) -> tuple[I
     if not head:
         raise SplitError(f"row {cells[0][:40]!r}: first cell is not **{kind.prefix}<n>**")
     item_id, title = head.group(1), head.group(2)
-    if not risks:
-        raise SplitError(f"{item_id}: no risk names it and the row has no R- id")
     blocks = _blocks_value(item_id, cells[3])
     requirement, cases_cell, blocks_cell = cells[1], cells[2], cells[3]
     pre, cases = _scan_cases(_escape_breaks(cases_cell))
