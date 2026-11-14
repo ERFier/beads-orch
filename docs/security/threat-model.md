@@ -3996,6 +3996,30 @@ ADR-0170 and `openspec/changes/debt-boundary-detector/design.md` (Decisions, "In
 
 **REQs touched** REQ-733..REQ-738 (class `spec`, new index lines: boundary-debt). **Outcome** no new requirement and no new risk; covered by REQ-733, REQ-734, REQ-737 and the ADR-0166 data-block rule; no new DFD id or STRIDE row; no change to the accepted-risk list.
 
+## `orch reqs` writer assessment (ADR-0177)
+
+ADR-0177 and `openspec/changes/security-docs-split/design.md` add the folder layout for security requirements (one `requirements/REQ-<n>.md` per requirement, a generated register `requirements/README.md`) and the operator command `orch reqs` (`index --write`/`--check`, `show`, `list`, the one-time split).
+
+**Change** an operator command that reads and writes the repo's security docs. **Crossings touched** reviewed repo content → orch: the requirement files are written by agents (the security architect) and merged after review, the existing class of reviewed repo data. No new trust boundary and no new class of untrusted input, so no new `security` REQ.
+
+**Controls of the writer**
+
+- It writes only below the security directory (`[repos.<db>] security_dir`, or `--dir`), and never commits; the operator reviews and commits the result.
+- File names come only from ids matching `REQ-\d+`; no other text from a file or the register becomes a path.
+- Requirement text is untrusted repo content written by agents: it is parsed as text, never executed, imported or passed as an argument.
+- Titles are cleaned before they enter the register (`|`, backticks of an unclosed span and control characters removed, cut to 120 characters; Decision 3), and the check reports a file whose title id differs from its file name (Decision 7).
+- `show` and `list` strip control characters other than newline and tab before printing, so a file cannot drive the operator's terminal.
+
+**Threats rated**
+
+- (a) **A crafted file misleads a reader of the register or the generator (T, R).** A title with Markdown, `|` or control characters, or an id that differs from the file name. Bounded by the cleaning and the id check above; nothing is executed. R-216, likelihood 2, impact 2, Accepted (band); REQ-755, REQ-759.
+- (b) **Path traversal or a write outside the security directory (T, E).** Excluded by building file names only from `REQ-\d+` ids under the fixed directory. No risk row.
+- (c) **Terminal escape injection through `show`/`list` (T on the operator's terminal).** Excluded by stripping control characters. Covered by R-216.
+
+- **Not applicable:** S (no identity is claimed), I (the command reads and writes only the repo's own docs), D (bounded local files; a failed split writes nothing, Decision 6).
+
+**REQs touched** REQ-754..REQ-759 (class `spec`, new index lines: security-requirements). **Outcome** no new `security` requirement; one new risk R-216, Accepted (band); no new DFD id or STRIDE row; no change to the accepted risks shown to workspace owners (a band acceptance).
+
 ## Main threats and current controls
 
 | Threat | Control | Residual risk |
