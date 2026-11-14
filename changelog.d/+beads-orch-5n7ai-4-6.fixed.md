@@ -1,0 +1,1 @@
+Planning no longer adds a cross-change wait that would close a dependency cycle or make the change that started first wait for a later one; it logs both tickets, the shared path and the existing chain.

@@ -16,10 +16,10 @@ from ...adapters.beads.bd import (
     ORCH_KEY_PREFIX,
     all_issues,
     bd_close,
+    blocks_chain,
     blocks_ids,
     claimed,
     dep_add,
-    depends_transitively,
     issue,
     label_rm,
     label_value,
@@ -575,8 +575,8 @@ def _apply_depends_on(
                         have = []
                     if x in have:
                         pass
-                    elif depends_transitively(db, x, tid):
-                        reason = "would close a dependency cycle"
+                    elif chain := blocks_chain(db, x, tid):
+                        reason = f"would close a dependency cycle (chain {' -> '.join(chain)})"
                     elif not dep_add(db, tid, x, "blocks"):
                         reason = "refused by bd"
         if reason:
@@ -731,10 +731,41 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                 continue
             if x.startswith(epic + ".") or x in rec.tickets:
                 continue
+            first = _started_first(db, own.epic if own is not None else None, epic)
             for m in rec.tickets:
                 shared = _shared_path(mine, member_paths(m))
-                if shared and _apply_depends_on(db, x, [m], scope_ok=lambda _x, _o: ""):
+                if not shared:
+                    continue
+                skip = f"{x}: does not wait for {m} of in-flight change {epic} (shared {shared}): "
+                if first:
+                    log(
+                        skip
+                        + f"change {epic} started later; the change that started first goes first"
+                    )
+                elif chain := blocks_chain(db, m, x):
+                    log(
+                        skip + f"would close a dependency cycle (chain {' -> '.join(chain)}); "
+                        "the change that started first goes first"
+                    )
+                elif _apply_depends_on(db, x, [m], scope_ok=lambda _x, _o: ""):
                     log(f"{x}: waits for in-flight change {epic} (ticket {m} shares {shared})")
+
+
+def _started_first(db: str, mine: str | None, other: str) -> bool:
+    """Whether change epic `mine` started before epic `other` (by `created_at`, then id).
+
+    A change without a known epic is being planned now and counts as the later one."""
+    if not mine or mine == other:
+        return False
+
+    def key(e: str) -> tuple[str, int, str]:
+        try:
+            created = str(issue(db, e).get("created_at") or "")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            created = ""
+        return (created, len(e), e)
+
+    return key(mine) < key(other)
 
 
 def _answer_depends_on(q: dict, res: dict, s) -> None:

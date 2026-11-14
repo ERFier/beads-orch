@@ -166,7 +166,7 @@ def _plan_env(monkeypatch, issues: dict[str, dict]):
     monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, x: issues.get(x, {}))
     monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_ids", lambda i: [])
-    monkeypatch.setattr("beads_orch.app.kinds.plan.depends_transitively", lambda db, a, b: False)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_chain", lambda db, a, b: [])
     monkeypatch.setattr(
         "beads_orch.app.kinds.work.dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True
     )
