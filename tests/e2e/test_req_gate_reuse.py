@@ -108,3 +108,23 @@ def test_req47_d_unusable_record_runs_gate_without_error(workspace, tmp_path, ba
     assert "Traceback" not in out
     assert _runs(counter) == 2
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+@pytest.mark.req("REQ-169")
+def test_req169_attempt_pass_with_the_repo_command_is_not_reused_by_the_merge_gate(
+    workspace, tmp_path
+):
+    from beads_orch.platform import journal
+
+    ws = workspace()
+    counter = tmp_path / "gate-count"
+    _set_toolkit_keys(ws, f'test_command = "echo run >> {counter}"')
+    tid = _docs_ticket(ws, f"echo run >> {counter}")
+    ws.orch("run", "--once")  # attempt gate: the same command as the merge gate, same tree
+    assert _runs(counter) == 1
+    ws.approve_and_run(tid)
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    assert _runs(counter) == 2  # the merge gate wrote the marker again
+    lines = journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
+    merge = [x for x in lines if x.get("type") == "gate" and x.get("stage") == "merge"]
+    assert merge and all(x["outcome"] != "reused" for x in merge)

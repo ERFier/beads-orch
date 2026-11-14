@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -331,3 +333,81 @@ def test_req748_untrusted_text_never_selects_standalone(env, monkeypatch):
     monkeypatch.setenv("ORCH_GATE_SCOPE", "standalone")
     merge_ticket(env, "t1", "feature/x")
     assert ran(env) in (["integration"], ["full"])
+
+
+# ------------------------------------------------------------ attempt passes are never full passes
+
+
+def _attempt_then_full(env, monkeypatch, changed_base):
+    """An attempt gate, then the full merge gate of the same ticket on the same tree T."""
+    lines = []
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: lines.append(f))
+    g(env.repo, "checkout", "-q", "feature/t2")
+    i = {"id": "t2", "description": ""}
+    env.cmds["attempt_test_command"] = env.cmds["test_command"]
+    st: dict = {}
+    assert gates.run_gate("db", i, env.repo, st=st, changed_base=changed_base)[0]
+    return i, st, lines
+
+
+@pytest.mark.req("REQ-169")
+@pytest.mark.parametrize("changed_base", ["refs/heads/develop", None], ids=["one-path", "star"])
+def test_req169_attempt_pass_is_not_reused_by_the_full_merge_gate(env, monkeypatch, changed_base):
+    i, st, lines = _attempt_then_full(env, monkeypatch, changed_base)
+    assert ran(env) == ["full"]
+    assert gates.run_gate("db", i, env.repo, merge=True, st=st, changed_base="refs/heads/develop")[
+        0
+    ]
+    assert ran(env) == ["full", "full"]  # the merge gate ran
+    assert [(x["stage"], x["outcome"]) for x in lines] == [
+        ("attempt", "passed"),
+        ("merge", "passed"),
+    ]
+
+
+@pytest.mark.req("REQ-169")
+def test_req169_second_attempt_gate_is_reused_and_a_refused_merge_reuses_its_own_record(
+    env, monkeypatch
+):
+    i, st, lines = _attempt_then_full(env, monkeypatch, "refs/heads/develop")
+    assert gates.run_gate("db", i, env.repo, st=st, changed_base="refs/heads/develop")[0]
+    assert ran(env) == ["full"]  # a second attempt gate on T, same command
+    assert lines[-1]["outcome"] == "reused" and lines[-1]["stage"] == "attempt"
+    for _ in range(2):  # the full merge gate, refused at merge, then approved again on T
+        assert gates.run_gate("db", i, env.repo, merge=True, st=st)[0]
+    assert ran(env) == ["full", "full"]
+    assert [x["outcome"] for x in lines[-2:]] == ["passed", "reused"]
+    assert lines[-1]["stage"] == "merge" and lines[-1]["scope"] == "full"
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_narrowed_attempt_then_full_merge_gate_runs_and_collects_everything(
+    env, tmp_path, monkeypatch
+):
+    root = Path(__file__).resolve().parents[2]
+    g(env.repo, "checkout", "-q", "-b", "feature/t3", "develop")
+    (env.repo / "src/beads_orch/app/kinds").mkdir(parents=True)
+    commit(env.repo, "src/beads_orch/app/kinds/answer.py", "x = 1\n")  # one non-contract module
+    out = tmp_path / "collected"
+    unrelated = "tests/e2e/test_pipeline_restart.py"
+    cmd = (
+        f"cd {root} && echo $ORCH_GATE_SCOPE >> {out} && {sys.executable} -m pytest -q "
+        f"--orch-affected --collect-only -p no:cacheprovider {unrelated} >> {out}"
+    )
+    env.cmds["test_command"] = env.cmds["attempt_test_command"] = cmd
+    lines = []
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: lines.append(f))
+    i = {"id": "t3", "description": ""}
+    st: dict = {}
+    base = "refs/heads/develop"
+    assert gates.run_gate("db", i, env.repo, st=st, changed_base=base)[0]
+    attempt = out.read_text()
+    assert attempt.splitlines()[0] == "attempt" and unrelated not in attempt  # deselected
+    out.unlink()
+    assert gates.run_gate("db", i, env.repo, merge=True, st=st, changed_base=base)[0]
+    full = out.read_text()
+    assert full.splitlines()[0] == "full" and f"{unrelated}::" in full  # collected, not reused
+    assert [(x["stage"], x["outcome"]) for x in lines] == [
+        ("attempt", "passed"),
+        ("merge", "passed"),
+    ]
