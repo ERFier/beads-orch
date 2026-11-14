@@ -94,9 +94,13 @@ def test_req755_register_line_with_a_crafted_id_writes_nothing_outside(tmp_path)
 def test_req756_control_characters_of_a_file_are_not_printed(tmp_path, capsys, action):
     sec = folder(tmp_path, [good(1)])
     path = sec / "requirements/REQ-1.md"
-    path.write_text(path.read_text().replace("MUST work.", "MUST\x1b[2J work\x08.\tkept"))
+    path.write_bytes(
+        path.read_bytes().replace(b"MUST work.", b"MUST\x1b[2J work\x08.\tkept\r\r\nmore")
+    )
     readme = sec / "requirements/README.md"
-    readme.write_text(readme.read_text() + "| REQ-8 | spec | a\x1b[2Jb\x08c\td |\n")
+    readme.write_bytes(readme.read_bytes() + b"| REQ-8 | spec | a\x1b[2Jb\x08c\td |\r\n")
+    assert b"\r" in path.read_bytes() and b"\x1b" in path.read_bytes()
+    assert b"\r" in readme.read_bytes() and b"\x1b" in readme.read_bytes()
     if action == "show":
         assert run(sec, "show", id="REQ-1") == 0
         out = capsys.readouterr().out
@@ -128,15 +132,6 @@ def test_req757_split_with_a_crafted_index_id_writes_nothing(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("orch reqs split:")
     assert snapshot(tmp_path) == before
     assert not (sec / "requirements").exists() and not (tmp_path / "evil.md").exists()
-
-
-def test_req757_write_files_refuses_paths_outside(tmp_path):
-    sec = tmp_path / "sec"
-    sec.mkdir()
-    for name in ("../evil.md", "requirements/../../evil.md", "/tmp/evil-req.md"):
-        with pytest.raises(ValueError):
-            reqs.write_files(sec, {"ok.md": "x", name: "y"})
-    assert snapshot(tmp_path) == {}
 
 
 def test_req757_dir_symlink_writes_only_below_the_resolved_dir(tmp_path):

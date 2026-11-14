@@ -31,6 +31,8 @@ def test_req755_register_line_of_a_crafted_title_is_one_clean_row(name):
     assert cells[2].endswith("](REQ-1.md)")
     assert all(c.isprintable() for c in line)
     assert len(itemdocs.clean_title(title)) <= 120
+    if name == "long":
+        assert len(itemdocs.clean_title(title)) == 120
     assert itemdocs.parse_register(line) == [("REQ-1", "security", cells[2])]
     register = itemdocs.render_register(REQ, [make(title)], [])
     rows = [x for x in register.splitlines() if x.startswith("| REQ-")]
@@ -38,7 +40,3 @@ def test_req755_register_line_of_a_crafted_title_is_one_clean_row(name):
     assert "\x1b" not in register and "\r" not in register
     clean = itemdocs.clean_title(title)
     assert "|" not in clean and clean.count("`") % 2 == 0
-
-
-def test_req755_long_title_is_cut_to_120_characters():
-    assert len(itemdocs.clean_title("x" * 300)) == 120
