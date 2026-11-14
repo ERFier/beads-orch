@@ -123,3 +123,82 @@ def test_req752_debt_window_and_debt_windows_keep_the_known_selection(lines, siz
     # expected tickets are written out by hand, not derived from debt_windows
     assert [x["ticket"] for x in journal.debt_window(lines, "r", None, size)] == newest
     assert [x["ticket"] for x in journal.debt_windows(lines, "r", None, size)[0]] == newest
+
+
+_GOOD = [_named(f"g{i}", i, duration=100.0 + i) for i in range(6)]
+_BAD = {
+    "text_duration": {"duration_s": "5"},
+    "null_duration": {"duration_s": None},
+    "bool_duration": {"duration_s": True},
+    "nan_duration": {"duration_s": float("nan")},
+    "inf_duration": {"duration_s": float("inf")},
+    "negative_duration": {"duration_s": -1.0},
+    "unparsable_start": {"start": "yesterday"},
+    "missing_start": {"start": None},
+    "stage_attempt": {"stage": "attempt", "scope": "attempt"},
+    "scope_integration": {"scope": "integration"},
+    "rule_gate": {"rules": ["docs"]},
+    "malformed_profile": {"nice": 99},
+    "bad_host": {"host": "a b"},
+}
+
+
+def _tickets(window):
+    return [x["ticket"] for x in window]
+
+
+@pytest.mark.req("REQ-752")
+@pytest.mark.parametrize("where", ["inside_newest", "between", "inside_previous", "edges"])
+@pytest.mark.parametrize("field", sorted(_BAD))
+def test_req752_malformed_lines_never_shift_either_window(field, where):
+    bad = _named("bad", 30, 5.0) | _BAD[field]
+    # a malformed profile as the very last line is the newest gate: no window (own test below)
+    tail = [] if field in ("malformed_profile", "bad_host") else [6]
+    slots = {"inside_newest": [4], "between": [3], "inside_previous": [1], "edges": [0, *tail]}
+    lines = list(_GOOD)
+    for offset, at in enumerate(slots[where]):
+        lines.insert(at + offset, dict(bad))
+    newest, previous = journal.debt_windows(lines, "r", None, 3)
+    assert _tickets(newest) == ["g3", "g4", "g5"]
+    assert _tickets(previous) == ["g0", "g1", "g2"]
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_malformed_newest_profile_gives_no_window():
+    lines = [*_GOOD, _named("odd", 9) | {"nice": 99}]
+    assert journal.debt_windows(lines, "r", None, 3) == ([], [])
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_gates_at_or_before_after_count_in_neither_window():
+    older = [_named(f"o{i}", i) for i in range(2)]
+    newer = [_named(f"n{i}", 3 + i) for i in range(6)]  # minutes 3..8
+    exact = _named("exact", 2)  # start == after exactly
+    after = datetime.fromisoformat("2026-10-20T01:02:00+00:00")
+    newest, previous = journal.debt_windows([*older, exact, *newer], "r", after, 3)
+    assert _tickets(newest) == ["n3", "n4", "n5"]
+    assert _tickets(previous) == ["n0", "n1", "n2"]
+    # one fewer newer gate: the old ones must not fill the previous window
+    newest, previous = journal.debt_windows([*older, exact, *newer[1:]], "r", after, 3)
+    assert _tickets(newest) == ["n3", "n4", "n5"]
+    assert previous == []
+
+
+_PROFILED = [
+    _named(f"p{i}", i, duration=100.0 + i) | {"host": "build", "gate_workers": 4, "nice": 10}
+    for i in range(6)
+]
+
+
+@pytest.mark.req("REQ-752")
+@pytest.mark.parametrize("where", ["inside_newest", "between", "inside_previous", "start"])
+@pytest.mark.parametrize("missing", ["host", "gate_workers", "nice"])
+def test_req752_incomplete_profile_rows_stay_out_of_an_explicit_profile_window(missing, where):
+    incomplete = dict(_named("odd", 30, 5.0) | {"host": "build", "gate_workers": 4, "nice": 10})
+    del incomplete[missing]
+    at = {"inside_newest": 4, "between": 3, "inside_previous": 1, "start": 0}[where]
+    lines = list(_PROFILED)
+    lines.insert(at, incomplete)
+    newest, previous = journal.debt_windows(lines, "r", None, 3)
+    assert _tickets(newest) == ["p3", "p4", "p5"]
+    assert _tickets(previous) == ["p0", "p1", "p2"]
