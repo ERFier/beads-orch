@@ -260,8 +260,11 @@ def _epics(monkeypatch, created: dict[str, str], failing: tuple[str, ...] = ()) 
         (None, "db-2", {}, (), False),
         ("", "db-2", {}, (), False),
         ("db-1", "db-1", {}, (), False),
-        ("db-1", "db-2", {"db-2": "2026-01-01"}, ("db-1",), True),
-        ("db-1", "db-2", {"db-1": "2026-01-01"}, ("db-2",), False),
+        # an unreadable or missing start time leaves the order unknown, never a guess
+        ("db-1", "db-2", {"db-2": "2026-01-01"}, ("db-1",), None),
+        ("db-1", "db-2", {"db-1": "2026-01-01"}, ("db-2",), None),
+        ("db-1", "db-2", {"db-1": "2026-01-01"}, (), None),
+        ("db-1", "db-2", {"db-2": "2026-01-01"}, (), None),
     ],
 )
 def test_started_first_orders_by_created_at_then_length_and_id(
@@ -269,3 +272,37 @@ def test_started_first_orders_by_created_at_then_length_and_id(
 ):
     _epics(monkeypatch, created, failing)
     assert plan._started_first("db", mine, other) is expected
+
+
+@pytest.mark.parametrize("broken", ["missing", "unreadable"])
+def test_plan_defers_the_wait_when_the_start_order_is_unknown(monkeypatch, broken):
+    # the planned ticket's change (ex-2) and the in-flight change (db-1) share a path, but the
+    # start time of ex-2 is missing or unreadable: no wait is added, and the reason is logged
+    s = {
+        "specs": {
+            KEY: state()["specs"][KEY],
+            "db:openspec/changes/y": {
+                "integration": True,
+                "epic": "ex-2",
+                "tickets": {"ex-2.1": []},
+            },
+        }
+    }
+    issues = {
+        "db-1": {"id": "db-1", "status": "open", "issue_type": "epic", "created_at": "2026-01-01"},
+        "db-1.1": _issue("db-1.1", "src/beads_orch/gitops.py"),
+        "ex-2": {"id": "ex-2", "status": "open", "issue_type": "epic"},
+        "ex-2.1": _issue("ex-2.1", "src/beads_orch/gitops.py"),
+    }
+    _kinds, logs, deps = _plan_env(monkeypatch, issues)
+    if broken == "unreadable":
+
+        def failing(db, x):
+            if x == "ex-2":
+                raise RuntimeError("bd failed")
+            return issues.get(x, {})
+
+        monkeypatch.setattr(plan, "issue", failing)
+    plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], s)
+    assert deps == []
+    assert any("ex-2.1: does not wait for db-1.1" in x and "start order" in x for x in logs)

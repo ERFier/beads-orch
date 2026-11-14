@@ -746,6 +746,9 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                 if not shared:
                     continue
                 skip = f"{x}: does not wait for {m} of in-flight change {epic} (shared {shared}): "
+                if first is None:
+                    log(skip + "the start order of the two changes is unknown; not added")
+                    continue
                 if first:
                     log(
                         skip
@@ -766,21 +769,30 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                     log(f"{x}: waits for in-flight change {epic} (ticket {m} shares {shared})")
 
 
-def _started_first(db: str, mine: str | None, other: str) -> bool:
+def _started_first(db: str, mine: str | None, other: str) -> bool | None:
     """Whether change epic `mine` started before epic `other` (by `created_at`, then id).
 
-    A change without a known epic is being planned now and counts as the later one."""
+    Returns None when the order cannot be established: a start time of either epic that is
+    unreadable or missing is never guessed, the caller then defers the wait. A change without
+    a known epic is being planned now and counts as the later one (False)."""
     if not mine or mine == other:
         return False
 
-    def key(e: str) -> tuple[str, int, str]:
+    def key(e: str) -> tuple[str, int, str] | None:
         try:
-            created = str(issue(db, e).get("created_at") or "")
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-            created = ""
+            created = issue(db, e).get("created_at")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as err:
+            log(f"{e}: start time unreadable ({err})")
+            return None
+        if not isinstance(created, str) or not created.strip():
+            log(f"{e}: start time missing from the epic")
+            return None
         return (created, len(e), e)
 
-    return key(mine) < key(other)
+    a, b = key(mine), key(other)
+    if a is None or b is None:
+        return None
+    return a < b
 
 
 def _answer_depends_on(q: dict, res: dict, s) -> None:
