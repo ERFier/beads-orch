@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from beads_orch.app import debt
@@ -100,3 +102,36 @@ def test_reviewer_prompt_asks_no_measured_gate_time_for_gate_debt():
         "test still carries that id; a requirement id or spec scenario left without a test is "
         "a blocking finding."
     ) in check
+
+
+TREND = {"previous_median_s": 460, "median_s": 700, "rise_pct": 52, "window": 3}
+
+
+def _block(text):
+    return json.loads(text.split("```json\n", 1)[1].rsplit("\n```", 1)[0])
+
+
+def test_req753_trend_finding_text():
+    text = debt.gate_debt_text(DB, 700, 900, 3, LAST, trend=TREND, trend_pct=25)
+    assert _block(text)["trend"] == TREND
+    assert (
+        "median full merge gate <= 900 s (repos.db.gate_target_s); measured 700 s, up 52 % "
+        "from 460 s over the previous 3 gates (repos.db.gate_trend_pct = 25)."
+    ) in text
+    diagnosis = text.split("Diagnosis: ", 1)[1] if "Diagnosis: " in text else text
+    first = next(ln for ln in diagnosis.splitlines() if "structural signal" in ln)
+    assert "structural signal for the architecture review" in first
+    assert text.index("structural signal") < text.index("Check the `utilisation`")
+
+
+def test_req753_threshold_finding_with_previous_window():
+    plain = debt.gate_debt_text(DB, 200, 100, 3, LAST)
+    text = debt.gate_debt_text(DB, 200, 100, 3, LAST, trend=TREND)
+    assert _block(text)["trend"] == TREND
+    assert "gate_trend_pct" not in text and "structural signal" not in text
+    assert text.split("```json")[0] == plain.split("```json")[0]
+
+
+def test_req753_no_previous_window():
+    text = debt.gate_debt_text(DB, 200, 100, 3, LAST)
+    assert "trend" not in _block(text)

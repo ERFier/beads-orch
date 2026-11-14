@@ -53,6 +53,7 @@ def gate(
     nice=0,
     phases=None,
     cpu_s=None,
+    host=None,
 ):
     start = start or T0 + timedelta(minutes=i)
     journal.append_gate(
@@ -72,6 +73,7 @@ def gate(
         nice=nice,
         phases=phases,
         cpu_s=cpu_s,
+        host=host,
     )
 
 
@@ -549,3 +551,115 @@ def test_open_unkeyed_gate_debt_ticket_is_reused_and_journaled(env):
     debt.run_pass({})
     (line,) = [x for x in journal.read() if x["type"] == "debt"]
     assert line["outcome"] == "reused"
+
+
+def trend_env(env, pct=25, target=900):
+    C.repos[DB]["gate_target_s"] = target
+    if pct is None:
+        C.repos[DB].pop("gate_trend_pct", None)
+    else:
+        C.repos[DB]["gate_trend_pct"] = pct
+
+
+def durations(*durs, **kw):
+    for i, d in enumerate(durs):
+        gate(i, d, **kw)
+
+
+RISING = (440, 460, 470, 600, 700, 740)
+
+
+def test_req752_rise_below_the_target(env):
+    trend_env(env)
+    durations(*RISING)
+    debt.run_pass({})
+    (t,) = debt_tickets(env)
+    assert t["title"] == f"Reduce gate time of {DB}"
+    assert set(t["labels"]) == {"openspec-candidate", "gate-debt"}
+    assert t["priority"] == 1
+    desc = t["description"]
+    assert f"(repos.{DB}.gate_trend_pct = 25)" in desc
+    block = json.loads(desc.split("```json\n", 1)[1].rsplit("\n```", 1)[0])
+    assert block["trend"] == {
+        "previous_median_s": 460,
+        "median_s": 700,
+        "rise_pct": 52,
+        "window": 3,
+    }
+
+
+@pytest.mark.parametrize(
+    "pct,durs,kw",
+    [
+        (25, (440, 460, 470, 480, 500, 520), {}),  # small rise
+        (None, RISING, {}),  # trend off
+        (25, RISING[1:], {}),  # too few gates for two windows
+    ],
+    ids=["small_rise", "trend_off", "too_few_gates"],
+)
+def test_req752_no_candidate(env, pct, durs, kw):
+    trend_env(env, pct)
+    durations(*durs, **kw)
+    debt.run_pass({})
+    assert not calls(env, "create")
+
+
+def test_req752_previous_window_of_another_profile(env):
+    trend_env(env)
+    durations(*RISING[:3], gate_workers=4)
+    for i, d in enumerate(RISING[3:], 3):
+        gate(i, d)
+    debt.run_pass({})
+    assert not calls(env, "create")
+
+
+def test_req752_open_candidate_reused(env):
+    trend_env(env)
+    env.bd(DB, "create", "x", "-l", "gate-debt", "-d", f"orch-key: gate-debt:{DB}")
+    durations(*RISING)
+    debt.run_pass({})
+    assert len(debt_tickets(env)) == 1
+    assert len(calls(env, "create")) == 1  # the setup call only
+    assert [x["outcome"] for x in journal.read() if x["type"] == "debt"] == ["reused"]
+
+
+def test_req752_review_requested(env):
+    from beads_orch.app import archreview, reactions
+    from beads_orch.platform import statelock
+    from tests.integration.test_archreview import change_merged
+
+    trend_env(env)
+    C.repos[DB]["architecture_review"] = {"on": ["debt"]}
+    reactions.architecture_review(change_merged())
+    durations(*RISING)
+    debt.run_pass({})
+    entry = statelock._read_state_doc("test")["architecture_review"][DB]
+    assert entry["changes"] == 1 and entry["requests"] == ["debt:gate-debt"]
+    C.repos[DB]["architecture_review"] = {"on": ["debt"], "every": 5}
+    archreview.file_reviews({})  # the debt request alone makes the review due
+    assert any("architecture-review" in (i.get("labels") or []) for i in env.issues(DB).values())
+
+
+@pytest.mark.parametrize("trend", [False, True], ids=["threshold", "trend"])
+def test_req753_host_stays_inside_the_json_block(env, trend):
+    if trend:
+        trend_env(env)
+        durations(*RISING, host="build-host")
+    else:
+        durations(*(500, 500, 500), host="build-host")
+    debt.run_pass({})
+    (t,) = debt_tickets(env)
+    text, block = t["description"].split("```json\n", 1)
+    assert "build-host" not in text
+    assert json.loads(block.rsplit("\n```", 1)[0])["profile"].endswith("host build-host")
+
+
+def test_req752_extreme_finite_durations_still_file(env):
+    trend_env(env, target=10**300)
+    durations(1, 1, 1, 1, 1, 1)
+    rows = journal.read()  # the journal rounds on write: set the extreme values by hand
+    for row, d in zip(rows, (1e-308, 1e-308, 1e-308, 1.0, 1.0, 1.0), strict=True):
+        row["duration_s"] = d
+    journal.path().write_text("".join(json.dumps(r) + "\n" for r in rows))
+    debt.run_pass({})
+    assert len(debt_tickets(env)) == 1
