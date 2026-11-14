@@ -1,0 +1,1 @@
+The archive step of a change now merges the base branch into the change branch first, so a fix made on the base after the change finished reaches the archive; a base conflict is handled like one in a ticket merge.
