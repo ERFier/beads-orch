@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 
 import pytest
@@ -91,3 +93,15 @@ def test_req748_standalone_and_integration_records_are_never_reused_across_scope
         s: gate_policy.fingerprint(*args, scope=s) for s in ("full", "integration", "standalone")
     }
     assert len(set(fps.values())) == 3  # a gate_ok of one scope never matches another
+
+
+@pytest.mark.req("REQ-169")
+def test_req169_d_only_a_full_scope_keeps_the_plain_fingerprint():
+    shell, setup, command = ["bash", "-lc"], "s", "pytest"
+    plain = hashlib.sha256(json.dumps([*shell, setup, command]).encode()).hexdigest()
+    assert gate_policy.fingerprint(shell, setup, command) == plain
+    assert gate_policy.fingerprint(shell, setup, command, "full") == plain
+    for scope in ("attempt", "integration", "standalone"):
+        suffixed = hashlib.sha256(json.dumps([*shell, setup, command, scope]).encode()).hexdigest()
+        assert gate_policy.fingerprint(shell, setup, command, scope) == suffixed
+    assert gate_policy.fingerprint(shell, setup, command, "attempt") != plain

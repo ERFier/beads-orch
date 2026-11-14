@@ -207,7 +207,7 @@ for a faster subset of the suite at attempts.
 
 **`reuse_gate_results`** (boolean, default `true`). orch remembers the last green gate of
 each ticket. A gate whose worktree tree id (`git add -A` + `git write-tree`) and
-fingerprint (SHA-256 of `[*gate_shell, gate_setup, command]`) match that green gate, which
+fingerprint (SHA-256 of `[*gate_shell, gate_setup, command]`, plus the scope name for every scope but `full`; see [Gate scopes](#gate-scopes)) match that green gate, which
 passed without a rerun, is skipped, at an attempt or at merge. Each skip is logged as
 `<tid>: gate skipped, passed on <commit> with the same tree and command`. The tree id covers
 tracked and untracked, non-ignored files. It does not cover the venv, installed tools, the
@@ -338,7 +338,7 @@ base_gate_every         = 10                       # full base gate after this m
 
 The base gate runs `test_command` with scope `full` in a detached worktree of the base tip that orch owns, after the merge pass, like a merge gate. Its `ORCH_GATE_CHANGED` holds the paths changed since the last full gate, whatever its outcome (`*` when there is none). A code failure after the rerun, or a timeout, files one priority 1 bug labelled `base-gate`; an environment failure files nothing. It moves no branch, pushes nothing and holds no merge. The count, the bug and the journal stage `base` are described in [Gate selection](guide/how/gate-selection.md).
 
-A passed integration gate is never reused by a later full gate, even when both commands are equal: the reuse fingerprint of an integration gate differs from that of a full gate. The fingerprints of `full` and `attempt` gates are unchanged, so earlier `gate_ok` records stay valid. `gate_rerun` follows a failed gate in every scope.
+Reuse holds only within a scope: the reuse fingerprint of every scope except `full` carries the scope name, so a pass is reused only by a later gate of the same scope, the same tree and the same command. A `full` gate (the full merge gate, the change merge, the release and the base gate) reuses only a `full` record. An attempt pass is reused only by a later attempt gate (ADR-0180), so it never stands in for a full merge gate, even when both commands are equal. A passed integration gate is likewise never reused by a later full gate. The fingerprint of `full` is unchanged, so earlier `full` records stay valid; an attempt record written before this change keeps the old value and is still reused by an attempt gate. `gate_rerun` follows a failed gate in every scope.
 
 ### Gate variables and files
 
