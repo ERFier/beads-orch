@@ -147,3 +147,84 @@ def test_req749_a_reset_error_is_logged_and_the_release_goes_on(rel):
     rel.monkeypatch.setattr(basegate, "reset_covered_saved", boom)
     start(rel)  # reached run_command: the release went on
     assert any("base gate count not reset: RuntimeError" in x for x in rel.logs)
+
+
+@pytest.fixture
+def mrg(tmp_path, monkeypatch):
+    """A temporary repo and the merge gate of a ticket, run at scope `full` like a change merge."""
+    from beads_orch.app import gitops
+    from beads_orch.app.merge import _TestedGate
+    from beads_orch.core.units import UnitKind, UnitRef
+    from beads_orch.ports.gate_runner import GateRequest
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g(repo, "init", "-q", "-b", "develop")
+    g(repo, "config", "user.name", "T")
+    g(repo, "config", "user.email", "t@example.com")
+    g(repo, "config", "commit.gpgsign", "false")
+    (tmp_path / "data").mkdir()
+    marker = tmp_path / "marker"
+    cmds = {
+        "test_command": f"echo full >> {marker}",
+        "standalone_test_command": "true",
+        "gate_rules": [],
+    }
+    for name, value in (
+        ("repos", {"db": cmds}),
+        ("gate_shell", ["bash", "-lc"]),
+        ("general", {"journal": False}),
+        ("wt_root", tmp_path / "wt"),
+        ("data", tmp_path / "data"),
+        ("state_file", tmp_path / "data" / "state.json"),
+    ):
+        monkeypatch.setattr(C, name, value, raising=False)
+    for mod in ("beads_orch.app.gitops", "beads_orch.adapters.git.ops"):
+        monkeypatch.setattr(f"{mod}.log", lambda *a, **k: None)
+        monkeypatch.setattr(f"{mod}.base_of", lambda db: "develop")
+        monkeypatch.setattr(f"{mod}.repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
+    monkeypatch.setattr(basegate, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gates, "log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
+    )
+    base = commit(repo, "base")
+
+    def merge_gate(tid, name):
+        """Commit `name` on a branch off develop and gate it like a merge (the gate decides)."""
+        g(repo, "checkout", "-q", "-B", f"feature/{tid}", "develop")
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        commit(repo, name)
+        gate = _TestedGate(gates.TicketGate(load_state(), "db", tid, {"id": tid}, "develop"), "db")
+        request = GateRequest(UnitRef(UnitKind.TICKET, "db", tid), "full", "", repo)
+        out = gate.run(request)
+        g(repo, "checkout", "-q", "develop")
+        return out, gate
+
+    return SimpleNamespace(cmds=cmds, marker=marker, base=base, merge_gate=merge_gate)
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_a_rule_chosen_merge_gate_leaves_the_count_a_full_one_resets_it(mrg):
+    from beads_orch.app.merge import _reset_base_gate
+
+    counted(("s1", mrg.base), ("s2", mrg.base), ("s3", mrg.base))
+    mrg.cmds["gate_rules"] = [
+        {
+            "name": "docs",
+            "paths": ["docs/**"],
+            "command": f"echo docs >> {mrg.marker}",
+            "stages": ["base"],
+        }
+    ]
+    out, gate = mrg.merge_gate("t1", "docs/a.md")
+    assert out.passed and not out.full and gate.tested is None
+    assert mrg.marker.read_text().split() == ["docs"]  # the rule's command ran, not test_command
+    _reset_base_gate("db", "t1", gate.tested)
+    assert since() == (["s1", "s2", "s3"], 3)
+    out, gate = mrg.merge_gate("t2", "src/b.py")
+    assert out.passed and out.full and gate.tested
+    assert mrg.marker.read_text().split() == ["docs", "full"]
+    _reset_base_gate("db", "t2", gate.tested)
+    assert since() == ([], 0)

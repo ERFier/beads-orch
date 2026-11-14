@@ -273,6 +273,7 @@ def run_gate(
     *,
     scope: str = "full",
     changed_base: str | None = None,
+    facts: dict[str, bool] | None = None,
 ) -> tuple:
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
@@ -289,6 +290,10 @@ def run_gate(
     lists the paths that differ between the target tree and HEAD (two-tree diff). Without
     `changed_base`, or when the diff fails, the file holds `*`. Only merge gates get a report
     directory.
+    With `facts`, a passing merge gate (run, flaky rerun pass or reused record) sets
+    facts["full"] to whether it covered the repo's full command, unnarrowed: scope `full` and no
+    gate rule chose the command (ADR-0180 Decision 2, REQ-749). A failure, an attempt gate and
+    an empty command leave it unset.
     """
     plan = gate_plan(db, i, path, merge=merge, scope=scope, changed_base=changed_base)
     scope = plan.scope
@@ -301,6 +306,10 @@ def run_gate(
         for cls in (hooks.GATE_BACKENDS.get(n) for n in gate_adapter.stage_backends(db, rule_stage))
         if cls is not None
     )
+
+    def covered() -> None:
+        if facts is not None and merge:
+            facts["full"] = scope == "full" and not by_rules
 
     def last(ok: bool, rerun: bool = False) -> None:
         if track and st is not None:
@@ -396,6 +405,8 @@ def run_gate(
         log(started)
         *done, flaky = execute()
         result = tuple(done)
+        if result[0]:
+            covered()
         if flaky is not None:
             record_flaky(db, i, noted(), *flaky)
         return result
@@ -461,11 +472,14 @@ def run_gate(
             rules=rule_names,
         )
         last(True)
+        covered()
         return True, "", "code"
     log(started)
     *done, flaky = execute()
     result = tuple(done)
     last(result[0], rerun=flaky is not None)
+    if result[0]:
+        covered()
     if flaky is not None:
         tail1, ids = flaky
         record_flaky(db, i, noted(), tail1, ids, st)
@@ -647,6 +661,7 @@ class TicketGate:
 
     def run(self, request: GateRequest) -> GateOutcome:
         start = time.monotonic()
+        facts: dict[str, bool] = {}
         ok, why, kind = gate_of(
             self.s,
             self.db,
@@ -656,9 +671,12 @@ class TicketGate:
             merge=True,
             scope=request.scope,
             changed_base=f"refs/heads/{self.target}",
+            facts=facts,
         )
         failure = None if ok else ("env" if kind == "env" else "code")
-        return GateOutcome(ok, time.monotonic() - start, failure, why or "")
+        return GateOutcome(
+            ok, time.monotonic() - start, failure, why or "", full=bool(facts.get("full"))
+        )
 
 
 def rule_components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
