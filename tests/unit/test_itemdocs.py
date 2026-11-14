@@ -149,7 +149,6 @@ def test_req759_moved_row_counts_in_either_order(rows):
     ("headers", "message"),
     [
         ("- Risks: R-1\n- Blocks release: no", "missing required header 'Class'"),
-        ("- Class: security\n- Blocks release: no", "missing required header 'Risks'"),
         ("- Class: security\n- Risks: R-1", "missing required header 'Blocks release'"),
         (
             "- Class: security\n- Class: security\n- Risks: R-1\n- Blocks release: no",

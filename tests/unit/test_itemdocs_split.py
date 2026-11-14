@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from beads_orch.core import itemdocs
@@ -174,13 +177,81 @@ def test_req757_blocks_release_not_yes_or_no_is_an_error(cell: str) -> None:
 
 def test_req757_adr_number_is_not_a_risk() -> None:
     row = "| **REQ-2** t | MUST per ADR-0044. | (a) x | Yes |\n"
-    with pytest.raises(SplitError, match="REQ-2"):
-        split_single(REQ, single(row), RISKS.replace("REQ-2, ", ""))
+    bare = split_single(REQ, single(row), RISKS.replace("REQ-2, ", ""))
+    assert "- Risks:" not in bare["REQ-2.md"]
     files = split_single(REQ, single(row), "| **R-9** | threat | REQ-2 |\n")
     assert "- Risks: R-9\n" in files["REQ-2.md"]
 
 
 def test_req757_sreq_mention_is_not_a_requirement_mention() -> None:
     row = "| **REQ-2** t | MUST. | (a) x | Yes |\n"
-    with pytest.raises(SplitError, match="REQ-2"):
-        split_single(REQ, single(row), "| **R-7** | threat | SREQ-2 |\n")
+    files = split_single(REQ, single(row), "| **R-7** | threat | SREQ-2 |\n")
+    assert "- Risks:" not in files["REQ-2.md"]
+
+
+REPO = Path(__file__).resolve().parents[2]
+INDEX_EMPTY = "| ID | class | where |\n|---|---|---|\n"
+
+
+def test_req757_repo_file_splits_losslessly() -> None:
+    src = (REPO / "docs/security/security-requirements.md").read_text()
+    risks = (REPO / "docs/security/risk-register.md").read_text()
+    files = split_single(REQ, src, risks)
+    lines = src.split("\n")
+    rows = [ln for ln in lines if ln.startswith("| **REQ-")]
+    index_rows = [ln for ln in lines if re.match(r"\| REQ-\d+ ", ln)]
+    assert rows
+    ids = {re.match(r"\| \*\*(REQ-\d+)", ln).group(1) for ln in rows}  # type: ignore[union-attr]
+    assert {k for k in files if re.fullmatch(r"REQ-\d+\.md", k)} == {f"{i}.md" for i in ids}
+    spans = re.compile(r"`[^`]*\|[^`]*`")
+    piped = [ln for ln in rows if any(spans.search(c) for c in split_cells(ln))]
+    assert len(piped) == 13
+    for line in piped:
+        item_id = re.match(r"\| \*\*(REQ-\d+)", line).group(1)  # type: ignore[union-attr]
+        flat_file = " ".join(files[f"{item_id}.md"].split())
+        for cell in split_cells(line):
+            for span in spans.findall(cell):
+                assert " ".join(span.split()) in flat_file
+    flat = " ".join(files["notes/history.md"].split())
+    paragraph: list[str] = []
+    checked = 0
+    for ln in [*lines, ""]:
+        if ln.strip() and not ln.startswith("|"):
+            paragraph.append(ln)
+        elif paragraph:
+            assert " ".join(" ".join(paragraph).split()) in flat
+            checked += 1
+            paragraph = []
+    assert checked
+    register = [ln for ln in files["README.md"].splitlines() if ln.startswith("| REQ-")]
+    assert len(register) == len(rows) + len(index_rows)
+
+
+def test_req757_empty_table_gives_empty_register_and_no_files() -> None:
+    files = split_single(REQ, HEAD + INDEX_EMPTY + "\n" + TABLE_HEAD + "\nAfter.\n", RISKS)
+    assert [k for k in files if k.startswith("REQ-")] == []
+    assert [ln for ln in files["README.md"].splitlines() if ln.startswith("| REQ-")] == []
+
+
+def test_req757_row_without_title_uses_fallback_and_passes_word_check() -> None:
+    src = single("| **REQ-1** | MUST do 1. | (a) one | Yes |\n")
+    item = parse_item(REQ, split_single(REQ, src, RISKS)["REQ-1.md"])
+    assert item.title == "(untitled requirement)"
+    assert item.requirement.split()[:3] == ["MUST", "do", "1."]
+
+
+def test_req757_row_without_risk_gives_file_without_risks_line() -> None:
+    src = single("| **REQ-1** (t) | MUST do 1. | (a) one | Yes |\n")
+    text = split_single(REQ, src, "")["REQ-1.md"]
+    assert "- Risks:" not in text
+    item = parse_item(REQ, text)
+    assert item.header("Risks") is None
+    as_security = itemdocs.Item(
+        item.id,
+        item.title,
+        tuple((k, "security" if k == "Class" else v) for k, v in item.headers),
+        item.requirement,
+        item.cases,
+    )
+    problems = itemdocs.check(REQ, {"REQ-1.md": as_security}, [], RISKS)
+    assert any("REQ-1.md" in p and "risk" in p for p in problems)
