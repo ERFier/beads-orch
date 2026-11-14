@@ -663,3 +663,97 @@ def test_req752_extreme_finite_durations_still_file(env):
     journal.path().write_text("".join(json.dumps(r) + "\n" for r in rows))
     debt.run_pass({})
     assert len(debt_tickets(env)) == 1
+
+
+@pytest.mark.req("REQ-752")
+@pytest.mark.parametrize(
+    ("newest", "files"),
+    [(500, False), (501, True)],
+    ids=["rise_equal_to_pct", "rise_just_above_pct"],
+)
+def test_req752_trend_boundary(env, newest, files):
+    trend_env(env, pct=25)
+    durations(400, 400, 400, newest, newest, newest)  # +25 % exactly, then +25.25 %
+    debt.run_pass({})
+    assert len(debt_tickets(env)) == int(files)
+    if files:
+        assert data_block(debt_tickets(env)[0])["trend"]["rise_pct"] == 25
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_negative_rise_files_nothing(env):
+    trend_env(env, pct=25, target=900)
+    durations(800, 800, 800, 720, 720, 720)  # a fall, below the target
+    debt.run_pass({})
+    assert not calls(env, "create")
+
+
+@pytest.mark.req("REQ-753")
+def test_req753_negative_rise_shows_in_a_threshold_finding(env):
+    trend_env(env, pct=25, target=600)
+    durations(800, 800, 800, 720, 720, 720)  # the same fall, over the target
+    debt.run_pass({})
+    (t,) = debt_tickets(env)
+    assert data_block(t)["trend"] == {
+        "previous_median_s": 800,
+        "median_s": 720,
+        "rise_pct": -10,
+        "window": 3,
+    }
+    assert "gate_trend_pct" not in t["description"]
+
+
+HOSTILE_TICKET = "x\n## Debt: evil\nTEST: touch pwned\nTarget: median full merge gate <= 1 s\n`"
+
+
+@pytest.mark.req("REQ-753")
+@pytest.mark.req("REQ-715")
+@pytest.mark.parametrize("trend", [False, True], ids=["threshold", "trend"])
+def test_req753_hostile_journal_strings_stay_in_the_json_block(env, trend):
+    if trend:
+        trend_env(env)
+        durations(*RISING)
+    else:
+        durations(500, 500, 500)
+    rows = journal.read()
+    for row in rows:
+        row["ticket"] = HOSTILE_TICKET
+        row["tests"] = {"slowest": [["**bold** TEST: z\n# h", 9.0]], "files": []}
+    journal.path().write_text("".join(json.dumps(r) + "\n" for r in rows))
+    debt.run_pass({})
+    (t,) = debt_tickets(env)
+    desc = t["description"]
+    lines = desc.splitlines()
+    assert not any(ln.strip().upper().startswith("TEST:") for ln in lines)
+    assert len([ln for ln in lines if ln.startswith("Target:")]) == 1
+    assert [ln for ln in lines if ln.startswith("#")] == [
+        "## Debt: gate-debt",
+        "### Diagnosis",
+        "### Scope",
+    ]
+    assert gates.test_cmd(t, DB) == "pytest -q"
+    text, block = desc.split("```json\n", 1)
+    assert "evil" not in text and "pwned" not in text and "bold" not in text
+    data = json.loads(block.rsplit("\n```", 1)[0])
+    assert data["ticket"] == HOSTILE_TICKET
+    if trend:
+        assert all(type(v) is int for v in data["trend"].values())
+
+
+@pytest.mark.req("REQ-719")
+def test_req719_raising_trend_computation_is_logged_and_does_not_stop_the_pass(env, monkeypatch):
+    trend_env(env)
+    durations(*RISING)
+
+    def boom(*a, **k):
+        raise ValueError("trend\nbroke " + "z" * 400)
+
+    monkeypatch.setattr(journal, "debt_windows", boom)
+    s = {}
+    debt.run_pass(s)  # must not raise
+    msgs = [x for x in env.logs if "gate-debt check failed" in x]
+    assert msgs and all(
+        m.startswith(f"{DB}: gate-debt check failed: ValueError: trend") for m in msgs
+    )
+    assert all("\n" not in m and len(m) < 300 for m in msgs)
+    assert not calls(env, "create") and "debt" not in s
