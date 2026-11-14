@@ -195,6 +195,7 @@ def deadlock_alarm(
     after_s: float | None = None,
     paused: frozenset[str] = frozenset(),
     paused_until: dict | None = None,
+    held: bool = False,
 ) -> str:
     """Alarm once when open tickets of in-flight changes exist, none is ready and nothing runs.
 
@@ -203,7 +204,9 @@ def deadlock_alarm(
     blocked by <ids>") and set `needs-human` on one ticket of the cycle. Ready rows of other
     tickets do not count; a ticket whose provider is paused cannot start (`paused`,
     `paused_until` as the dispatcher sees them). A Beads failure is logged and the next pass
-    retries. Returns the message ('' when no alarm was raised).
+    retries. While the tickets are held (`held`: a pause or schedule hold) a ready member is not
+    stuck, so the alarm is suspended; a cycle with no ready member still fires. Returns the
+    message ('' when no alarm was raised).
     """
     now = time.time() if now is None else now
     after_s = DEADLOCK_AFTER_S if after_s is None else after_s
@@ -223,6 +226,12 @@ def deadlock_alarm(
         for db in ready_by_db:
             live = _in_flight_open(db, s)
             if any((db, t) in startable for t in live):
+                open_by_db = {}
+                break
+            # A ticket hold (pause/schedule) is deliberate, not a deadlock (ticket 5n7ai req. 2
+            # 'none is ready'; drain/pause stalls belong to jc3p0): a ready member is not stuck.
+            ready_ids = {r.get("id") for r in ready_by_db.get(db, [])}
+            if held and any(t in ready_ids for t in live):
                 open_by_db = {}
                 break
             if live:

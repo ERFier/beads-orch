@@ -150,6 +150,25 @@ def test_a_ready_member_whose_provider_is_paused_raises_the_fallback_alarm(
     assert [t for t, x in ws.issues(DB).items() if "needs-human" in x["labels"]] == [c1]
 
 
+def test_an_active_ticket_hold_suspends_the_alarm_for_a_ready_member(workspace, logs, monkeypatch):
+    # A pause or schedule hold is deliberate, not a deadlock (jc3p0 owns drain/pause stalls).
+    from beads_orch.app.loop import order
+
+    ws = workspace()
+    _load(ws)
+    ea = _ticket(ws, None, itype="epic")
+    c1 = _ticket(ws, ea)
+    s = load_state()
+    s.setdefault("specs", {})[f"{DB}:a"] = _change(ea, [c1])
+    save_state(s)
+    ready = {DB: beads.ready(DB)}
+    monkeypatch.setattr(order, "dispatch_order", lambda *a, **k: iter(()))
+    hk._DEADLOCK.clear()
+    assert hk.deadlock_alarm(s, ready, False, now=0, after_s=60, held=True) == ""
+    assert hk.deadlock_alarm(s, ready, False, now=61, after_s=60, held=True) == ""
+    assert not any("needs-human" in x["labels"] for x in ws.issues(DB).values())
+
+
 def test_reordered_members_keep_the_timer_and_alarm_once(workspace, logs, monkeypatch):
     ws = workspace()
     _load(ws)

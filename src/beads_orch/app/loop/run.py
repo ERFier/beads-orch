@@ -489,6 +489,7 @@ def run(once=False, max_tickets=None):
                         bool(jobs.running()),
                         paused=frozenset(active),
                         paused_until=paused_until,
+                        held=held,
                     )
                     save_state(s)
                     for pdb, ptid, pbefore in pending:
