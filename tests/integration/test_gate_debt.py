@@ -53,6 +53,7 @@ def gate(
     nice=0,
     phases=None,
     cpu_s=None,
+    host=None,
 ):
     start = start or T0 + timedelta(minutes=i)
     journal.append_gate(
@@ -72,6 +73,7 @@ def gate(
         nice=nice,
         phases=phases,
         cpu_s=cpu_s,
+        host=host,
     )
 
 
@@ -622,7 +624,7 @@ def test_req752_open_candidate_reused(env):
 
 
 def test_req752_review_requested(env):
-    from beads_orch.app import reactions
+    from beads_orch.app import archreview, reactions
     from beads_orch.platform import statelock
     from tests.integration.test_archreview import change_merged
 
@@ -633,3 +635,31 @@ def test_req752_review_requested(env):
     debt.run_pass({})
     entry = statelock._read_state_doc("test")["architecture_review"][DB]
     assert entry["changes"] == 1 and entry["requests"] == ["debt:gate-debt"]
+    C.repos[DB]["architecture_review"] = {"on": ["debt"], "every": 5}
+    archreview.file_reviews({})  # the debt request alone makes the review due
+    assert any("architecture-review" in (i.get("labels") or []) for i in env.issues(DB).values())
+
+
+@pytest.mark.parametrize("trend", [False, True], ids=["threshold", "trend"])
+def test_req753_host_stays_inside_the_json_block(env, trend):
+    if trend:
+        trend_env(env)
+        durations(*RISING, host="build-host")
+    else:
+        durations(*(500, 500, 500), host="build-host")
+    debt.run_pass({})
+    (t,) = debt_tickets(env)
+    text, block = t["description"].split("```json\n", 1)
+    assert "build-host" not in text
+    assert json.loads(block.rsplit("\n```", 1)[0])["profile"].endswith("host build-host")
+
+
+def test_req752_extreme_finite_durations_still_file(env):
+    trend_env(env, target=10**300)
+    durations(1, 1, 1, 1, 1, 1)
+    rows = journal.read()  # the journal rounds on write: set the extreme values by hand
+    for row, d in zip(rows, (1e-308, 1e-308, 1e-308, 1.0, 1.0, 1.0), strict=True):
+        row["duration_s"] = d
+    journal.path().write_text("".join(json.dumps(r) + "\n" for r in rows))
+    debt.run_pass({})
+    assert len(debt_tickets(env)) == 1

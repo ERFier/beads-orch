@@ -13,10 +13,11 @@ import copy
 import json
 import math
 import re
-import statistics
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from fractions import Fraction
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -411,7 +412,7 @@ def _gate_diagnosis(last: dict | None, phases: dict | None, previous: str | None
 
 def gate_debt_text(
     repo: str,
-    median: float,
+    median: float | Fraction,
     target: int,
     window: int,
     last: dict | None,
@@ -455,7 +456,7 @@ def gate_debt_text(
         target_line = (
             f"median full merge gate <= {target} s (repos.{repo}.gate_target_s); measured "
             f"{round(median)} s over the last {window} gates "
-            f"({journal.profile_text(profile) if profile is not None else 'unknown profile'})."
+            f"({journal.profile_text((None, *profile[1:])) if profile else 'unknown profile'})."
         )
     intro = (
         "The last test summary, the phase medians, the utilisation and the gates that ran "
@@ -488,6 +489,21 @@ def _gate_debt_applies(cfg: Any, db: str) -> bool:
     return cfg.repos[db].get("gate_target_s") is not None
 
 
+def _exact_median(window: list[dict]) -> Fraction:
+    """The median duration as an exact rational: extreme finite values cannot overflow."""
+    ds = sorted(Fraction(d["duration_s"]) for d in window)
+    mid = len(ds) // 2
+    return ds[mid] if len(ds) % 2 else (ds[mid - 1] + ds[mid]) / 2
+
+
+def _ffloat(value: Fraction) -> float:
+    """`value` as a float, clamped to the largest finite float instead of overflowing."""
+    try:
+        return float(value)
+    except OverflowError:
+        return sys.float_info.max
+
+
 def _detect_gate_debt(inputs: Inputs) -> list[Finding]:
     """The gate-debt measurement: the window's median against `gate_target_s` (REQ-713)."""
     cfg = inputs.cfg.repos[inputs.db]
@@ -498,15 +514,15 @@ def _detect_gate_debt(inputs: Inputs) -> list[Finding]:
     window, prev = journal.debt_windows(inputs.lines, inputs.db, after, size)
     if len(window) < size:
         return []
-    median = statistics.median(d["duration_s"] for d in window)
+    median = _exact_median(window)
     tr = service.trend(prev, window)
     pct = cfg.get("gate_trend_pct")
-    rise = 0.0
+    rise = Fraction(0)
     if median <= target:
-        if pct is None or tr is None:
+        old = _exact_median(prev) if tr is not None else Fraction(0)
+        if pct is None or tr is None or old == 0:
             return []
-        old = statistics.median(d["duration_s"] for d in prev)
-        rise = (median - old) / old * 100 if old else 0.0
+        rise = (median - old) / old * 100
         if rise <= pct:
             return []
     last = next((x for x in reversed(window) if isinstance(x.get("tests"), dict)), None)
@@ -526,9 +542,9 @@ def _detect_gate_debt(inputs: Inputs) -> list[Finding]:
             group=REPO_GROUP,
             key=f"gate-debt:{inputs.db}",
             title=f"Reduce gate time of {inputs.db}",
-            measured=float(median),
+            measured=_ffloat(median),
             target=float(target),
-            rank=rise / 100 if trend_pct is not None else median / target,
+            rank=_ffloat(rise / 100 if trend_pct is not None else median / target),
             text=text,
             notes=(f"{note}, {journal.profile_text(profile)}",),
         )
