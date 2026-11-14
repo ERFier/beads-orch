@@ -306,3 +306,16 @@ def test_plan_defers_the_wait_when_the_start_order_is_unknown(monkeypatch, broke
     plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], s)
     assert deps == []
     assert any("ex-2.1: does not wait for db-1.1" in x and "start order" in x for x in logs)
+
+
+def test_cycle_log_texts_sanitize_hostile_graph_ids():
+    from beads_orch.adapters.beads.bd import BlocksGraphIncomplete
+
+    bad = "x\nFORGED line\x1b[31m"
+    chain = plan._chain_text(["a", bad, "b"])
+    assert chain == "a -> x -> b"
+    assert "\n" not in chain
+    err = plan._incomplete_text(BlocksGraphIncomplete("a", "b", [bad, "\x1b[2Jz"]))
+    assert "\n" not in err
+    assert "\x1b" not in err
+    assert "FORGED" not in err

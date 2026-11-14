@@ -580,11 +580,11 @@ def _apply_depends_on(
                         try:
                             chain = blocks_chain(db, x, tid)
                         except BlocksGraphIncomplete as e:
-                            reason = f"cannot rule out a dependency cycle ({e})"
+                            reason = f"cannot rule out a dependency cycle ({_incomplete_text(e)})"
                         else:
                             if chain:
                                 reason = (
-                                    f"would close a dependency cycle (chain {' -> '.join(chain)})"
+                                    f"would close a dependency cycle (chain {_chain_text(chain)})"
                                 )
                             elif not dep_add(db, tid, x, "blocks"):
                                 reason = "refused by bd"
@@ -758,15 +758,31 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                 try:
                     chain = blocks_chain(db, m, x)
                 except BlocksGraphIncomplete as e:
-                    log(skip + f"cannot rule out a dependency cycle ({e}); not added")
+                    log(
+                        skip
+                        + f"cannot rule out a dependency cycle ({_incomplete_text(e)}); not added"
+                    )
                     continue
                 if chain:
                     log(
-                        skip + f"would close a dependency cycle (chain {' -> '.join(chain)}); "
+                        skip + f"would close a dependency cycle (chain {_chain_text(chain)}); "
                         "the change that started first goes first"
                     )
                 elif _apply_depends_on(db, x, [m], scope_ok=lambda _x, _o: ""):
                     log(f"{x}: waits for in-flight change {epic} (ticket {m} shares {shared})")
+
+
+def _chain_text(ids: list[str]) -> str:
+    """A chain of ticket ids for a log line: each id printable, one line, bounded (untrusted)."""
+    return " -> ".join(one_line(i, 64) or "?" for i in ids[:20]) + (
+        " -> ..." if len(ids) > 20 else ""
+    )
+
+
+def _incomplete_text(e: BlocksGraphIncomplete) -> str:
+    """BlocksGraphIncomplete for a log line, without the raw (untrusted) ids of the graph."""
+    unread = ", ".join(one_line(i, 64) or "?" for i in e.unread[:5])
+    return f"cannot read {unread} while looking for a chain"
 
 
 def _started_first(db: str, mine: str | None, other: str) -> bool | None:
