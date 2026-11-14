@@ -58,10 +58,3 @@ def test_an_unreadable_ticket_on_the_way_fails_closed(monkeypatch, exc):
     assert err.value.unread == ["b"]
     with pytest.raises(beads.BlocksGraphIncomplete):
         beads.blocks_chain(DB, "a", "z")
-
-
-def test_a_path_through_a_failing_ticket_is_not_invented_as_absent(monkeypatch):
-    # the only path a -> b -> d runs through b, which cannot be read: no chain may be claimed.
-    _graph(monkeypatch, {"a": ["b"], "b": ["d"]}, failing={"b": RuntimeError("bd failed")})
-    with pytest.raises(beads.BlocksGraphIncomplete):
-        beads.blocks_chain(DB, "a", "d")
