@@ -513,7 +513,7 @@ def _service(
 
 
 class _TestedGate:
-    """Wrap a gate runner; remember the commit a passed full-scope gate tested (REQ-749)."""
+    """Wrap a gate runner; note the commit a full, unnarrowed passed gate tested (REQ-749 a)."""
 
     def __init__(self, inner: Any, db: str) -> None:
         self.inner, self.db = inner, db
@@ -521,7 +521,7 @@ class _TestedGate:
 
     def run(self, request: Any) -> Any:
         out = self.inner.run(request)
-        if out.passed and request.scope == "full":
+        if out.passed and getattr(out, "full", False):
             try:
                 self.tested = gitops.vcs(self.db).head(at=request.checkout)
             except Exception as e:  # noqa: BLE001 - the reset never stops a merge
