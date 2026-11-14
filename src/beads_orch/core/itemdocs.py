@@ -735,9 +735,12 @@ def _escape_breaks(cell: str) -> str:
     return _LINE_BREAKS.sub(" ", cell)
 
 
+_ROW_RISK_ID = re.compile(r"(?<![A-Za-z0-9-])R-\d+(?!\d)")
+
+
 def _risks(item_id: str, row: str, risk_register_text: str) -> str:
-    mention = re.compile(rf"{re.escape(item_id)}(?!\d)")
-    found = set(_RISK_ID.findall(row))
+    mention = re.compile(rf"(?<![A-Za-z0-9-]){re.escape(item_id)}(?!\d)")
+    found = set(_ROW_RISK_ID.findall(row))
     for line in risk_register_text.splitlines():
         match = _RISK_ROW.match(line)
         if match and mention.search(line):

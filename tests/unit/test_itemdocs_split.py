@@ -170,3 +170,17 @@ def test_req757_title_parentheses_kept() -> None:
 def test_req757_blocks_release_not_yes_or_no_is_an_error(cell: str) -> None:
     with pytest.raises(SplitError, match="REQ-1"):
         split_single(REQ, single(f"| **REQ-1** (t) | MUST. | (a) x | {cell} |\n"), RISKS)
+
+
+def test_req757_adr_number_is_not_a_risk() -> None:
+    row = "| **REQ-2** t | MUST per ADR-0044. | (a) x | Yes |\n"
+    with pytest.raises(SplitError, match="REQ-2"):
+        split_single(REQ, single(row), RISKS.replace("REQ-2, ", ""))
+    files = split_single(REQ, single(row), "| **R-9** | threat | REQ-2 |\n")
+    assert "- Risks: R-9\n" in files["REQ-2.md"]
+
+
+def test_req757_sreq_mention_is_not_a_requirement_mention() -> None:
+    row = "| **REQ-2** t | MUST. | (a) x | Yes |\n"
+    with pytest.raises(SplitError, match="REQ-2"):
+        split_single(REQ, single(row), "| **R-7** | threat | SREQ-2 |\n")
