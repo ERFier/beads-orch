@@ -681,3 +681,44 @@ def locate_tables(kind: ItemKind, text: str) -> SplitTables:
     if history.split() != "\n".join(outside).split():
         raise SplitError("history: its words differ from the text outside the two tables")
     return SplitTables(index_rows=index_rows, req_rows=req_rows, history=history)
+
+
+_CANDIDATE_ROW = re.compile(r"^\s*\|\s*([A-Z]+-\d+)\s*(\||$)")
+
+
+def _rows(text: str) -> list[tuple[str, str]]:
+    """(id, line as written) of each line that is a register row of an id, however malformed."""
+    found = ((_CANDIDATE_ROW.match(line), line) for line in text.splitlines())
+    return [(m.group(1), line) for m, line in found if m]
+
+
+def check_register(expected: str, actual: str) -> list[str]:
+    """Problems of a register against the expected one, per id as sets of lines.
+
+    One message per missing, extra, differing or duplicate line, comparing the lines as
+    written; order is ignored. Each names the id, the current line and the expected lines.
+    """
+    want: dict[str, list[str]] = {}
+    have: dict[str, list[str]] = {}
+    for rows, target in ((_rows(expected), want), (_rows(actual), have)):
+        for rid, line in rows:
+            target.setdefault(rid, []).append(line)
+    problems: list[str] = []
+    for rid in sorted(want.keys() | have.keys(), key=_sort_key):
+        exp, act = want.get(rid, []), have.get(rid, [])
+        wanted = " / ".join(repr(x) for x in dict.fromkeys(exp)) or "none"
+        seen: set[str] = set()
+        for line in act:
+            if line in seen:
+                problems.append(f"{rid}: duplicate line, current {line!r}; expected {wanted}")
+            seen.add(line)
+        missing = [x for x in dict.fromkeys(exp) if x not in seen]
+        extra = [x for x in dict.fromkeys(act) if x not in exp]
+        label = "duplicate" if len(act) > 1 else "extra"
+        for cur, exp_line in zip(extra, missing, strict=False):
+            problems.append(f"{rid}: differing line, current {cur!r}; expected {exp_line!r}")
+        for cur in extra[len(missing) :]:
+            problems.append(f"{rid}: {label} line, current {cur!r}; expected {wanted}")
+        for exp_line in missing[len(extra) :]:
+            problems.append(f"{rid}: missing line, current none; expected {exp_line!r}")
+    return problems
