@@ -483,7 +483,13 @@ def run(once=False, max_tickets=None):
                     collect(0)  # judge jobs that ended since the last pass against fresh rows
                     ready_by_db = read_ready()
                     notify_human_tasks(s, ready_by_db)
-                    deadlock_alarm(s, ready_by_db, bool(jobs.running()))
+                    deadlock_alarm(
+                        s,
+                        ready_by_db,
+                        bool(jobs.running()),
+                        paused=frozenset(active),
+                        paused_until=paused_until,
+                    )
                     save_state(s)
                     for pdb, ptid, pbefore in pending:
                         if (

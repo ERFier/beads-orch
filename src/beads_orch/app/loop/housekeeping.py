@@ -193,14 +193,17 @@ def deadlock_alarm(
     busy: bool,
     now: float | None = None,
     after_s: float | None = None,
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
 ) -> str:
     """Alarm once when open tickets of in-flight changes exist, none is ready and nothing runs.
 
     Nothing of the in-flight changes is ready, no job runs and no question is open for `after_s`
     seconds: log and notify "no work can start: dependency cycle <ids>" (or "all open tickets
     blocked by <ids>") and set `needs-human` on one ticket of the cycle. Ready rows of other
-    tickets do not count. A Beads failure is logged and the next pass retries. Returns the
-    message ('' when no alarm was raised).
+    tickets do not count; a ticket whose provider is paused cannot start (`paused`,
+    `paused_until` as the dispatcher sees them). A Beads failure is logged and the next pass
+    retries. Returns the message ('' when no alarm was raised).
     """
     now = time.time() if now is None else now
     after_s = DEADLOCK_AFTER_S if after_s is None else after_s
@@ -213,7 +216,7 @@ def deadlock_alarm(
         startable = {
             (db, c.issue.get("id"))
             for db, c in dispatch_order(
-                frozenset(), None, s, ready_by_db, open_by_db={}, quiet=True
+                paused, paused_until, s, ready_by_db, open_by_db={}, quiet=True
             )
         }
         open_by_db: dict[str, list[str]] = {}

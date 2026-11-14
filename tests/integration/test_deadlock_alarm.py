@@ -117,6 +117,39 @@ def test_an_undispatchable_ready_member_without_a_cycle_raises_the_fallback_alar
     assert [t for t, x in ws.issues(DB).items() if "needs-human" in x["labels"]] == [c1]
 
 
+def test_a_ready_member_whose_provider_is_paused_raises_the_fallback_alarm(
+    workspace, logs, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from beads_orch.app.loop import order
+
+    ws = workspace()
+    _load(ws)
+    ea = _ticket(ws, None, itype="epic")
+    c1 = _ticket(ws, ea)  # ready and dispatchable, unless its provider is paused
+    s = load_state()
+    s.setdefault("specs", {})[f"{DB}:a"] = _change(ea, [c1])
+    save_state(s)
+    ready = {DB: beads.ready(DB)}
+
+    def fake_order(paused, paused_until, s, ready_by_db, **kw):
+        if not paused:
+            yield DB, SimpleNamespace(issue={"id": c1})
+
+    monkeypatch.setattr(order, "dispatch_order", fake_order)
+    hk._DEADLOCK.clear()
+    assert hk.deadlock_alarm(s, ready, False, now=0, after_s=60) == ""
+    assert hk.deadlock_alarm(s, ready, False, now=61, after_s=60) == ""  # startable: no alarm
+    assert not any("needs-human" in x["labels"] for x in ws.issues(DB).values())
+    paused = frozenset({"claude"})
+    hk._DEADLOCK.clear()
+    assert hk.deadlock_alarm(s, ready, False, now=0, after_s=60, paused=paused) == ""
+    msg = hk.deadlock_alarm(s, ready, False, now=61, after_s=60, paused=paused)
+    assert "no work can start: all open tickets blocked by" in msg
+    assert [t for t, x in ws.issues(DB).items() if "needs-human" in x["labels"]] == [c1]
+
+
 def test_reordered_members_keep_the_timer_and_alarm_once(workspace, logs, monkeypatch):
     ws = workspace()
     _load(ws)
