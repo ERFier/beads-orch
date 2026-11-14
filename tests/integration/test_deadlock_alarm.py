@@ -118,3 +118,56 @@ def test_the_alarm_finds_a_cycle_beyond_five_hundred_tickets(workspace, logs, mo
     hk.deadlock_alarm({}, {DB: []}, False, now=0, after_s=60)
     assert "dependency cycle" in hk.deadlock_alarm({}, {DB: []}, False, now=61, after_s=60)
     assert labelled and int(labelled[0][1:]) >= 600
+
+
+def test_an_undispatchable_ready_member_without_a_cycle_raises_the_fallback_alarm(workspace, logs):
+    ws = workspace()
+    _load(ws)
+    ea = _ticket(ws, None, itype="epic")
+    c1 = _ticket(ws, ea)  # ready, in an in-flight change, no role: never dispatched, no cycle
+    s = load_state()
+    s.setdefault("specs", {})[f"{DB}:a"] = _change(ea, [c1])
+    save_state(s)
+    ready = {DB: beads.ready(DB)}
+    assert c1 in [r["id"] for r in ready[DB]]
+    hk._DEADLOCK.clear()
+    assert hk.deadlock_alarm(s, ready, False, now=0, after_s=60) == ""
+    msg = hk.deadlock_alarm(s, ready, False, now=61, after_s=60)
+    assert "no work can start: all open tickets blocked by" in msg
+    assert [t for t, x in ws.issues(DB).items() if "needs-human" in x["labels"]] == [c1]
+
+
+def test_reordered_members_keep_the_timer_and_alarm_once(workspace, logs, monkeypatch):
+    ws = workspace()
+    _load(ws)
+    order = [["t1", "t2"], ["t2", "t1"]]
+    labelled: list[str] = []
+    monkeypatch.setattr(hk, "_in_flight_open", lambda db, s: order[0])
+    monkeypatch.setattr(hk, "issue", lambda db, t: {"id": t})
+    monkeypatch.setattr(hk, "open_blockers", lambda db, i: [])
+    monkeypatch.setattr(hk, "label_add", lambda db, t, lb: labelled.append(t))
+    hk._DEADLOCK.clear()
+    assert hk.deadlock_alarm({}, {DB: []}, False, now=0, after_s=60) == ""
+    order.reverse()
+    assert hk.deadlock_alarm({}, {DB: []}, False, now=61, after_s=60) != ""
+    order.reverse()
+    assert hk.deadlock_alarm({}, {DB: []}, False, now=200, after_s=60) == ""
+    assert len(labelled) == 1
+
+
+def test_unsafe_ticket_ids_are_cleaned_in_the_message_but_not_in_the_label(
+    workspace, logs, monkeypatch
+):
+    ws = workspace()
+    _load(ws)
+    bad = "x\ninjected\x1b[31m"
+    labelled: list[str] = []
+    monkeypatch.setattr(hk, "_in_flight_open", lambda db, s: ["t1"])
+    monkeypatch.setattr(hk, "issue", lambda db, t: {"id": t})
+    monkeypatch.setattr(hk, "open_blockers", lambda db, i: [bad] if i["id"] == "t1" else [])
+    monkeypatch.setattr(hk, "label_add", lambda db, t, lb: labelled.append(t))
+    hk._DEADLOCK.clear()
+    hk.deadlock_alarm({}, {DB: []}, False, now=0, after_s=60)
+    msg = hk.deadlock_alarm({}, {DB: []}, False, now=61, after_s=60)
+    assert "blocked by" in msg and "\n" not in msg and "\x1b" not in msg
+    assert labelled == ["t1"]

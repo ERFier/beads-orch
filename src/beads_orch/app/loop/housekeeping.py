@@ -210,20 +210,17 @@ def deadlock_alarm(
             )
         }
         open_by_db: dict[str, list[str]] = {}
-        ready_live: set[str] = set()
         for db in ready_by_db:
             live = _in_flight_open(db, s)
-            ready_ids = {r.get("id") for r in ready_by_db[db]}
             if any((db, t) in startable for t in live):
                 open_by_db = {}
                 break
-            ready_live |= {t for t in live if t in ready_ids}
             if live:
                 open_by_db[db] = live
         if not open_by_db:
             _DEADLOCK.clear()
             return ""
-        sig = ",".join(f"{d}:{t}" for d, ts in sorted(open_by_db.items()) for t in ts)
+        sig = repr(sorted((d, t) for d, ts in open_by_db.items() for t in ts))
         since = _DEADLOCK.setdefault(sig, now)
         for k in [k for k in _DEADLOCK if k != sig]:
             del _DEADLOCK[k]
@@ -235,16 +232,17 @@ def deadlock_alarm(
             cycle = _find_cycle(g)
             if cycle:
                 db = cdb
-                msg = f"no work can start: dependency cycle {' -> '.join(cycle)}"
+                msg = (
+                    f"no work can start: dependency cycle {' -> '.join(safe(c, 80) for c in cycle)}"
+                )
                 target = cycle[0]
                 break
-        if not target and ready_live:
-            return ""  # ready members that cannot start (human, no role): held, not a cycle
         if not target:
             db, tids = sorted(open_by_db.items())[0]
             blockers = sorted({b for bs in graphs[db].values() for b in bs})
             msg = (
-                f"no work can start: all open tickets blocked by {', '.join(blockers) or 'unknown'}"
+                f"no work can start: all open tickets blocked by "
+                f"{', '.join(safe(b, 80) for b in blockers) or 'unknown'}"
             )
             target = tids[0]
         log(msg)
