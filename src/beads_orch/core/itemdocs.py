@@ -8,6 +8,7 @@ Nothing here reads or writes a file; the caller passes text and gets text back.
 from __future__ import annotations
 
 import re
+import string
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -722,3 +723,104 @@ def check_register(expected: str, actual: str) -> list[str]:
         for exp_line in missing[len(extra) :]:
             problems.append(f"{rid}: missing line, current none; expected {exp_line!r}")
     return problems
+
+
+_FALLBACK_TITLE = "(untitled requirement)"  # an empty first-cell title; never word-checked
+_LINE_BREAKS = re.compile("[\r\t\v\f\x1c\x1d\x1e\x85  ]")
+_BLOCKS_WORD = re.compile(r"^[^\s]*")
+
+
+def _escape_breaks(cell: str) -> str:
+    """Item files cannot hold a tab or a line separator: write each as a space (still a gap)."""
+    return _LINE_BREAKS.sub(" ", cell)
+
+
+_ROW_RISK_ID = re.compile(r"(?<![A-Za-z0-9-])R-\d+(?!\d)")
+
+
+def _risks(item_id: str, row: str, risk_register_text: str) -> str:
+    mention = re.compile(rf"(?<![A-Za-z0-9-]){re.escape(item_id)}(?!\d)")
+    found = set(_ROW_RISK_ID.findall(row))
+    for line in risk_register_text.splitlines():
+        match = _RISK_ROW.match(line)
+        if match and mention.search(line):
+            found.add(match.group(1))
+    return ", ".join(f"R-{n}" for n in sorted(int(r[2:]) for r in found))
+
+
+def _blocks_value(item_id: str, cell: str) -> str:
+    word = _BLOCKS_WORD.match(cell.strip())
+    first = (word.group(0) if word else "").rstrip(string.punctuation).lower()
+    if first not in ("yes", "no"):
+        raise SplitError(f"{item_id}: 'Blocks release' cell does not start with yes or no")
+    return first
+
+
+def _row_item(kind: ItemKind, cells: list[str], row: str, risks: str) -> tuple[Item, list[str]]:
+    """The Item of one table row and the words its file must have, in file order."""
+    head = re.match(rf"\*\*({re.escape(kind.prefix)}\d+)\*\*\s*(.*)$", cells[0], re.DOTALL)
+    if not head:
+        raise SplitError(f"row {cells[0][:40]!r}: first cell is not **{kind.prefix}<n>**")
+    item_id, title = head.group(1), head.group(2)
+    if not risks:
+        raise SplitError(f"{item_id}: no risk names it and the row has no R- id")
+    blocks = _blocks_value(item_id, cells[3])
+    requirement, cases_cell, blocks_cell = cells[1], cells[2], cells[3]
+    pre, cases = _scan_cases(_escape_breaks(cases_cell))
+    paragraphs = [p for p in (_escape_breaks(requirement), pre, _escape_breaks(blocks_cell)) if p]
+    item = Item(
+        id=item_id,
+        title=_escape_breaks(title) if title else _FALLBACK_TITLE,
+        headers=(("Class", "security"), ("Risks", risks), ("Blocks release", blocks)),
+        requirement="\n\n".join(paragraphs),
+        cases=tuple(cases),
+    )
+    case_words = cases_cell.split()
+    split_at = len(pre.split())
+    expected = [item_id, *title.split(), *requirement.split(), *case_words[:split_at]]
+    expected += [*blocks_cell.split(), *case_words[split_at:]]
+    return item, expected
+
+
+def _rendered_words(parsed: Item, has_title: bool) -> list[str]:
+    words = [parsed.id, *(parsed.title.split() if has_title else [])]
+    words += parsed.requirement.split()
+    for letter, body in parsed.cases:
+        words += [f"({letter})", *body.split()]
+    return words
+
+
+def split_single(kind: ItemKind, text: str, risk_register_text: str) -> dict[str, str]:
+    """Split the single-file text into relative path -> content, or raise SplitError.
+
+    Keys: `<id>.md` per requirement row, `README.md` (the register), `notes/history.md` and
+    `../<single file>` (the stub). Nothing is returned unless, per row, the words of the row
+    equal the words of its file (exact and case-sensitive; derived headers excluded).
+    """
+    tables = locate_tables(kind, text)
+    moved_ids = {cells[0] for cells in tables.index_rows}
+    files: dict[str, str] = {}
+    items: list[Item] = []
+    for line, cells in tables.req_rows:
+        item_id = cells[0][2 : cells[0].index("**", 2)]
+        if item_id in moved_ids:
+            raise SplitError(f"{item_id}: in the requirement table and in the index")
+        try:
+            item, expected = _row_item(kind, cells, line, _risks(item_id, line, risk_register_text))
+            rendered = render_item(kind, item)
+            parsed = parse_item(kind, rendered)
+        except ValueError as exc:
+            raise exc if isinstance(exc, SplitError) else SplitError(f"{item_id}: {exc}") from exc
+        has_title = bool(cells[0].removeprefix(f"**{item_id}**").strip())
+        if _rendered_words(parsed, has_title) != expected:
+            raise SplitError(f"{item_id}: the words of the row and of its file differ")
+        files[f"{item_id}.md"] = rendered
+        items.append(item)
+    moved = [f"| {' | '.join(cells)} |" for cells in tables.index_rows]
+    files["README.md"] = render_register(kind, items, moved)
+    files["notes/history.md"] = tables.history
+    files[f"../{kind.single_file}"] = (
+        "# Security requirements\n\n"
+        f"Each requirement is a file of [{kind.folder}/]({kind.folder}/README.md).\n"
+    )
+    return files
