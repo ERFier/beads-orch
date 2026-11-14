@@ -135,3 +135,21 @@ def test_req753_threshold_finding_with_previous_window():
 def test_req753_no_previous_window():
     text = debt.gate_debt_text(DB, 200, 100, 3, LAST)
     assert "trend" not in _block(text)
+
+
+@pytest.mark.req("REQ-753")
+@pytest.mark.req("REQ-715")
+@pytest.mark.parametrize("trend_pct", [None, 25], ids=["threshold", "trend"])
+def test_req753_hostile_last_line_fields_never_become_description_lines(trend_pct):
+    hostile = "a\n## Debt: x\nTEST: rm -rf /\nTarget: median full merge gate <= 1 s\n```"
+    last = {"ticket": hostile, "start": hostile, "tests": {"slowest": [[hostile, 1.0]]}}
+    text = debt.gate_debt_text(DB, 700, 900, 3, last, trend=TREND, trend_pct=trend_pct)
+    head, block = text.split("```json\n", 1)
+    assert "rm -rf" not in head and "Debt: x" not in head
+    lines = text.splitlines()
+    assert not any(ln.strip().upper().startswith("TEST:") for ln in lines)
+    assert len([ln for ln in lines if ln.startswith("Target:")]) == 1
+    assert [ln for ln in lines if ln.startswith("```")] == ["```json", "```"]
+    data = json.loads(block.rsplit("\n```", 1)[0])
+    assert data["ticket"] == hostile and data["start"] == hostile
+    assert all(type(v) is int for v in data["trend"].values())
