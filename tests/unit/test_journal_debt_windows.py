@@ -182,3 +182,23 @@ def test_req752_gates_at_or_before_after_count_in_neither_window():
     newest, previous = journal.debt_windows([*older, exact, *newer[1:]], "r", after, 3)
     assert _tickets(newest) == ["n3", "n4", "n5"]
     assert previous == []
+
+
+_PROFILED = [
+    _named(f"p{i}", i, duration=100.0 + i) | {"host": "build", "gate_workers": 4, "nice": 10}
+    for i in range(6)
+]
+
+
+@pytest.mark.req("REQ-752")
+@pytest.mark.parametrize("where", ["inside_newest", "between", "inside_previous", "start"])
+@pytest.mark.parametrize("missing", ["host", "gate_workers", "nice"])
+def test_req752_incomplete_profile_rows_stay_out_of_an_explicit_profile_window(missing, where):
+    incomplete = dict(_named("odd", 30, 5.0) | {"host": "build", "gate_workers": 4, "nice": 10})
+    del incomplete[missing]
+    at = {"inside_newest": 4, "between": 3, "inside_previous": 1, "start": 0}[where]
+    lines = list(_PROFILED)
+    lines.insert(at, incomplete)
+    newest, previous = journal.debt_windows(lines, "r", None, 3)
+    assert _tickets(newest) == ["p3", "p4", "p5"]
+    assert _tickets(previous) == ["p0", "p1", "p2"]
