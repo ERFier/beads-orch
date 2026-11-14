@@ -325,3 +325,45 @@ def test_req749_loop_runs_the_base_gate_after_a_standalone_merge_and_merges_go_o
     merged = [g for g in _gates(ws) if g["ticket"] in ids]
     assert {g["scope"] for g in merged} == {"standalone"} and len(merged) == 3
     assert _state(ws)["base_gate"][REPO]["last"]["passed"] is True
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_docs_only_ticket_merge_by_a_base_rule_counts_one_more_and_never_resets(workspace):
+    ws = workspace()
+    runs = ws.root / "gate-runs"
+    runs.mkdir()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    docs = f'echo docs >> "{runs}/docs"'
+    text = text.replace(
+        old,
+        "require_approval = false\n"
+        f'test_command = "echo full >> \\"{runs}/full\\""\n'
+        'standalone_test_command = "true"\n'
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    text += (
+        f'\n[[repos.{REPO}.gate_rules]]\nname = "docs"\npaths = ["README"]\n'
+        f'stages = ["base"]\ncommand = {json.dumps(docs)}\n'
+    )
+    path.write_text(text, encoding="utf-8")
+
+    def merge(title, desc):
+        tid = ws.bd(REPO, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", desc)["id"]
+        for _ in range(12):
+            ws.orch("run", "--once")
+            if ws.issues(REPO)[tid]["status"] == "closed":
+                return tid
+        raise AssertionError(f"{title} not merged")
+
+    first = [merge(f"Plain {n}", "TEST: true") for n in range(2)]
+    assert _state(ws)["base_gate"][REPO]["count"] == 2
+    docs_id = merge("Update readme", "TEST: true\nFAKE_NO_CHANGE")
+    assert (runs / "docs").read_text(encoding="utf-8").split() == ["docs"]  # the rule's command
+    assert not (runs / "full").exists()
+    entry = _state(ws)["base_gate"][REPO]
+    # a rule-chosen standalone merge is a counted standalone merge: +1, never a reset
+    assert entry["count"] == 3 and entry["since"] == [*first, docs_id]
