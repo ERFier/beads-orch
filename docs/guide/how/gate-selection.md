@@ -7,7 +7,7 @@ Lets a ticket that merges into the base branch pass a cheaper gate, and checks t
 
 ## When it acts
 
-Each standalone merge is counted per repo in the state section `base_gate` with its ticket id (the last 50 are kept). A full gate on the base tip resets the count: a change merge, a mini change, a release, or the base gate itself. When the count reaches `base_gate_every`, orch runs `test_command` with scope `full` in a detached worktree of the base tip that it owns. It runs after the merge pass, like a merge gate: it waits for gate cores and provider pauses, and it does not start while a drain is on. It moves no branch, pushes nothing and holds no merge.
+Each standalone merge is counted per repo in the state section `base_gate` with its ticket id (the last 50 are kept). A passed full merge gate of `test_command` (run, or reused from a full record), a change merge, a mini change, a release or the base gate itself resets the count. A gate rule's command (for example docs-only) and an attempt, integration or standalone pass do not. When the count reaches `base_gate_every`, orch runs `test_command` with scope `full` in a detached worktree of the base tip that it owns. It runs after the merge pass, like a merge gate: it waits for gate cores and provider pauses, and it does not start while a drain is on. It moves no branch, pushes nothing and holds no merge.
 
 ## What you see
 
