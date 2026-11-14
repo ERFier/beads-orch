@@ -7,11 +7,13 @@ code are not headings, and a scenario counts only with body text under it, as Op
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "openspec" / "specs"
-FENCES = ("```", "~~~")
+HEADING = re.compile(r"(#{1,6})(?:\s|$)")
+FENCE = re.compile(r"(`{3,}|~{3,})")
 
 
 def scenario_gaps(path: Path) -> list[str]:
@@ -20,28 +22,39 @@ def scenario_gaps(path: Path) -> list[str]:
     current: str | None = None
     scenario_open = False  # a `#### Scenario:` heading seen, body text not yet seen
     has_scenario = False
-    fence: str | None = None
+    fence: str | None = None  # the opening fence run, e.g. "````"
     for line in path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if fence is not None:
-            if stripped.startswith(fence):
+            # A fence closes only on a run of the same character, at least as long as the opener.
+            closing = FENCE.fullmatch(stripped)
+            if closing and closing.group(1)[0] == fence[0] and len(closing.group(1)) >= len(fence):
                 fence = None
             if stripped and scenario_open:
                 has_scenario, scenario_open = True, False
             continue
-        if stripped.startswith(FENCES):
-            fence = stripped[:3]
+        opening = FENCE.match(stripped)
+        if opening:
+            fence = opening.group(1)
             if scenario_open:
                 has_scenario, scenario_open = True, False
             continue
-        if line.startswith("### Requirement:") or line.startswith("## "):
-            if current is not None and not has_scenario:
-                gaps.append(f"{path}: {current}")
-            current = line[len("### Requirement:") :].strip() if line.startswith("### ") else None
-            scenario_open = has_scenario = False
-        elif line.startswith("#### Scenario:") and current is not None:
-            scenario_open = True
-        elif stripped and not stripped.startswith("#") and scenario_open:
+        heading = HEADING.match(line)
+        if heading:
+            level = len(heading.group(1))
+            if level <= 3:
+                # A requirement or section heading ends the previous requirement.
+                if current is not None and not has_scenario:
+                    gaps.append(f"{path}: {current}")
+                is_requirement = line.startswith("### Requirement:")
+                current = line[len("### Requirement:") :].strip() if is_requirement else None
+                scenario_open = has_scenario = False
+            elif line.startswith("#### Scenario:") and current is not None:
+                scenario_open = True
+            else:
+                # Any other heading ends an open scenario without giving it body text.
+                scenario_open = False
+        elif stripped and scenario_open:
             has_scenario, scenario_open = True, False
     if current is not None and not has_scenario:
         gaps.append(f"{path}: {current}")
@@ -83,6 +96,24 @@ def test_requirement_without_scenario_is_named(tmp_path: Path) -> None:
         "\n"
         "#### Scenario: no body\n"
         "\n"
+        "### Requirement: scenario ended by a heading\n"
+        "The text.\n"
+        "\n"
+        "#### Scenario: no body either\n"
+        "\n"
+        "#### Other\n"
+        "Body text under a heading, not under the scenario.\n"
+        "\n"
+        "### Requirement: fake scenario in a longer fence\n"
+        "The text.\n"
+        "\n"
+        "````md\n"
+        "```\n"
+        "#### Scenario: fake, still inside the four-backtick fence\n"
+        "- **WHEN** x\n"
+        "```\n"
+        "````\n"
+        "\n"
         "### Requirement: last one\n"
         "The text.\n"
         "\n"
@@ -95,4 +126,6 @@ def test_requirement_without_scenario_is_named(tmp_path: Path) -> None:
         f"{spec}: has none",
         f"{spec}: fenced only",
         f"{spec}: empty scenario",
+        f"{spec}: scenario ended by a heading",
+        f"{spec}: fake scenario in a longer fence",
     ]
