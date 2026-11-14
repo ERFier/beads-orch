@@ -2136,23 +2136,6 @@ register_feature(
 
 register_feature(
     Feature(
-        "test-budget",
-        since="0.48.0",
-        keys=(),
-        docs="docs/guide/how/test-budget.md, docs/reference/configuration.md",
-        summary="a change that adds too much test time or too many e2e tests is noted",
-        default_on=True,
-        tunes=(
-            "repos.*.test_budget_s",
-            "repos.*.test_budget_e2e",
-            "repos.*.test_budget_e2e_group",
-        ),
-    ),
-    module=__name__,
-)
-
-register_feature(
-    Feature(
         "integration-branches",
         since="0.48.0",
         keys=(),
