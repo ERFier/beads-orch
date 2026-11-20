@@ -1084,13 +1084,21 @@ def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypat
     st: dict = {}
     path, branch = gitops.worktree("db", i, st, base="feature/int")
     assert g(path, "rev-parse", "HEAD").stdout.strip() == tip
-    # an existing branch is reused unchanged, whatever the base
+    # an existing branch is reused and brought up to the current base: a retry after the base
+    # moved starts on a branch that contains the new base commit
     commit(path, "w.txt", "w\n", "w")
     head = g(path, "rev-parse", "HEAD").stdout.strip()
     g(repo, "worktree", "remove", "--force", str(path))
+    advance_develop(repo, "moved.txt", "m\n")
+    new_base = g(repo, "rev-parse", "develop").stdout.strip()
     path2, branch2 = gitops.worktree("db", i, st, base="develop")
     assert branch2 == branch
-    assert g(path2, "rev-parse", "HEAD").stdout.strip() == head
+    assert g(path2, "merge-base", "--is-ancestor", head, "HEAD").returncode == 0
+    assert g(path2, "merge-base", "--is-ancestor", new_base, "HEAD").returncode == 0
+    # an existing worktree is brought up to the base too
+    advance_develop(repo, "moved2.txt", "m\n")
+    gitops.worktree("db", i, st, base="develop")
+    assert (path2 / "moved2.txt").exists()
 
 
 def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
