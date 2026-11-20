@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from ..adapters import openspec
 from ..adapters.beads.bd import claimed, set_status
-from ..adapters.git.ops import commit_all, wt_path
+from ..adapters.git.ops import commit_all, merge_base_into, wt_path
 from ..adapters.specs import spec_ref
 from ..core.units import UnitRef
 from ..platform import confkeys
@@ -27,8 +27,16 @@ from ..platform.hooks import kind
 from ..platform.util import atomic_write, git, log, sh
 from ..store.changes import changes
 from ..store.tickets import tickets as ticket_repo
-from . import changeflow
-from .gitops import merge_or_hold, repo_path, ticket_worktree
+from . import changeflow, pool
+from .gitops import (
+    base_of,
+    change_of,
+    merge_or_hold,
+    repo_path,
+    sync_integration,
+    ticket_base,
+    ticket_worktree,
+)
 from .kinds.common import needs_human
 
 DEFAULT_ARCHIVE = "openspec archive {name} --yes"
@@ -304,6 +312,32 @@ def _drop_sent_back(db, tid, s, unit: UnitRef | None = None) -> bool:
     return True
 
 
+def _sync_base(db: str, i: dict, s: dict, path: Path) -> bool:
+    """Bring the base into the integration branch, then the branch into the ticket worktree.
+
+    The same sync and conflict handling as a ticket merge (`sync_integration` files the usual
+    merge-resolve unit). False when the archive must wait: the base merge conflicted, could not
+    be published, or the worktree could not take the synced branch.
+    """
+    found = change_of(db, i["id"], s)
+    if found is None:
+        return True
+    branch = ticket_base(db, i, s)
+    with pool.claim({pool.target_key(db, branch)}, wait=False) as ok:
+        if not ok:
+            log(f"{i['id']}: {branch} is merging; archive waits for its base merge")
+            return False
+        state = sync_integration(db, found, s)[0]
+    if state in ("conflict", "retry"):
+        log(f"{i['id']}: merging {base_of(db)} into {branch} did not finish ({state}); waiting")
+        return False
+    state, paths = merge_base_into(path, f"refs/heads/{branch}")
+    if state != "merged":
+        log(f"{i['id']}: could not bring {branch} into the archive worktree ({state}: {paths})")
+        return False
+    return True
+
+
 @kind("openspec-archive")
 def process_archive(db, i, role, rc, s):
     tid = i["id"]
@@ -324,6 +358,8 @@ def process_archive(db, i, role, rc, s):
         return
     got = ticket_worktree(db, i, s)
     if got is None:
+        return
+    if not _sync_base(db, i, s, got[0]):
         return
     if not claimed(db, tid):
         return
