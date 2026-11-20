@@ -661,6 +661,21 @@ def decided_tip(s: dict, db: str, tid: str) -> str:
     return tip if isinstance(tip, str) else ""
 
 
+def _current_target(db: str, i: dict, s: dict, target: str | None) -> tuple[str, str | None]:
+    """(branch, reason): where a queued merge of ticket row `i` goes now. The reason is set when
+    the merge must be decided again: the change cannot take the ticket, or the target moved
+    from an integration branch to the base branch (the approval rules differ there)."""
+    _rec, problem = adopt_member(db, i, s)
+    if problem:
+        return "", problem
+    now = ticket_base(db, i, s)
+    # base -> integration only loosens nothing (the queue applied the stricter base rules);
+    # integration -> base would skip the approval rules, so decide again
+    if target is not None and target != now and now == base_of(db):
+        return now, f"merge target changed from {target} to {now}"
+    return now, None
+
+
 def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: bool = False):
     """Bring the branch up to date, re-run the gate, merge it into the base branch.
 
@@ -683,10 +698,12 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if ce is not None:
         target = base_of(db)
     elif isinstance(i, dict):
-        base = ticket_base(db, i, s)  # a queued target never goes stale
-        if target is not None and target != base:
-            log(f"{tid}: merge target {target} replaced by {base} (current change membership)")
-        target = base
+        current, again = _current_target(db, i, s, target)
+        if again is not None:
+            return False, f"{tid}: {again}; deciding again", "moved"
+        if target is not None and target != current:
+            log(f"{tid}: merge target {target} replaced by {current} (current change membership)")
+        target = current
     elif target is None:
         target = ticket_base(db, i, s)
     if not movable(db, target, s):
@@ -1660,11 +1677,16 @@ def _parent_chain(db: str, i: dict, stop: set[str]) -> tuple[list[str], bool]:
             return chain, True
         if parent in chain or parent == i.get("id"):
             return chain, False
+        if not _ID_OK.fullmatch(parent) or parent.startswith("-"):
+            return chain, False
         chain.append(parent)
         if parent in stop:
             return chain, True
-        nxt = issue(db, parent)
-        if not isinstance(nxt, dict):
+        try:
+            nxt = issue(db, parent)
+        except Exception:  # noqa: BLE001 - a parent bd cannot show makes the chain unresolvable
+            return chain, False
+        if not isinstance(nxt, dict) or nxt.get("id") != parent:
             return chain, False
         row = nxt
     return chain, False
@@ -1718,8 +1740,12 @@ def adopt_member(
     if rec.blocked:
         return rec, f"change {rec.epic or rec.key} is blocked"
     if recorded is not None:
-        _put(s, recorded, tickets={k: v for k, v in recorded.tickets.items() if k != tid})
-    return _put(s, rec, tickets={**rec.tickets, tid: ()}), None
+        _apply(
+            s,
+            recorded,
+            lambda cur: cur.evolve(tickets={k: v for k, v in cur.tickets.items() if k != tid}),
+        )
+    return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
 
 
 def reconcile_members(db: str, s: dict) -> None:

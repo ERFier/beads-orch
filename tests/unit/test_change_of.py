@@ -319,7 +319,6 @@ def test_cycle_log_texts_sanitize_hostile_graph_ids():
     assert "\n" not in err
     assert "\x1b" not in err
     assert "FORGED" not in err
-    assert "FORGED" not in err
 
 
 def test_reparented_ticket_is_adopted_by_parent_or_label(monkeypatch):
@@ -391,3 +390,42 @@ def test_merge_of_an_adopted_member_goes_to_the_integration_branch(monkeypatch):
     )
     gitops.do_merge("db", "db-77", s, "develop")
     assert seen == ["feature/x"]
+
+
+@pytest.mark.parametrize("bad", ["empty", "raises", "other-id"])
+def test_unresolvable_parent_is_a_problem_not_a_label_fallback(monkeypatch, bad):
+    def show(db, tid):
+        if tid == "db-60":
+            if bad == "raises":
+                raise RuntimeError("bd failed")
+            return {} if bad == "empty" else {"id": "db-99"}
+        return {"id": tid}
+
+    monkeypatch.setattr(gitops, "issue", show)
+    row = {"id": "db-61", "parent": "db-60", "labels": ["change:x"]}
+    rec, problem = gitops.adopt_member("db", row, state())
+    assert rec is None and problem is not None and "cannot be resolved" in problem
+
+
+def test_parent_id_with_a_dash_prefix_is_not_shown(monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: pytest.fail("bd show called"))
+    assert gitops._parent_chain("db", {"id": "db-5", "parent": "--all"}, {"db-1"}) == ([], False)
+
+
+@pytest.mark.parametrize("rec", [{"done": True}, {"blocked": "why"}])
+def test_stale_integration_target_never_merges_into_the_base(monkeypatch, rec):
+    from beads_orch.app import merge as app_merge
+
+    s = state(**rec)
+    row = {"id": "db-1.1"}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: row)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "ticket_repo", lambda s: type("R", (), {"ticket": lambda *a: None})()
+    )
+    seen = []
+    monkeypatch.setattr(
+        app_merge, "merge_ticket", lambda db, tid, s, target, **kw: seen.append(target)
+    )
+    ok, why, kind = gitops.do_merge("db", "db-1.1", s, "feature/x")
+    assert (ok, kind) == (False, "moved") and seen == []
