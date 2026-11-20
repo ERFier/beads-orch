@@ -163,6 +163,7 @@ def test_req185_c_stale_and_foreign_entries_are_removed_with_log_lines(run):
     entry = {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": run.tip}
     run.s["approvals"].update({f"{DB}:{closed}": dict(entry), "x": dict(entry), "other:1": entry})
     out = run.pass_()
+    assert f"{closed}: stale approval dropped, unit is closed" in out
     assert f"{closed}: approval removed" not in out
     assert "approvals: removed entry x (unknown repo)" in out
     assert "approvals: removed entry other:1 (unknown repo)" in out

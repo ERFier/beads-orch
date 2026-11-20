@@ -137,7 +137,8 @@ def _is_closed(db, tid) -> bool:
 def _clean_approvals(s, db, rows):
     """Drop the approvals of db that are malformed or whose unit is no longer ready to merge.
 
-    A unit that was merged or closed needs no line: the approval is simply stale.
+    A closed unit (merged or closed by hand) gets a neutral line: its approval is only stale,
+    not removed because of a failure. REQ-185 (c) still wants a line for it.
     """
     ids = {x["id"] for x in rows}
     approvals = s["approvals"]
@@ -148,7 +149,9 @@ def _clean_approvals(s, db, rows):
             log(f"{one_line(tid, 80)}: approval removed, malformed entry")
         elif tid not in ids:
             del approvals[k]
-            if not _is_closed(db, tid):
+            if _is_closed(db, tid):
+                log(f"{one_line(tid, 80)}: stale approval dropped, unit is closed")
+            else:
                 log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
 
 

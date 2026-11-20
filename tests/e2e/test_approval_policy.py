@@ -102,6 +102,24 @@ def test_policy_security_sensitive_ticket_waits_notifies_once_and_approve_merges
     assert _entry(ws, tid)["approval"]["human"] is True
 
 
+def test_stale_approval_of_a_merged_unit_is_dropped_without_a_removal_line(workspace, tmp_path):
+    ws, _notes = _ws(workspace, tmp_path)
+    tid = _ticket(ws, "Update readme", "role:impl-simple,security-sensitive")
+    _passes(ws, 4)
+    assert "merged into" in ws.approve_and_run(tid)
+    assert ws.issues(REPO)[tid]["status"] == "closed"
+    # the entry a pass saved while the merge ran (the field report's race): the unit is closed
+    path = ws.sys / ".orchestra" / "state.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entry = {"by": "alice", "at": "2026-11-13T00:00:00Z", "tip": "1" * 40}
+    data["approvals"] = {f"{REPO}:{tid}": entry}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    out = ws.orch("run", "--once")
+    assert _state(ws)["approvals"] == {}
+    assert f"{tid}: stale approval dropped, unit is closed" in out
+    assert "approval removed" not in out
+
+
 def test_policy_change_with_a_sensitive_ticket_waits_for_approve_of_the_epic(workspace, tmp_path):
     ws, notes = _ws(workspace, tmp_path, integration=True, review=False)
     _plan(ws)
