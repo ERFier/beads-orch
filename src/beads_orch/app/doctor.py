@@ -1457,8 +1457,8 @@ def _probe_programs(
             tail = " | ".join([ln.strip() for ln in "".join(out).splitlines() if ln.strip()][-5:])
             message = f"gate_setup failed (exit {rc})"
             if tail:
-                shown = tail if len(tail) <= 200 else "..." + tail[-200:]
-                message += f": {one_line(shown, 203)}"
+                shown = tail if len(tail) <= 200 else "..." + tail[-197:]
+                message += f": {one_line(shown, 200)}"
             parts.append(("fail", message, f"gate_setup ran in {cwd}"))
             return
         if rc is None:

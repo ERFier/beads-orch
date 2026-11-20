@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -143,7 +144,7 @@ def test_gate_setup_failure_shows_bounded_cleaned_output_tail_and_directory(app)
     assert "final-line" in line.message
     assert "early-line" not in line.message
     assert "\x1b" not in line.message
-    assert len(line.message) <= len("gate_setup failed (exit 1): ") + 203
+    assert len(line.message) <= len("gate_setup failed (exit 1): ") + 200
     assert line.hint.startswith("gate_setup ran in ")
     assert "_probe-" in line.hint
 
@@ -157,3 +158,14 @@ def test_overlapping_probe_checkouts_do_not_remove_each_other(app):
         assert not second.exists()
         assert (first / "orch.toml").exists()
     assert not first.exists()
+
+
+def test_failed_probe_checkout_leaves_no_directory(app):
+    port = vcs("app")
+    with port.detached("develop", unique=True) as ok:
+        parent = ok.parent
+    before = set(parent.iterdir())
+    with pytest.raises(subprocess.CalledProcessError):
+        with port.detached("no-such-branch", unique=True):
+            pass
+    assert set(parent.iterdir()) == before

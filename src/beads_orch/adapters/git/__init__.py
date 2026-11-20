@@ -168,7 +168,12 @@ class GitVcs:
                 git("worktree", "prune", cwd=rp)
                 shutil.rmtree(p, ignore_errors=True)
             p.parent.mkdir(parents=True, exist_ok=True)
-            git("worktree", "add", "--detach", str(p), f"refs/heads/{branch}", cwd=rp)
+            try:
+                git("worktree", "add", "--detach", str(p), f"refs/heads/{branch}", cwd=rp)
+            except BaseException:
+                if unique:  # never registered, so only the directory we created is left
+                    shutil.rmtree(p, ignore_errors=True)
+                raise
             yield p
         finally:
             try:
