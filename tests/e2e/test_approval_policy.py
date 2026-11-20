@@ -100,14 +100,6 @@ def test_policy_security_sensitive_ticket_waits_notifies_once_and_approve_merges
     assert f"merged into {REPO}/develop" in out
     assert ws.issues(REPO)[tid]["status"] == "closed"
     assert _entry(ws, tid)["approval"]["human"] is True
-
-
-def test_stale_approval_of_a_merged_unit_is_dropped_without_a_removal_line(workspace, tmp_path):
-    ws, _notes = _ws(workspace, tmp_path)
-    tid = _ticket(ws, "Update readme", "role:impl-simple,security-sensitive")
-    _passes(ws, 4)
-    assert "merged into" in ws.approve_and_run(tid)
-    assert ws.issues(REPO)[tid]["status"] == "closed"
     # the entry a pass saved while the merge ran (the field report's race): the unit is closed
     path = ws.sys / ".orchestra" / "state.json"
     data = json.loads(path.read_text(encoding="utf-8"))
