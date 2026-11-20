@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -78,20 +75,9 @@ def test_req324_doctor_never_runs_rule_command(app, tmp_path, monkeypatch, comma
     probe = Mock(wraps=gate_adapter.probe_gate)
     monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     monkeypatch.chdir(tmp_path)
-    probe_dirs: list[str] = []
-    found_in_probe_dir: list[str] = []
-
-    class Watched(tempfile.TemporaryDirectory):  # type: ignore[type-arg]
-        def __exit__(self, *exc):
-            probe_dirs.append(self.name)
-            found_in_probe_dir.extend(str(p) for p in Path(self.name).rglob("pwned"))
-            return super().__exit__(*exc)
-
-    monkeypatch.setattr(doctor, "tempfile", SimpleNamespace(TemporaryDirectory=Watched))
     _gate(test_command="true", gate_rules=[{"name": "docs", "command": command}])
+    probe_dirs = {call.args[1] for call in probe.call_args_list}
     assert len(probe_dirs) == 1
-    assert {call.args[1] for call in probe.call_args_list} == set(probe_dirs)
-    assert found_in_probe_dir == []
     scripts = [call.args[2] for call in probe.call_args_list]
     expected = ["command -v true >/dev/null"]
     if program is not None:
@@ -137,3 +123,18 @@ def test_req170_g_doctor_probe_sees_no_gate_variable(app, tmp_path):
     (line,) = _gate(test_command="ls -q", gate_setup=setup)
     assert line.status == "ok"
     assert out.read_text().strip() == "[][][]"
+
+
+def test_gate_setup_runs_in_checkout_of_base_branch(app):
+    (line,) = _gate(test_command="ls -q", gate_setup="ls; test -f orch.toml")
+    assert (line.status, line.message) == ("ok", "ls found")
+
+
+def test_gate_setup_failure_shows_output_tail_and_directory(app):
+    setup = "echo first-line; echo install-broke >&2; pwd; false"
+    (line,) = _gate(test_command="ls -q", gate_setup=setup)
+    assert line.status == "fail"
+    assert line.message.startswith("gate_setup failed (exit 1): ")
+    assert line.hint.startswith("gate_setup ran in ")
+    assert "_change-develop" in line.hint
+    assert "install-broke" in line.message

@@ -350,12 +350,19 @@ def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "
     return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
-def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
-    """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5); output dropped."""
+def probe_gate(
+    db: str, cwd: str, command: str, timeout: int, output: list[str] | None = None
+) -> tuple[int | None, bool]:
+    """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5).
+
+    The output is dropped unless the caller passes a list `output`: the output is then appended
+    to it, so doctor can show the tail of a failed `gate_setup`."""
     setup = C.repos[db].get("gate_setup", "")
-    rc, _out, setup_failed, _check_failed = stage_run(
+    rc, out, setup_failed, _check_failed = stage_run(
         db, cwd, setup, command, timeout, profile=False
     )
+    if output is not None:
+        output.append(out)
     return rc, setup_failed
 
 

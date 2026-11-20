@@ -26,8 +26,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2258
-reason = "ratchet start 2141; +55 REQ-736 boundary_budget check (beads-orch-bdne1.10); +54 REQ-742 path_debt check (beads-orch-l5r2j.10); beads-orch-x7qd5.6 adds the gate_trend_pct warning beside the gate-target checks in this file; reduce through the size-debt candidate"
+lines = 2285
+reason = "ratchet start 2141; +55 REQ-736; +54 REQ-742; x7qd5.6 gate_trend_pct; beads-orch-5i2t6 +27 detached-checkout gate probe (_probe_programs), cannot move out in this fix; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
