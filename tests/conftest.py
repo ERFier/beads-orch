@@ -843,6 +843,23 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         _deselect_unaffected(config, items)
 
 
+def _contract_keeps(item: pytest.Item, comps: frozenset[str]) -> bool:
+    """Keep an item whose contract marker is affected or cannot be matched to a component.
+
+    A marker with no args, a non-str first arg, or a str that is not a known component
+    is kept conservatively: the selector never narrows away a test it cannot classify.
+    """
+    from tests.components import COMPONENTS
+
+    for marker in item.iter_markers("contract"):
+        if not marker.args:
+            return True
+        first = marker.args[0]
+        if not isinstance(first, str) or first not in COMPONENTS or first in comps:
+            return True
+    return False
+
+
 def _deselect_unaffected(config: pytest.Config, items: list[pytest.Item]) -> None:
     from tests.affected import affected_components, changed_paths, selection
 
@@ -856,8 +873,7 @@ def _deselect_unaffected(config: pytest.Config, items: list[pytest.Item]) -> Non
         path = Path(str(item.path)).resolve()
         rel = path.relative_to(root) if path.is_relative_to(root) else path
         tier = tier_of(path)
-        contract = any(m.args and m.args[0] in comps for m in item.iter_markers("contract"))
-        if tier in (None, "unit") or rel in keep or contract:
+        if tier in (None, "unit") or rel in keep or _contract_keeps(item, comps):
             kept.append(item)
         else:
             removed.append(item)
