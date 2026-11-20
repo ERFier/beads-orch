@@ -173,3 +173,48 @@ def test_links_inside_code_are_examples_and_stay_as_written(tmp_path):
         f"```markdown\n{literal}\n```\n\n"
         f"~~~\n{literal}\n~~~\n"
     )
+
+
+@pytest.fixture
+def synced(monkeypatch, tmp_path):
+    """process_archive up to the archive command, with the base sync replaced by `state`."""
+    order: list[str] = []
+    st = {"state": "merged"}
+    folder = tmp_path / "p" / "x"
+    folder.mkdir(parents=True)
+    (folder / archive.openspec.MARKER).write_text("")
+    monkeypatch.setattr(archive, "spec_ref", lambda i, db: SimpleNamespace(repo="r", path="p/x"))
+    monkeypatch.setattr(archive.openspec, "change_name", lambda p: "x")
+    monkeypatch.setattr(archive.openspec, "capabilities", lambda f: [])
+    monkeypatch.setattr(archive, "ticket_worktree", lambda *a: (tmp_path, "feature/r-1"))
+    monkeypatch.setattr(archive, "change_of", lambda *a: SimpleNamespace(key="k"))
+    monkeypatch.setattr(archive, "ticket_base", lambda *a: "feature/change")
+    monkeypatch.setattr(archive, "base_of", lambda db: "develop")
+    monkeypatch.setattr(archive, "log", lambda *a: None)
+    monkeypatch.setattr(archive, "claimed", lambda db, tid: order.append("claim") or True)
+    monkeypatch.setattr(
+        archive, "sync_integration", lambda *a: order.append("sync") or (st["state"], [])
+    )
+    monkeypatch.setattr(
+        archive, "merge_base_into", lambda *a, **k: order.append("pull") or ("merged", [])
+    )
+    monkeypatch.setattr(archive.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(
+        archive, "_run", lambda cmd, cwd: order.append("archive") or (False, "stop")
+    )
+    monkeypatch.setattr(archive, "_go", lambda *a, **k: True)
+    return order, st
+
+
+def test_archive_syncs_the_base_before_archiving(synced):
+    order, _ = synced
+    archive.process_archive("r", {"id": "r-1"}, None, None, {"index": {}, "tickets": {}})
+    assert order == ["sync", "pull", "claim", "archive"]
+
+
+@pytest.mark.parametrize("state", ["conflict", "retry"])
+def test_base_conflict_at_archive_waits_like_a_ticket_merge(synced, state):
+    order, st = synced
+    st["state"] = state
+    archive.process_archive("r", {"id": "r-1"}, None, None, {"index": {}, "tickets": {}})
+    assert order == ["sync"]

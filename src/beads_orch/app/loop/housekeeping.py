@@ -10,6 +10,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from ...adapters.agents import InstallChanged
 from ...adapters.beads import bd as beads
@@ -17,8 +18,10 @@ from ...adapters.beads.bd import (
     bd_close,
     has_label,
     issue,
+    label_add,
     label_rm,
     labels,
+    open_blockers,
     open_issues,
 )
 from ...adapters.notify import event as notify_event
@@ -119,6 +122,155 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
                 f"question {safe(qid, 80)} for {safe(q.get('answerer'), 20)} has waited "
                 f"{int((now - asked) // 60)} min for {safe(q.get('blocks'), 80)}"
             )
+
+
+DEADLOCK_AFTER_S = 600
+# 'since': start of the continuous stall; 'alarmed': member-set signatures already alarmed.
+_DEADLOCK: dict[str, Any] = {}
+
+
+def _find_cycle(graph: dict[str, list[str]]) -> list[str]:
+    """One cycle of a directed graph as a list of ids, or [] when it is acyclic (iterative)."""
+    done: set[str] = set()
+    for root in sorted(graph):
+        if root in done:
+            continue
+        path = [root]
+        on_path = {root}
+        iters = [iter(graph.get(root, []))]
+        while iters:
+            nxt = next(iters[-1], None)
+            if nxt is None:
+                last = path.pop()
+                done.add(last)
+                on_path.discard(last)
+                iters.pop()
+                continue
+            if nxt in on_path:
+                return path[path.index(nxt) :]
+            if nxt in done or nxt not in graph:
+                continue
+            path.append(nxt)
+            on_path.add(nxt)
+            iters.append(iter(graph[nxt]))
+    return []
+
+
+_BD_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError)
+
+
+def _in_flight_open(db: str, s: dict) -> list[str]:
+    """Ids of the open members of the in-flight changes of `db`."""
+    ids: list[str] = []
+    for rec in change_repo(s).changes(db):
+        if rec.done or rec.blocked or not rec.integration:
+            continue
+        ids += [t for t in rec.tickets if isinstance(t, str)]
+    return [t for t in dict.fromkeys(ids) if issue(db, t).get("status") not in (None, "closed")]
+
+
+def _blocker_graph(db: str, start: list[str]) -> dict[str, list[str]]:
+    """Open `blocks` dependencies reachable from `start`, as id -> open blockers."""
+    graph: dict[str, list[str]] = {}
+    queue = list(start)
+    while queue:
+        t = queue.pop()
+        if t in graph:
+            continue
+        graph[t] = open_blockers(db, issue(db, t))
+        queue += [b for b in graph[t] if b not in graph]
+    return graph
+
+
+def hold_deadlock(db: str, target: str) -> None:
+    """Hold `target` for a human: the deadlock alarm's only label write."""
+    label_add(db, target, "needs-human")
+
+
+def deadlock_alarm(
+    s: dict,
+    ready_by_db: dict[str, list[dict]],
+    busy: bool,
+    now: float | None = None,
+    after_s: float | None = None,
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    held: bool = False,
+) -> str:
+    """Alarm once when open tickets of in-flight changes exist, none is ready and nothing runs.
+
+    Nothing of the in-flight changes is ready, no job runs and no question is open for `after_s`
+    seconds: log and notify "no work can start: dependency cycle <ids>" (or "all open tickets
+    blocked by <ids>") and set `needs-human` on one ticket of the cycle. Ready rows of other
+    tickets do not count; a ticket whose provider is paused cannot start (`paused`,
+    `paused_until` as the dispatcher sees them). A Beads failure is logged and the next pass
+    retries. While the tickets are held (`held`: a pause or schedule hold) a ready member is not
+    stuck, so the alarm is suspended; a cycle with no ready member still fires. Returns the
+    message ('' when no alarm was raised).
+    """
+    now = time.time() if now is None else now
+    after_s = DEADLOCK_AFTER_S if after_s is None else after_s
+    try:
+        if busy or any(not q.answer for q in question_repo().questions()):
+            _DEADLOCK.clear()
+            return ""
+        from .order import dispatch_order
+
+        startable = {
+            (db, c.issue.get("id"))
+            for db, c in dispatch_order(
+                paused, paused_until, s, ready_by_db, open_by_db={}, quiet=True
+            )
+        }
+        open_by_db: dict[str, list[str]] = {}
+        for db in ready_by_db:
+            live = _in_flight_open(db, s)
+            if any((db, t) in startable for t in live):
+                open_by_db = {}
+                break
+            # A ticket hold (pause/schedule) is deliberate, not a deadlock (ticket 5n7ai req. 2
+            # 'none is ready'; drain/pause stalls belong to jc3p0): a ready member is not stuck.
+            ready_ids = {r.get("id") for r in ready_by_db.get(db, [])}
+            if held and any(t in ready_ids for t in live):
+                open_by_db = {}
+                break
+            if live:
+                open_by_db[db] = live
+        if not open_by_db:
+            _DEADLOCK.clear()
+            return ""
+        sig = repr(sorted((d, t) for d, ts in open_by_db.items() for t in ts))
+        since = _DEADLOCK.setdefault("since", now)
+        alarmed: set[str] = _DEADLOCK.setdefault("alarmed", set())
+        if sig in alarmed or now - since < after_s:
+            return ""
+        graphs = {db: _blocker_graph(db, ts) for db, ts in sorted(open_by_db.items())}
+        target, db, msg = "", "", ""
+        for cdb, g in graphs.items():
+            cycle = _find_cycle(g)
+            if cycle:
+                db = cdb
+                msg = (
+                    f"no work can start: dependency cycle {' -> '.join(safe(c, 80) for c in cycle)}"
+                )
+                target = cycle[0]
+                break
+        if not target:
+            db, tids = sorted(open_by_db.items())[0]
+            blockers = sorted({b for bs in graphs[db].values() for b in bs})
+            msg = (
+                f"no work can start: all open tickets blocked by "
+                f"{', '.join(safe(b, 80) for b in blockers) or 'unknown'}"
+            )
+            target = tids[0]
+        log(msg)
+        notify_event("needs-human", msg, db=db, subject=key(db, target))
+        hold_deadlock(db, target)
+        alarmed.add(sig)  # alarmed for this set of tickets
+        return msg
+    except (*_BD_ERRORS, AttributeError) as e:  # a failing alarm never stops the loop
+        log(f"deadlock check failed: {safe(str(e), 200)}")
+        return ""
 
 
 _DISPATCH_HELD: bool = False

@@ -940,6 +940,44 @@ def open_blockers(db: str, i: dict) -> list[str]:
     return sorted(out)
 
 
+class BlocksGraphIncomplete(Exception):
+    """No chain was found, but a ticket on the way could not be read, so none can be ruled out."""
+
+    def __init__(self, src: str, dst: str, unread: list[str]):
+        super().__init__(
+            f"cannot read {', '.join(unread)} while looking for a chain {src} -> {dst}"
+        )
+        self.unread = unread
+
+
+def blocks_chain(db: str, src: str, dst: str) -> list[str]:
+    """Shortest chain [src, ..., dst], each waiting for the next; [] if none (BFS, visited set).
+
+    Fails closed: when no chain is found and a ticket reached on the way could not be read,
+    raises BlocksGraphIncomplete instead of reporting that there is no chain.
+    """
+    if src == dst:
+        return [src]
+    prev: dict[str, list[str]] = {src: [src]}
+    queue = [src]
+    unread: list[str] = []
+    for x in queue:
+        try:
+            deps = blocks_ids(issue(db, x))
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            unread.append(x)
+            continue
+        for d in deps:
+            if d not in prev:
+                prev[d] = [*prev[x], d]
+                if d == dst:
+                    return prev[d]
+                queue.append(d)
+    if unread:
+        raise BlocksGraphIncomplete(src, dst, unread)
+    return []
+
+
 def depends_transitively(db: str, tid: str, other: str, limit: int = 200) -> bool:
     """Whether `tid` depends on `other` through `blocks`; True too once `limit` ids were seen."""
     seen = {tid}
