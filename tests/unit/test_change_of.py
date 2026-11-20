@@ -319,3 +319,75 @@ def test_cycle_log_texts_sanitize_hostile_graph_ids():
     assert "\n" not in err
     assert "\x1b" not in err
     assert "FORGED" not in err
+    assert "FORGED" not in err
+
+
+def test_reparented_ticket_is_adopted_by_parent_or_label(monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    s = state()
+    row = {"id": "db-77", "parent": "db-1"}
+    assert gitops.change_of("db", "db-77", s) is None
+    assert gitops.ticket_base("db", row, s) == "feature/x"
+    assert gitops.change_of("db", "db-77", s) == record(s)  # stored: later id lookups find it
+    s = state()
+    assert gitops.ticket_base("db", {"id": "db-78", "labels": ["change:x"]}, s) == "feature/x"
+    s = state()
+    assert gitops.ticket_base("db", {"id": "db-79", "parent": "db-5"}, s) == "develop"
+
+
+def test_reparented_ticket_deep_under_the_epic_is_adopted_and_a_cycle_is_not(monkeypatch):
+    chain = {f"db-{n}": {"id": f"db-{n}", "parent": f"db-{n + 1}"} for n in range(10, 40)}
+    chain["db-40"] = {"id": "db-40", "parent": "db-1"}  # 30 levels below the epic
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: chain.get(tid, {"id": tid}))
+    s = state()
+    assert gitops.ticket_base("db", chain["db-10"], s) == "feature/x"
+    loop = {
+        "db-50": {"id": "db-50", "parent": "db-51"},
+        "db-51": {"id": "db-51", "parent": "db-50"},
+    }
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: loop.get(tid, {"id": tid}))
+    rec, problem = gitops.adopt_member("db", loop["db-50"], state())
+    assert rec is None and problem is not None and "cannot be resolved" in problem
+
+
+def _two(monkeypatch):
+    s = state()
+    s["specs"]["db:openspec/changes/y"] = {"integration": True, "epic": "db-2", "tickets": {}}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    return s
+
+
+def test_prefix_member_reparented_to_another_change_resolves_there(monkeypatch):
+    s = _two(monkeypatch)
+    row = {"id": "db-1.4", "parent": "db-2"}
+    assert gitops.change_of("db", "db-1.4", s) == record(s)  # by id prefix today
+    assert gitops.ticket_base("db", row, s) == "feature/y"
+    assert gitops.change_of("db", "db-1.4", s) == record(s, "db:openspec/changes/y")
+    assert "db-1.4" not in record(s).tickets
+
+
+def test_parent_chain_beats_a_conflicting_change_label(monkeypatch):
+    s = _two(monkeypatch)
+    row = {"id": "db-77", "parent": "db-2", "labels": ["change:x"]}
+    assert gitops.ticket_base("db", row, s) == "feature/y"
+
+
+def test_merge_of_an_adopted_member_goes_to_the_integration_branch(monkeypatch):
+    from beads_orch.app import merge as app_merge
+
+    s = state()
+    row = {"id": "db-77", "parent": "db-1"}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: row if tid == "db-77" else {"id": tid})
+    monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "ticket_repo", lambda s: type("R", (), {"ticket": lambda *a: None})()
+    )
+    seen = []
+    monkeypatch.setattr(
+        app_merge,
+        "merge_ticket",
+        lambda db, tid, s, target, **kw: seen.append(target) or (True, "", ""),
+    )
+    gitops.do_merge("db", "db-77", s, "develop")
+    assert seen == ["feature/x"]

@@ -682,6 +682,11 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     ce = change_epic(db, tid, s)
     if ce is not None:
         target = base_of(db)
+    elif isinstance(i, dict):
+        base = ticket_base(db, i, s)  # a queued target never goes stale
+        if target is not None and target != base:
+            log(f"{tid}: merge target {target} replaced by {base} (current change membership)")
+        target = base
     elif target is None:
         target = ticket_base(db, i, s)
     if not movable(db, target, s):
@@ -1452,18 +1457,21 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | No
     """The open integration record that `tid` belongs to, else None.
 
     A `blocked` record is skipped unless `held` is true (the hold checks need it)."""
-    for rec in change_repo(s).changes(db):
-        if not rec.integration:
-            continue
-        if rec.done or (rec.blocked and not held):
-            continue
+    open_recs = [
+        r
+        for r in change_repo(s).changes(db)
+        if r.integration and not (r.done or (r.blocked and not held))
+    ]
+    for rec in open_recs:  # an explicit entry (an adopted member) wins over an id match
+        if tid in rec.tickets:
+            return rec
+    for rec in open_recs:
         epic = rec.epic
-        members = rec.tickets
-        if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
+        if epic and (root_of(tid) == epic or tid.startswith(epic + ".")):
             return rec
         # a sub-ticket of a member (a replanned bug-batch member keeps its id, ADR-0097 D7)
         parts = tid.split(".")
-        if any(".".join(parts[:i]) in members for i in range(1, len(parts))):
+        if any(".".join(parts[:i]) in rec.tickets for i in range(1, len(parts))):
             return rec
     return None
 
@@ -1640,8 +1648,93 @@ def resolution_of(db: str, tid: str, s: dict) -> ChangeUnit | None:
     return None
 
 
+def _parent_chain(db: str, i: dict, stop: set[str]) -> tuple[list[str], bool]:
+    """The bd parent ids of ticket row `i`, nearest first, ending at the first id in `stop` or at
+    the root. The flag is false when the chain cannot be resolved: a cycle, a parent bd cannot
+    show, or a chain beyond 256 levels."""
+    chain: list[str] = []
+    row: dict = i
+    while len(chain) < 256:
+        parent = row.get("parent")
+        if not isinstance(parent, str) or not parent:
+            return chain, True
+        if parent in chain or parent == i.get("id"):
+            return chain, False
+        chain.append(parent)
+        if parent in stop:
+            return chain, True
+        nxt = issue(db, parent)
+        if not isinstance(nxt, dict):
+            return chain, False
+        row = nxt
+    return chain, False
+
+
+def _target_change(db: str, i: dict, s: dict) -> tuple[ChangeUnit | None, str | None]:
+    """The record a ticket points at, in any state, and why that cannot be told (else None).
+
+    The nearest bd parent that is a change epic wins; the record named by a `change:` label
+    counts only when the parent chain reaches none. A chain that cannot be resolved is a problem,
+    never a silent fall back to the label or the base branch."""
+    tid = i["id"]
+    records = [r for r in change_repo(s).changes(db) if r.integration and r.epic != tid]
+    epics = {r.epic for r in records if r.epic}
+    if epics and isinstance(i.get("parent"), str):
+        chain, ok = _parent_chain(db, i, epics)
+        if not ok:
+            return None, f"its parent chain ({' > '.join(chain)}) cannot be resolved"
+        for rec in records:
+            if chain and rec.epic == chain[-1]:
+                return rec, None
+    label = label_value(i, "change:")
+    if label is not None:
+        named = [r for r in records if PurePosixPath(r.ref.key).name == label]
+        return next((r for r in named if not r.done), named[0] if named else None), None
+    return None, None
+
+
+def adopt_member(
+    db: str, i: dict, s: dict, *, hold: bool = False
+) -> tuple[ChangeUnit | None, str | None]:
+    """Make a ticket moved under a change epic (or labelled `change:<name>`) a member.
+
+    The current parent chain (else the `change:` label) is read before any stored membership,
+    id prefix or descendant match. An open, unblocked target other than today's record takes the
+    ticket into its `tickets` and the old record drops it. Returns (record, problem): `problem`
+    names why the change cannot take the ticket (finished, blocked, unresolvable chain); nothing
+    changes then. `hold` is accepted and ignored here."""
+    tid = i["id"]
+    recorded = change_of(db, tid, s, held=True)
+    if i.get("parent") is None and not labels(i):
+        return recorded, None
+    rec, problem = _target_change(db, i, s)
+    if rec is None:
+        return (None, problem) if problem else (recorded, None)
+    if rec.done:
+        return rec, f"change {rec.epic or rec.key} is finished"
+    same = recorded is not None and recorded.key == rec.key
+    if same:
+        return recorded, None
+    if rec.blocked:
+        return rec, f"change {rec.epic or rec.key} is blocked"
+    if recorded is not None:
+        _put(s, recorded, tickets={k: v for k, v in recorded.tickets.items() if k != tid})
+    return _put(s, rec, tickets={**rec.tickets, tid: ()}), None
+
+
+def reconcile_members(db: str, s: dict) -> None:
+    """Adopt every open ticket moved under a change epic or labelled `change:<name>` into the
+    change record, before the change's open tickets and security review are collected."""
+    if not any(r.integration and not r.done for r in change_repo(s).changes(db)):
+        return
+    for i in open_issues(db):
+        if isinstance(i.get("id"), str) and (i.get("parent") or labels(i)):
+            adopt_member(db, i, s)
+
+
 def ticket_base(db: str, i: dict, s: dict) -> str:
     """Integration branch for a ticket of an integration change, else the base branch."""
+    adopt_member(db, i, s)
     found = change_of(db, i["id"], s)
     if found is None:
         return base_of(db)
