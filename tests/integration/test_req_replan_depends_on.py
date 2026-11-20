@@ -68,10 +68,16 @@ def replan(ws, tid, res):
     return acc, st
 
 
-def test_replan_reuses_the_fix_ticket(workspace, monkeypatch):
+@pytest.mark.parametrize("epic_scope", [False, True], ids=["change-label", "epic-no-label"])
+def test_replan_reuses_the_fix_ticket(workspace, monkeypatch, epic_scope):
     ws = workspace()
-    fix = _create(ws, "Fix", "-l", "change:x")
-    tid = _create(ws, "Work", "-l", "role:impl-simple,change:x", "-d", "TEST: false")
+    if epic_scope:
+        epic = ws.bd(DB, "create", "Epic", "-t", "epic")["id"]
+        fix = _create(ws, "Fix", "--parent", epic)
+        tid = _create(ws, "Work", "-l", "role:impl-simple", "--parent", epic, "-d", "TEST: false")
+    else:
+        fix = _create(ws, "Fix", "-l", "change:x")
+        tid = _create(ws, "Work", "-l", "role:impl-simple,change:x", "-d", "TEST: false")
     monkeypatch.setenv("FAKE_REPLAN_DEPENDS_ON", json.dumps([fix]))
     out = ""
     for _ in range(6):
@@ -124,9 +130,13 @@ def test_ticket_without_change_label_rejects_every_id(env):
     assert dep_adds(ws) == []
 
 
+def _epic(ws, title="Epic"):
+    return ws.bd(DB, "create", title, "-t", "epic")["id"]
+
+
 def test_ticket_of_an_epic_without_change_label_waits_for_a_sibling(env):
     ws = env
-    epic = _create(ws, "Epic")
+    epic = _epic(ws)
     tid = _create(ws, "Work", "--parent", epic)
     sibling = _create(ws, "Sibling", "--parent", epic)
     outside = _create(ws, "Outside")
@@ -134,7 +144,36 @@ def test_ticket_of_an_epic_without_change_label_waits_for_a_sibling(env):
     assert acc == [sibling]
     assert st["history"] == [f"Replan: waits for {sibling}"]
     assert dep_adds(ws) == [["dep", "add", tid, sibling, "--type", "blocks"]]
-    assert f"{tid}: depends_on {outside!r} rejected: not under epic {epic}" in ws.logs
+    assert f"{tid}: depends_on {outside!r} rejected: not a child of epic {epic}" in ws.logs
+
+
+def test_epic_fallback_needs_an_epic_parent_and_an_immediate_sibling(env):
+    ws = env
+    epic = _epic(ws)
+    tid = _create(ws, "Work", "--parent", epic)
+    sibling = _create(ws, "Sibling", "--parent", epic)
+    deeper = _create(ws, "Deeper", "--parent", sibling)
+    acc, _ = replan(ws, tid, {"depends_on": [deeper]})
+    assert acc == []
+    assert f"{tid}: depends_on {deeper!r} rejected: not a child of epic {epic}" in ws.logs
+    task = _create(ws, "Parent task")
+    child = _create(ws, "Child", "--parent", task)
+    other = _create(ws, "Other child", "--parent", task)
+    acc, _ = replan(ws, child, {"depends_on": [other]})
+    assert acc == []
+    assert f"{child}: depends_on {other!r} rejected: the ticket has no change label" in ws.logs
+    assert dep_adds(ws) == []
+
+
+def test_invalid_change_label_does_not_use_the_epic_fallback(env):
+    ws = env
+    epic = _epic(ws)
+    tid = _create(ws, "Work", "-l", "change:a b", "--parent", epic)
+    sibling = _create(ws, "Sibling", "--parent", epic)
+    acc, _ = replan(ws, tid, {"depends_on": [sibling]})
+    assert acc == []
+    assert f"{tid}: depends_on {sibling!r} rejected: the ticket has no change label" in ws.logs
+    assert dep_adds(ws) == []
 
 
 def test_accepted_id_gets_the_dependency_and_history(env):

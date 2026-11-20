@@ -1,1 +1,1 @@
-A replan of a ticket without a change label can now make it wait for a sibling under the same parent epic.
+A replan of a ticket without a change label, whose parent is an epic, can now make it wait for an open sibling under that epic.

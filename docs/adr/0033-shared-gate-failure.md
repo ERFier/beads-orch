@@ -226,6 +226,7 @@ The Finish example becomes `{"status": "done", "created": ["<ids>"], "depends_on
    - `not found` (`issue(db, x).get("id") != x`);
    - `closed`;
    - `not in change <v>` (`f"change:{v}"` is not in its labels);
+   - without any `change:` label (amended by beads-orch-4fw4c): `not a child of epic <e>` when the id is not an immediate child of the ticket's parent `<e>`, which must be an epic (read with `_change_epic`, unreadable or not an epic fails closed); every id is then rejected with `the ticket has no change label`. An invalid change label never uses this fallback;
    - `would close a dependency cycle` (`depends_transitively(db, x, tid)`);
    - `refused by bd` (`dep_add(db, tid, x, "blocks")` returned `False`).
 
