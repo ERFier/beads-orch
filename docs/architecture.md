@@ -693,7 +693,7 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 - `decision`, for architect results: one object `{text, adr, areas, supersedes}` (checked by `decisions.check`; see [Result file](reference/result-file.md#decision) and [Decision records](extending.md#decision-records-adr-0074))
 - for answerers: `option`, `answer`, `general`, `escalate`, `reason`, and the optional `depends_on`, a list of ticket ids (at most 20, same repo, open, same change or epic as the ticket the question blocks) that this ticket waits for; validated like the replan field, ignored when `escalate` is true (ADR-0096)
 - for planners with spec input: `spec_tasks_covered`, `spec_tasks_skipped`, `spec_tasks_withdrawn` (delta plans)
-- for replans: `depends_on`, a list of ticket ids of the same change that the replanned ticket waits for (each id is validated; a rejected one is logged and skipped; `orch-agent result` accepts only a list of strings)
+- for replans: `depends_on`, a list of ticket ids of the same change that the replanned ticket waits for (without a `change:` label, open children of its parent epic, when the parent is an epic; each id is validated; a rejected one is logged and skipped; `orch-agent result` accepts only a list of strings)
 
 Anything else is ignored. A missing or unparsable file counts as a failed run.
 

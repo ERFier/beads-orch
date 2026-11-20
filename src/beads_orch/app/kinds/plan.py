@@ -596,22 +596,28 @@ def _apply_depends_on(
 
 
 def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
-    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
+    """Make the replanned ticket wait for existing tickets of its change, or, without a change
+    label, for open children of its parent epic (ADR-0033, REQ-38)."""
     tid = i["id"]
     if "depends_on" not in res:
         return []
     v = label_value(i, "change:")
     change_ok = v is not None and change_value_ok(v)
+    # Without any change label (a ticket of a delegated epic): siblings under the same
+    # immediate parent, which must be an epic; unreadable or not an epic fails closed.
+    epic = _change_epic(db, tid) if v is None and isinstance(res["depends_on"], list) else ""
 
-    def in_change(x: str, other: dict) -> str:
-        return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+    def in_scope(x: str, other: dict) -> str:
+        if change_ok:
+            return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+        return "" if x.rpartition(".")[0] == epic else f"not a child of epic {epic}"
 
     acc = _apply_depends_on(
         db,
         tid,
         res["depends_on"],
-        scope_ok=in_change,
-        blocked_reason="" if change_ok else "the ticket has no change label",
+        scope_ok=in_scope,
+        blocked_reason="" if change_ok or epic else "the ticket has no change label",
     )
     if acc:
         st["history"].append(f"Replan: waits for {', '.join(acc)}")
