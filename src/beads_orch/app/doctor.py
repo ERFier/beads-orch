@@ -1518,7 +1518,7 @@ def _gate(ctx: Context) -> list[Result]:
     found: list[str] = []
     base = base_of(db)
     try:
-        with vcs(db).detached(base) as tmp:
+        with vcs(db).detached(base, unique=True) as tmp:
             _probe_programs(db, str(tmp), progs, rule_labels, timeout, parts, found)
     except (OSError, subprocess.SubprocessError) as e:
         parts.append(

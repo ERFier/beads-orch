@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -145,18 +146,24 @@ class GitVcs:
                 git("worktree", "add", "-b", branch, str(path), f"refs/heads/{base}", cwd=rp)
         return path
 
-    def detached(self, branch: str) -> AbstractContextManager[Path]:
-        """A temporary detached checkout at the tip of `branch`, removed on exit (also on error)."""
-        return self._detached(branch)
+    def detached(self, branch: str, *, unique: bool = False) -> AbstractContextManager[Path]:
+        """A temporary detached checkout at the tip of `branch`, removed on exit (also on error).
+
+        With `unique` the checkout has its own fresh path and only that path is removed, so
+        overlapping callers never touch each other's checkout (beads-orch-5i2t6)."""
+        return self._detached(branch, unique)
 
     @contextmanager
-    def _detached(self, branch: str) -> Iterator[Path]:
+    def _detached(self, branch: str, unique: bool = False) -> Iterator[Path]:
         from . import ops
 
         rp = repo_path(self.db)
         p = ops._change_worktree(self.db, branch)
+        if unique:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p = Path(tempfile.mkdtemp(prefix="_probe-", dir=p.parent))
         try:
-            if p.exists():
+            if p.exists() and not unique:
                 git("worktree", "remove", "--force", str(p), cwd=rp, check=False)
                 git("worktree", "prune", cwd=rp)
                 shutil.rmtree(p, ignore_errors=True)
