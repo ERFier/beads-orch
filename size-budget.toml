@@ -26,8 +26,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2259
-reason = "ratchet start 2141; +9 bdpnz.9 (REQ-751) gate-field probe, stays beside the other probes; +55 REQ-736 (bdne1.10); +54 REQ-742 (l5r2j.10); reduce through the size-debt candidate"
+lines = 2267
+reason = "ratchet start 2141; +9 bdpnz.9 (REQ-751) gate-field probe, stays beside the other probes; +55 REQ-736 (bdne1.10); +54 REQ-742 (l5r2j.10); beads-orch-x7qd5.6 adds the gate_trend_pct warning beside the gate-target checks in this file; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
@@ -54,12 +54,12 @@ lines = 1302
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
-lines = 1807
-reason = "beads-orch-bdpnz.9 (REQ-751) key checks sit in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742) sits beside _check_flaky_debt; reduce through the size-debt candidate"
+lines = 1814
+reason = "beads-orch-bdpnz.9 (REQ-751) key checks in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742); x7qd5.6 gate_trend_pct check; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
-lines = 1487
-reason = "recorded at ratchet start; raised by beads-orch-qhd0x: append_agent gains the findings parameter and fills the line dict it builds for the private append; aggregation is in core/reviewresult.py"
+lines = 1499
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x (append_agent findings parameter) and beads-orch-x7qd5.5 (debt_windows, REQ-752, beside debt_window; it cannot leave the gate readers in this change)"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1237

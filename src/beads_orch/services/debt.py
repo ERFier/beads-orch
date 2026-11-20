@@ -16,6 +16,7 @@ import statistics
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from typing import Any, Literal, get_args
 
 Trigger = Literal["pass", "change-merge"]
@@ -215,3 +216,54 @@ def alone(
             durations.append(duration)
     median = statistics.median(durations) if durations else None
     return {"count": count, "median_duration_s": median}
+
+
+def _exact_duration(value: object) -> Fraction | None:
+    """`value` as an exact rational when it is a finite real number (bool is not a number)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return Fraction(value)
+
+
+def _median_duration(window: Sequence[Mapping[str, Any]]) -> Fraction | None:
+    """The exact median of the durations; None when one is missing or the window is empty.
+
+    Exact rational arithmetic keeps extreme finite values from overflowing a float sum."""
+    durations: list[Fraction] = []
+    for line in window:
+        duration = _exact_duration(line.get("duration_s"))
+        if duration is None:
+            return None
+        durations.append(duration)
+    if not durations:
+        return None
+    durations.sort()
+    middle = len(durations) // 2
+    if len(durations) % 2:
+        return durations[middle]
+    return (durations[middle - 1] + durations[middle]) / 2
+
+
+def trend(
+    previous: Sequence[Mapping[str, Any]], newest: Sequence[Mapping[str, Any]]
+) -> dict[str, Any] | None:
+    """The rise of the gate median over the previous window (REQ-752, design Decision 4).
+
+    `rise_pct` is (newest median - previous median) / previous median * 100, rounded; it is
+    negative for a fall. Returns None when either window is empty, the two lengths differ, a
+    duration is missing, or the previous median is 0.
+    """
+    if not previous or len(previous) != len(newest):
+        return None
+    previous_median = _median_duration(previous)
+    newest_median = _median_duration(newest)
+    if previous_median is None or newest_median is None or previous_median == 0:
+        return None
+    return {
+        "previous_median_s": round(previous_median),
+        "median_s": round(newest_median),
+        "rise_pct": round((newest_median - previous_median) / previous_median * 100),
+        "window": len(newest),
+    }

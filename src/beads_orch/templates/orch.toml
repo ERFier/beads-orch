@@ -71,9 +71,10 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # gate_rules:      [[repos.<db>.gate_rules]] tables: gate command chosen by changed paths when every path is covered; the release always runs test_command (ADR-0061)
 # gate_backends:   [repos.<db>.gate_backends] table: per stage (attempt, integration, base, release) a backend name or list of names, default "shell" (ADR-0079)
 # gate_backend_options: [repos.<db>.gate_backend_options.<name>] tables: options of a backend (definition, rerun, remote keys)
-# gate_target_s:    file one gate-debt ticket when the median full merge gate exceeds this many seconds; off when unset
+# gate_target_s:    file one gate-debt candidate when the median full merge gate exceeds this many seconds; off when unset
 # gate_target_window: number of full merge gates in that median (default 10)
-# gate_debt_role:   role of the gate-debt ticket (default test)
+# gate_trend_pct:   also file it when the median rose more than this percent over the previous window; off when unset
+# gate_debt_role:   ignored since the debt framework
 # flaky_debt_threshold: file one fix ticket per test that passed only on its gate rerun this many times in the window; off when unset
 # flaky_debt_window_days: days (1 to 90) of reruns that count (default 7)
 # flaky_debt_role:  role of the flaky-debt ticket (default impl-complex)
@@ -115,9 +116,10 @@ test_command     = $test_command
 # integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
 # standalone_test_command = "pytest"   # ticket merges into the base branch that belong to no change; unset = off
 # base_gate_every = 10   # full base gate after this many standalone merges; read only with standalone_test_command
-# gate_target_s = 300   # file a gate-debt ticket when the median full merge gate exceeds 300 s
+# gate_target_s = 300   # file a gate-debt candidate when the median full merge gate exceeds 300 s
 # gate_target_window = 10   # number of full merge gates in the median
-# gate_debt_role = "test"   # role of the gate-debt ticket
+# gate_trend_pct = 25   # also file it when the median rose more than 25 % over the previous window
+# gate_debt_role = "test"   # ignored since the debt framework
 # flaky_debt_threshold = 3   # file a fix ticket for a test that passed only on its rerun 3 times
 # flaky_debt_window_days = 7   # days of reruns that count
 # flaky_debt_role = "impl-complex"   # role of the flaky-debt ticket
