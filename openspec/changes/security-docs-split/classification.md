@@ -40,7 +40,7 @@ For `security` the `R-` ids are the risk-register rows whose Requirement column 
 | REQ-104 | security | R-59, R-201 | integration branch names come only from orch and are checked ref names |
 | REQ-106 | security | R-58, R-60, R-150, R-151, R-213 | the base receives a change only under the approval rules after a full gate |
 | REQ-110 | security | R-65 | agent text reaches the operator terminal only as one printable line (escape sequences) |
-| REQ-111 | spec | run-journal: The journal is local, append-only and safe to read | the rule (no prompt text, agent output or env values) is in the spec; the rest is exact serialization; R-211 names only case (f) for bd-gc fields |
+| REQ-111 | security | R-217 | confidentiality of the journal: no prompt text, agent output or environment (secret) values cross into a persistent file; R-75 covers only the paths and gate commands, so R-217 (L1 × I2, band) was added by beads-orch-npu8o.18; R-211 names only case (f) |
 | REQ-113 | security | R-67, R-70, R-149 | untrusted transcripts and plugin strategies cannot stop the loop or change a run |
 | REQ-115 | security | R-71 | orch logs reads only regular files below the logs dir (forged journal path) |
 | REQ-117 | security | R-73, R-210 | journal strings reach bd only as checked ids and CSV only formula-guarded |
@@ -90,9 +90,9 @@ For `security` the `R-` ids are the risk-register rows whose Requirement column 
 | REQ-187 | security | R-142 | orch pause is refused inside an agent run and bounded |
 | REQ-196 | spec | secrets: Secret keys accept a reference instead of a value | configuration loading; no risk names it |
 | REQ-197 | spec | secrets: Malformed references fail at load | configuration validation and error texts; no risk names it |
-| REQ-199 | spec | secrets: An unresolved reference names where orch looked | error message texts; no risk names it |
+| REQ-199 | security | R-218 | secret confidentiality: an unresolved reference names places, never values, in error texts that reach logs, doctor output and hold tickets; R-218 (L1 × I2, band) added by beads-orch-npu8o.18 |
 | REQ-201 | security | R-162 | secrets: orch secret set/rm take no value from argv and never show one |
-| REQ-202 | spec | secrets: orch secret check and list report sources only | output line formats; no risk names it |
+| REQ-202 | security | R-218 | secret confidentiality: `orch secret check`/`list` print names and sources, never values or an echoed bad name; R-218 (L1 × I2, band) added by beads-orch-npu8o.18 |
 | REQ-203 | security | R-155, R-156, R-158 | secrets: the doctor check reports sources never values and is skipped in an agent run |
 | REQ-204 | security | R-110, R-161 | secrets: values stay out of logs, journal, tickets and hooks; no register row names REQ-204 yet, nearest risks named |
 | REQ-205 | security | R-155, R-157, R-159 | secrets: child processes run without secret variables |
@@ -100,6 +100,6 @@ For `security` the `R-` ids are the risk-register rows whose Requirement column 
 | REQ-236 | spec | acceptance-gate: Attempt checks run before every attempt gate command | gate composition order of an operator command; no risk names it |
 | REQ-237 | spec | acceptance-gate: A failing attempt check is named | functional behaviour: failure text, counting and no rerun (ticket example) |
 | REQ-243 | spec | ticket-tree: The pipeline opens one change ticket per batch | functional behaviour: an exact bd create argument list (ticket example) |
-| REQ-248 | spec | ticket-tree: Children that orch creates carry only orch's labels | functional behaviour: label sets of created children (ticket example) |
-| REQ-251 | functional | acceptance-gate | per-run temp dir lifecycle; no spec requirement and no risk names it (threat model TD rows have none) |
-| REQ-253 | functional | dispatcher-lifecycle | startup sweep of temp_root; no spec requirement and no risk names it (TD2/TD7 rated without a risk row); becomes security only if a risk row is added |
+| REQ-248 | security | R-170, R-184, R-214 | routing and approval integrity: labels on orch-created children decide the role, holds and review; inherited or adopted agent labels would bypass review (R-170 and R-214 name REQ-248, R-184 names case (e)); the earlier `spec` class missed these rows |
+| REQ-251 | security | R-219 | integrity of operator files and confinement: the run dir is the workspace's own (0700) and removed without following links, so a confined gate or agent cannot steer orch's removal outside it (TD2); R-219 (L1 × I3, Accepted (human, ADR-0042)) added by beads-orch-npu8o.18 |
+| REQ-253 | security | R-219 | integrity: the startup sweep and `temp_root` validation stay inside the root and never follow links (TD2, TD7); R-219 added by beads-orch-npu8o.18 |
