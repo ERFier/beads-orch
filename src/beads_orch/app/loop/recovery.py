@@ -205,11 +205,16 @@ def _acquire_lock(path):
     return _release
 
 
-def _exec_restart(s, restart, release, stopping=lambda: False):
-    """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
+def _exec_restart(s, restart, release, stopping=lambda: False, rest=()):
+    """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed.
+
+    `rest` are the restart requests collected in the same pass. When the exec returns without
+    replacing the process, they share the outcome of the first: all are cancelled after a stop,
+    all go back to `restart-self` with the same failure hold after an exec failure.
+    """
     argv = restart.argv
     if stopping():
-        pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
+        _recover_restarts(s, [restart, *rest], None)
         return release
     log(f"{restart.kind.prefix} {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
@@ -225,9 +230,18 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
         os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
     except OSError as ex:
         release = _acquire_lock(C.data / "orch.lock")
-        pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
+        _recover_restarts(s, [restart, *rest], ex)
         return release
     return release
+
+
+def _recover_restarts(s, restarts, failure: OSError | None = None) -> None:
+    """Cancel every restart (`failure` None) or send each back to `restart-self`, held."""
+    for restart in restarts:
+        if failure is None:
+            pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
+        else:
+            pipeline.restart_failed(s, restart.db, failure, *_kind_arg(restart))
 
 
 def _progress_mark(db: str, tid: str, i: dict, s: dict) -> str:
