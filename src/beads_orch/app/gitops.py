@@ -54,7 +54,6 @@ from ..adapters.git.ops import (
     refresh_snapshot,
     remove_worktree,
     replanned_refs,
-    sync_with_base,
     throwaway_clone,
     wt_path,
 )
@@ -115,12 +114,8 @@ def worktree(db: str, i: dict, st: dict, base: str | None = None) -> tuple[Path,
     tid = i["id"]
     st["branch"] = st.get("branch") or branch_name(i)
     path, branch = wt_path(db, tid), st["branch"]
-    base = base or base_of(db)
-    vcs(db).worktree(path, branch, base)
-    # A retry reuses the ticket's worktree or branch: bring it up to the current base first (a
-    # no-op on a new branch). A dirty worktree is left as it is and a conflict is aborted here;
-    # the dispatch merges again and sends the conflict to the agent.
-    sync_with_base(db, str(path), base=base)
+    if not path.exists():
+        vcs(db).worktree(path, branch, base or base_of(db))
     return path, branch
 
 

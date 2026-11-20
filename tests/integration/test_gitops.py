@@ -1070,6 +1070,43 @@ def test_sync_with_base_keyword_merges_integration_branch(repo):
     assert not is_ancestor(repo, "develop")
 
 
+def _retry_worktree(repo, tmp_path, monkeypatch):
+    """A ticket worktree made by GitVcs.worktree, as dispatch makes it."""
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    vcs = adapters_git.GitVcs("db")
+    path = tmp_path / "wt" / "t-1"
+    assert vcs.worktree(path, "feature/t-1", "develop") == path
+    return vcs, path
+
+
+def test_retry_on_clean_branch_starts_on_new_base(repo, tmp_path, monkeypatch):
+    vcs, path = _retry_worktree(repo, tmp_path, monkeypatch)
+    commit(path, "w.txt", "w\n", "work")
+    advance_develop(repo, "moved.txt", "m\n")
+    new_base = g(repo, "rev-parse", "develop").stdout.strip()
+    # the retry reuses the path; reuse alone does not bring in the new base
+    assert vcs.worktree(path, "feature/t-1", "develop") == path
+    assert g(path, "merge-base", "--is-ancestor", new_base, "HEAD").returncode != 0
+    # dispatch then merges the current base, as on every work attempt
+    assert ops.sync_with_base("db", str(path), base="develop", leave_conflict=True) is True
+    assert g(path, "merge-base", "--is-ancestor", new_base, "HEAD").returncode == 0
+    assert (path / "moved.txt").exists() and (path / "w.txt").exists()
+
+
+def test_retry_with_uncommitted_tracked_leftovers_skips_base_merge(repo, tmp_path, monkeypatch):
+    vcs, path = _retry_worktree(repo, tmp_path, monkeypatch)
+    advance_develop(repo, "moved.txt", "m\n")
+    new_base = g(repo, "rev-parse", "develop").stdout.strip()
+    (path / "README.md").write_text("leftover\n")
+    head = g(path, "rev-parse", "HEAD").stdout.strip()
+    # ADR-0018 Decision 1: a dirty worktree skips the merge and returns True
+    assert ops.sync_with_base("db", str(path), base="develop", leave_conflict=True) is True
+    assert g(path, "rev-parse", "HEAD").stdout.strip() == head
+    assert (path / "README.md").read_text() == "leftover\n"
+    assert g(path, "merge-base", "--is-ancestor", new_base, "HEAD").returncode != 0
+
+
 def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypatch):
     tip = make_int(repo)
     _patched = SimpleNamespace(general={}, wt_root=tmp_path / "wt")
@@ -1084,21 +1121,13 @@ def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypat
     st: dict = {}
     path, branch = gitops.worktree("db", i, st, base="feature/int")
     assert g(path, "rev-parse", "HEAD").stdout.strip() == tip
-    # an existing branch is reused and brought up to the current base: a retry after the base
-    # moved starts on a branch that contains the new base commit
+    # an existing branch is reused unchanged, whatever the base
     commit(path, "w.txt", "w\n", "w")
     head = g(path, "rev-parse", "HEAD").stdout.strip()
     g(repo, "worktree", "remove", "--force", str(path))
-    advance_develop(repo, "moved.txt", "m\n")
-    new_base = g(repo, "rev-parse", "develop").stdout.strip()
     path2, branch2 = gitops.worktree("db", i, st, base="develop")
     assert branch2 == branch
-    assert g(path2, "merge-base", "--is-ancestor", head, "HEAD").returncode == 0
-    assert g(path2, "merge-base", "--is-ancestor", new_base, "HEAD").returncode == 0
-    # an existing worktree is brought up to the base too
-    advance_develop(repo, "moved2.txt", "m\n")
-    gitops.worktree("db", i, st, base="develop")
-    assert (path2 / "moved2.txt").exists()
+    assert g(path2, "rev-parse", "HEAD").stdout.strip() == head
 
 
 def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
