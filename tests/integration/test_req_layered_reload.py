@@ -92,8 +92,8 @@ def test_req447_change_during_load_is_not_lost(loaded, capsys, monkeypatch):
     cfg, app, user = loaded
     real = layers.load_layers
 
-    def racing(path, env=None):
-        result = real(path, env)  # every source was read ...
+    def racing(path, env=None, **kw):
+        result = real(path, env, **kw)  # every source was read ...
         _commit_repo_file(app, 'test_command = "echo two"\n')  # ... then the base moves
         user.write_text('[notify]\nchannels = ["z"]\n')
         return result

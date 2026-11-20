@@ -44,6 +44,7 @@ class World:
         self.discards: list[str] = []
         self.ancestors: set[tuple[str, str]] = set()
         self.row: dict = {}
+        self.post_close_errors: list[Exception] = []
         self.detached_opened = 0
         self.detached_closed = 0
         self.gate_paths: list = []
@@ -118,6 +119,10 @@ class World:
 
     # Tracker
     def get(self, issue_id, *, check=True):
+        if isinstance(issue_id, UnitRef):  # MergeSteps.get
+            return self.stored.get(issue_id)
+        if self.post_close_errors and "close" in self.calls:
+            raise self.post_close_errors.pop(0)
         return {"id": issue_id, **self.row}
 
     def remove_label(self, issue_id, label, *, check=False):
@@ -487,3 +492,20 @@ def test_req654_preview_only_for_a_resolution():
     assert service(w).preview(res, "abc") == w.auto
     assert "auto_merge refs/heads/dev abc" in w.calls
     assert service(w).preview(spec(), "abc") is None
+
+
+def test_req656_failed_post_close_read_keeps_the_step_and_publishes_once_on_retry():
+    w = World()
+    w.stored[UNIT] = STEP
+    w.row = {"metadata": {"fresh": "1"}}
+    w.post_close_errors = [OSError("bd down")]
+    svc = service(w)
+    assert svc.finish(UNIT, spec(), "abc") is False
+    assert w.stored[UNIT] == replace(STEP, closed=True) and w.published == []
+    assert w.logs[-1] == "t-1: could not read the ticket after closing it: bd down"
+    assert svc.finish(UNIT, spec(), "abc") is True
+    assert w.calls.count("close") == 1 and w.calls.count("before_close") == 1
+    assert w.calls.count("after_close") == 1 and w.stored == {}
+    kinds = [type(e).__name__ for e in w.published]
+    assert kinds == ["UnitMerged", "UnitClosed"]
+    assert all(e.row["metadata"] == {"fresh": "1"} for e in w.published)

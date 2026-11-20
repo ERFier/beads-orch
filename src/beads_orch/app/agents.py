@@ -210,14 +210,12 @@ _REPO_KEY_NAMES = {
     "ADR_DIR": "adr_dir",
     "SECURITY_DIR": "security_dir",
     "SCHEMAS_DIR": "schemas_dir",
-    "DECISIONS": "decisions_file",
     "GATE_SETUP": "gate_setup",
 }
 _SYSTEM_KEY_NAMES = {
     "SYS_ADR": "adr_dir",
     "SYS_SECURITY": "security_dir",
     "SYS_CONTRACTS": "contracts_file",
-    "SYS_DECISIONS": "decisions_file",
 }
 
 
@@ -279,7 +277,6 @@ def render_parts(
         ADR_DIR=r.get("adr_dir", ""),
         SECURITY_DIR=r.get("security_dir", ""),
         SCHEMAS_DIR=r.get("schemas_dir", "") or "(none)",
-        DECISIONS=r.get("decisions_file", ""),
         GATE_SETUP=r.get("gate_setup", "") or "(none)",
         CHANGELOG=(
             f"{frag_dir}/+{tid.replace('.', '-')}.<type>.md"
@@ -294,7 +291,6 @@ def render_parts(
         SYS_ADR=sysr.get("adr_dir", ""),
         SYS_SECURITY=sysr.get("security_dir", ""),
         SYS_CONTRACTS=sysr.get("contracts_file", ""),
-        SYS_DECISIONS=sysr.get("decisions_file", ""),
         EPIC=root_of(tid) or "",
     )
     text = C.prompt_text(rc["prompt"])
@@ -474,9 +470,8 @@ def ticket_context_parts(
             add(f"replanned scope of {tid} (Beads, untrusted)", "replanned-scope", scope)
     dec = decisions_text(db, i)
     if dec:
-        dfile = C.repos[db].get("decisions_file")
         add(
-            "project decisions (Beads decision records)" + (f" and {dfile}" if dfile else ""),
+            "project decisions (Beads decision records)",
             "decisions",
             "## Project decisions\n" + dec,
         )

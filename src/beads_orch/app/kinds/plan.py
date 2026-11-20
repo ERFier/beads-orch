@@ -14,12 +14,13 @@ from ...adapters import specs as adapters_specs
 from ...adapters.beads.bd import (
     HOLD_LABELS,
     ORCH_KEY_PREFIX,
+    BlocksGraphIncomplete,
     all_issues,
     bd_close,
+    blocks_chain,
     blocks_ids,
     claimed,
     dep_add,
-    depends_transitively,
     issue,
     label_rm,
     label_value,
@@ -575,10 +576,18 @@ def _apply_depends_on(
                         have = []
                     if x in have:
                         pass
-                    elif depends_transitively(db, x, tid):
-                        reason = "would close a dependency cycle"
-                    elif not dep_add(db, tid, x, "blocks"):
-                        reason = "refused by bd"
+                    else:
+                        try:
+                            chain = blocks_chain(db, x, tid)
+                        except BlocksGraphIncomplete as e:
+                            reason = f"cannot rule out a dependency cycle ({_incomplete_text(e)})"
+                        else:
+                            if chain:
+                                reason = (
+                                    f"would close a dependency cycle (chain {_chain_text(chain)})"
+                                )
+                            elif not dep_add(db, tid, x, "blocks"):
+                                reason = "refused by bd"
         if reason:
             log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
         else:
@@ -731,10 +740,75 @@ def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None
                 continue
             if x.startswith(epic + ".") or x in rec.tickets:
                 continue
+            first = _started_first(db, own.epic if own is not None else None, epic)
             for m in rec.tickets:
                 shared = _shared_path(mine, member_paths(m))
-                if shared and _apply_depends_on(db, x, [m], scope_ok=lambda _x, _o: ""):
+                if not shared:
+                    continue
+                skip = f"{x}: does not wait for {m} of in-flight change {epic} (shared {shared}): "
+                if first is None:
+                    log(skip + "the start order of the two changes is unknown; not added")
+                    continue
+                if first:
+                    log(
+                        skip
+                        + f"change {epic} started later; the change that started first goes first"
+                    )
+                    continue
+                try:
+                    chain = blocks_chain(db, m, x)
+                except BlocksGraphIncomplete as e:
+                    log(
+                        skip
+                        + f"cannot rule out a dependency cycle ({_incomplete_text(e)}); not added"
+                    )
+                    continue
+                if chain:
+                    log(
+                        skip + f"would close a dependency cycle (chain {_chain_text(chain)}); "
+                        "the change that started first goes first"
+                    )
+                elif _apply_depends_on(db, x, [m], scope_ok=lambda _x, _o: ""):
                     log(f"{x}: waits for in-flight change {epic} (ticket {m} shares {shared})")
+
+
+def _chain_text(ids: list[str]) -> str:
+    """A chain of ticket ids for a log line: each id printable, one line, bounded (untrusted)."""
+    return " -> ".join(one_line(i, 64) or "?" for i in ids[:20]) + (
+        " -> ..." if len(ids) > 20 else ""
+    )
+
+
+def _incomplete_text(e: BlocksGraphIncomplete) -> str:
+    """BlocksGraphIncomplete for a log line, without the raw (untrusted) ids of the graph."""
+    unread = ", ".join(one_line(i, 64) or "?" for i in e.unread[:5])
+    return f"cannot read {unread} while looking for a chain"
+
+
+def _started_first(db: str, mine: str | None, other: str) -> bool | None:
+    """Whether change epic `mine` started before epic `other` (by `created_at`, then id).
+
+    Returns None when the order cannot be established: a start time of either epic that is
+    unreadable or missing is never guessed, the caller then defers the wait. A change without
+    a known epic is being planned now and counts as the later one (False)."""
+    if not mine or mine == other:
+        return False
+
+    def key(e: str) -> tuple[str, int, str] | None:
+        try:
+            created = issue(db, e).get("created_at")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as err:
+            log(f"{e}: start time unreadable ({err})")
+            return None
+        if not isinstance(created, str) or not created.strip():
+            log(f"{e}: start time missing from the epic")
+            return None
+        return (created, len(e), e)
+
+    a, b = key(mine), key(other)
+    if a is None or b is None:
+        return None
+    return a < b
 
 
 def _answer_depends_on(q: dict, res: dict, s) -> None:

@@ -14,6 +14,7 @@ accepted one when an accepted tip and the target tip are both its ancestors.
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -180,22 +181,35 @@ class MergeService:
                 self._log(f"{tid}: could not publish the merge events: {e}")
             self._effects.after_close(spec)
             return True
-        row: dict[str, object] = {}
-        try:
-            row = dict(self._tracker.get(tid, check=False) or {})
-        except (OSError, subprocess.SubprocessError):
-            row = {}
-        if row.get("status") == "closed":  # closed by hand: only the hooks around the close run
+        step = self._steps.get(unit)
+        if step is None or not step.closed:
+            try:
+                row = dict(self._tracker.get(tid, check=False) or {})
+            except (OSError, subprocess.SubprocessError) as e:
+                # a stale row could miss a flag set since (`release_after_merge`): retry
+                self._log(f"{tid}: could not read the ticket before closing it: {e}")
+                return False
+            if row.get("status") == "closed":  # closed by hand: only the hooks around the close run
+                self._effects.before_close(spec)
+                self._effects.after_close(spec)
+                return True
+            self._tracker.remove_label(tid, "ready-to-merge")
+            self._tracker.remove_label(tid, "needs-human")
             self._effects.before_close(spec)
-            self._effects.after_close(spec)
-            return True
-        self._tracker.remove_label(tid, "ready-to-merge")
-        self._tracker.remove_label(tid, "needs-human")
-        self._effects.before_close(spec)
-        try:
-            self._tracker.close(tid, after.close_reason)
+            try:
+                self._tracker.close(tid, after.close_reason)
+            except (OSError, subprocess.SubprocessError) as e:
+                self._log(f"{tid}: could not close the ticket after the merge: {e}")
+                return False
+            if step is not None:
+                self._steps.put(dataclasses.replace(step, closed=True))
+        try:  # a flag accepted before the close (`orch release after` refuses closed tickets)
+            row = dict(self._tracker.get(tid, check=False) or {})
         except (OSError, subprocess.SubprocessError) as e:
-            self._log(f"{tid}: could not close the ticket after the merge: {e}")
+            self._log(f"{tid}: could not read the ticket after closing it: {e}")
+            return False
+        if not row:
+            self._log(f"{tid}: could not read the ticket after closing it: empty row")
             return False
         self._log(f"{tid}: {after.what}merged into {db}/{target}")
         version = 0

@@ -599,3 +599,23 @@ def test_req14_f_agent_ids_invalid_input_changes_nothing(workspace, tmp_path, ar
     assert r.stdout == b""
     assert state.read_bytes() == before
     assert not (tmp_path / "x").exists() and not (ws.sys / "x").exists()
+
+
+def test_broken_machine_file_does_not_stop_the_agent_channel(workspace, tmp_path):
+    ws = workspace()
+    tid = ws.bd("csaf-toolkit", "create", "Worker task")["id"]
+    machine = tmp_path / "machine.toml"
+    machine.write_text("not [valid toml")
+    env = {
+        "ORCH_MACHINE_CONFIG": str(machine),
+        "ORCH_RESULT_FILE": str(tmp_path / ".orch-result.json"),
+    }
+    config = ws.sys / "orch.toml"
+    r = run_agentcli(
+        tmp_path, "ask", "--blocks", tid, "--question", "Q?", config=config, extra_env=env
+    )
+    assert r.returncode == 0, r.stderr
+    data = json.dumps({"status": "done", "summary": "ok"}).encode()
+    r = run_agentcli(tmp_path, "result", data=data, config=config, extra_env=env)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((tmp_path / ".orch-result.json").read_text())["status"] == "done"

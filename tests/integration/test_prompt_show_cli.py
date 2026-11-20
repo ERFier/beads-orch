@@ -34,7 +34,6 @@ def ws(workspace):
     repo = w.root / REPO
     (repo / "docs" / "agents").mkdir(parents=True, exist_ok=True)
     (repo / "docs" / "agents" / "worker.md").write_text("- be nice\n")
-    (repo / "docs" / "decisions.md").write_text("- use the fake\n")
     return w
 
 
@@ -88,13 +87,12 @@ def test_req331_ticket(ws, case):
             "ticket",
             "ticket-notes",
             "answers",
-            "decisions",
         ]
         assert data["parts"][2]["source"] == f"ticket {tid} (Beads, untrusted)"
         assert "- be nice" in data["parts"][1]["text"]
         rc, out, _ = _show(ws, "--ticket", tid)
         headers = [x for x in out.splitlines() if x.startswith("── ")]
-        assert rc == 0 and len(headers) == 6 and "(state.json) (" in headers[4]
+        assert rc == 0 and len(headers) == 5 and "(state.json) (" in headers[4]
     elif case == "review":
         tid = _ticket(ws, "review")
         rc, _, err = _show(ws, "--ticket", tid)

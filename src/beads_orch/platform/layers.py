@@ -863,8 +863,13 @@ def _without(layer: Layer, drop: list[str]) -> Layer:
     return replace(layer, data={k: v for k, v in layer.data.items() if k not in drop})
 
 
-def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded:
-    """Build the orch, team, user, machine and workspace layers and merge them."""
+def load_layers(
+    orch_toml: Path, env: Mapping[str, str] | None = None, machine: bool = True
+) -> Loaded:
+    """Build the orch, team, user, machine and workspace layers and merge them.
+
+    `machine=False` skips the machine file (the orch-agent channel, ADR-0045 Decision 8): a
+    broken machine.toml must not stop an agent from answering."""
     own = _file_state(orch_toml)  # stat before the read: a change in between reloads again
     text = orch_toml.read_text(encoding="utf-8")
     workspace = Layer("workspace", str(orch_toml), tomllib.loads(text), locate(text))
@@ -877,7 +882,9 @@ def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded
     stray: list[tuple[str, str]] = []
     states = {"orch": "loaded", "team": "absent" if team is None else "loaded"}
     try:
-        paths = {"user": user_path(env), "machine": schedule.settings_path(env)}
+        paths = {"user": user_path(env)}
+        if machine:
+            paths["machine"] = schedule.settings_path(env)
     except KeyError as exc:  # Windows without APPDATA
         name = str(exc.args[0])
         raise LayerError("environment", None, name, f"{name} is not set") from None
@@ -908,10 +915,10 @@ def load_layers(orch_toml: Path, env: Mapping[str, str] | None = None) -> Loaded
         if layer is not None:
             layers.append(layer)
             merged = merge(layers)
-    seen_print: tuple[tuple, ...] = (own, seen["user"], seen["machine"], team_state)
+    seen_print: tuple[tuple, ...] = (own, seen["user"], seen.get("machine", _MISSING), team_state)
     seen_print += tuple(("repo", db, *tips[db]) for db in sorted(tips))
     return Loaded(
-        layers, merged, stray, states, machine_path=paths["machine"], fingerprint=seen_print
+        layers, merged, stray, states, machine_path=paths.get("machine"), fingerprint=seen_print
     )
 
 
