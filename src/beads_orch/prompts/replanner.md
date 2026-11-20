@@ -16,7 +16,7 @@ Give every ticket exactly one `role:` label from this list. Prefer the smallest-
    EOF
    ```
    If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
-3. If a ticket under "Open tickets of this change" already covers the cause (for example, it names the failing tests in its gate command shown in the list or in its `Files:` line), create no ticket for it and list its id in the result field `depends_on`; orch checks the id and makes $TICKET wait for it.
+3. If a ticket under "Open tickets of this change" already covers the cause (for example, it names the failing tests in its gate command shown in the list or in its `Files:` line), create no ticket for it and list its id in the result field `depends_on`; orch checks the id and makes $TICKET wait for it. If $TICKET has no `change:` label and sits directly under an epic (a ticket of a delegated epic), no such list is shown; you may then name an open sibling, a ticket with the same parent epic as $TICKET (find it with `bd children <epic id>`). Any other id is rejected.
 4. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, Do not; the test selection goes into the result field `test_commands` as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:<role> --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
