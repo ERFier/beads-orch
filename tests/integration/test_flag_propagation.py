@@ -359,7 +359,7 @@ def test_req667_test_debt_ticket(ws, seen, monkeypatch):
     monkeypatch.setattr(debt.journal, "enabled", lambda: True)
     monkeypatch.setattr(debt.journal, "read", lambda: [])
     monkeypatch.setattr(debt.journal, "budget_gates", lambda *a: ({}, []))
-    monkeypatch.setattr(debt.journal, "_budget_pick", lambda *a: None)
+    monkeypatch.setattr(debt.journal, "budget_pick", lambda *a: None)
     monkeypatch.setattr(debt.journal, "test_budget", lambda *a: res)
     monkeypatch.setattr(debt.journal, "budget_suffix", lambda r: "")
     monkeypatch.setattr(debt, "test_debt_text", lambda *a: "debt")
