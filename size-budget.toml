@@ -26,8 +26,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2250
-reason = "ratchet start 2141; +55 REQ-736 boundary_budget check (beads-orch-bdne1.10); +54 REQ-742 path_debt check (beads-orch-l5r2j.10); both tickets place the check in doctor.py beside the other repo checks; reduce through the size-debt candidate"
+lines = 2258
+reason = "ratchet start 2141; +55 REQ-736 boundary_budget check (beads-orch-bdne1.10); +54 REQ-742 path_debt check (beads-orch-l5r2j.10); beads-orch-x7qd5.6 adds the gate_trend_pct warning beside the gate-target checks in this file; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
@@ -54,12 +54,12 @@ lines = 1303
 reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: RestartMark gains its version field next to the other run-record types, so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
-lines = 1800
-reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; beads-orch-l5r2j.8 adds _check_path_debt (REQ-742), which must sit beside _check_flaky_debt in this file; reduce through the size-debt candidate"
+lines = 1807
+reason = "boundary-debt keys (ADR-0170, REQ-736) share the size-debt validator; beads-orch-l5r2j.8 adds _check_path_debt (REQ-742) beside _check_flaky_debt; beads-orch-x7qd5.6 adds the gate_trend_pct check beside the gate-target keys; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
-lines = 1487
-reason = "recorded at ratchet start; raised by beads-orch-qhd0x: append_agent gains the findings parameter and fills the line dict it builds for the private append; aggregation is in core/reviewresult.py"
+lines = 1499
+reason = "recorded at ratchet start; raised by beads-orch-qhd0x (append_agent findings parameter) and beads-orch-x7qd5.5 (debt_windows, REQ-752, beside debt_window; it cannot leave the gate readers in this change)"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1237
