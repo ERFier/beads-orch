@@ -65,20 +65,3 @@ register_feature(
     ),
     module=__name__,
 )
-
-register_feature(
-    Feature(
-        "gate-debt",
-        since="0.48.0",
-        keys=(),
-        docs="docs/guide/how/gate-debt.md, docs/reference/configuration.md",
-        summary="a gate slower than its target files one ticket to speed it up",
-        default_on=True,
-        tunes=(
-            "repos.*.gate_target_s",
-            "repos.*.gate_target_window",
-            "repos.*.gate_debt_role",
-        ),
-    ),
-    module=__name__,
-)
