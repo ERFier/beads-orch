@@ -6,6 +6,23 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.69.0] - 2026-11-20
+
+### Fixed
+
+- A change merge and the release merges no longer carry a `Reviewed-by:` trailer, even when the epic's record names a review tool with a coauthor; only ticket merges keep their trailer (ADR-0027, REQ-166).
+- A release flag (`orch release after <ticket>`) set while the ticket's merge job is already running now starts a release after the merge; the merge no longer relies on a ticket row read before the job started.
+  A failed read after the close is retried and still starts the flagged release.
+- Agent channel no longer reads machine.toml: a broken machine file cannot make `orch-agent` fail (ADR-0045).
+- Planning no longer adds a cross-change wait that would close a dependency cycle or make the change that started first wait for a later one; it logs both tickets, the shared path and the existing chain.
+  orch now raises a "no work can start: dependency cycle" alarm and sets `needs-human` when the open tickets of in-flight changes are all blocked and nothing runs for 10 minutes.
+- The archive step of a change now merges the base branch into the change branch first, so a fix made on the base after the change finished reaches the archive; a base conflict is handled like one in a ticket merge.
+
+### Removed
+
+- The deprecated `repos.<db>.decisions_file` key and the prompt placeholders `$DECISIONS` and `$SYS_DECISIONS` are removed (ADR-0074); `orch ids` no longer counts the file, and `orch doctor` tells a workspace that still sets the key to run `orch decisions import --repo <db> <path>` and delete it.
+
+
 ## [0.68.0] - 2026-11-13
 
 ### Fixed
