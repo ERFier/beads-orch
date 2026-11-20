@@ -807,5 +807,5 @@ def test_every_collected_restart_is_recovered_when_the_exec_returns(lp, monkeypa
         loop.pipeline, "restart_cancelled", lambda s, db, *k: calls.append(("cancel", db))
     )
     restarts = [pipeline.Restart(["py"], "a"), pipeline.Restart(["py"], "b")]
-    recovery._recover_restarts({}, restarts, lambda: stopped)
+    recovery.recover_restarts({}, restarts, lambda: stopped)
     assert calls == [("cancel" if stopped else "fail", "a"), ("cancel" if stopped else "fail", "b")]

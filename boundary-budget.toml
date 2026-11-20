@@ -501,8 +501,8 @@ reason = "recorded at ratchet start (debt-boundary-detector); reduce through the
 [[allow]]
 module = "beads_orch.app.loop.run"
 owner = "beads_orch.app.loop.recovery"
-names = ["_acquire_lock", "_claimed_in_progress", "_exec_restart", "_interrupted_tickets", "_orphaned_in_progress", "_progress_mark", "_recover_restarts", "_recover_review", "_unchanged"]
-reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate; _recover_restarts added by beads-orch-fa3z0 (restart recovery in the loop wait)"
+names = ["_acquire_lock", "_claimed_in_progress", "_exec_restart", "_interrupted_tickets", "_orphaned_in_progress", "_progress_mark", "_recover_review", "_unchanged"]
+reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
 
 [[allow]]
 module = "beads_orch.app.merge"

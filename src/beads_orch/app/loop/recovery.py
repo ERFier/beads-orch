@@ -230,7 +230,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
     return release
 
 
-def _recover_restarts(s, restarts, stopping=lambda: False) -> None:
+def recover_restarts(s, restarts, stopping=lambda: False) -> None:
     """Recover collected restarts that were not executed because the exec of another returned.
 
     On a stop each is cancelled (`restart-self` stays current); otherwise each goes back to
