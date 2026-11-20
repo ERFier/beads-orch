@@ -578,29 +578,19 @@ def test_req175_changed_test_module_that_fails_to_parse_is_kept(tmp_path):
     assert "tests/e2e/test_bad.py" in kept
 
 
+_NO_ARGS = object()  # sentinel: a contract marker with no argument at all
+
+
 @pytest.mark.req("REQ-175")
 @pytest.mark.parametrize(
     "arg, retained",
     [
         ("telemetry", True),  # a runtime-computed name that matches an affected component
-        *[
-            pytest.param(
-                a,
-                True,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="beads-orch-12zbb: non-literal marker argument is not retained",
-                ),
-            )
-            for a in ("gate", "GATE", 42)
-        ],
-        pytest.param(
-            [1],
-            True,
-            marks=pytest.mark.xfail(
-                strict=True, reason="beads-orch-wegfd: unhashable marker argument crashes"
-            ),
-        ),
+        ("gate", False),  # a known component that is not affected is dropped
+        ("GATE", True),  # not a component name: kept conservatively
+        (42, True),
+        ([1], True),  # unhashable: must not crash
+        pytest.param(_NO_ARGS, True, id="no-args"),
     ],
 )
 def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
@@ -620,9 +610,10 @@ def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
 
     class _Marked(_Item):
         def iter_markers(self, name):
-            return [pytest.mark.contract(arg).mark]
+            marker = pytest.mark.contract() if arg is _NO_ARGS else pytest.mark.contract(arg)
+            return [marker.mark]
 
     item = _Marked(base / "test_dyn.py")
     items = [item]
     conftest._deselect_unaffected(_Config(), items)  # must not raise
-    assert items == [item]
+    assert items == ([item] if retained else [])
