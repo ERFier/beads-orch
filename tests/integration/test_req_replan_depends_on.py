@@ -198,14 +198,20 @@ def test_result_without_the_field_changes_nothing(env):
 
 
 @pytest.mark.parametrize("value", ["a", 1, {"a": 1}, {"id": "x"}])
-def test_non_list_value_is_ignored_with_one_line(env, value):
+@pytest.mark.parametrize("unlabelled", [False, True], ids=["change-label", "epic-no-label"])
+def test_non_list_value_is_ignored_with_one_line(env, value, unlabelled):
     ws = env
-    tid = _create(ws, "Work", "-l", "change:x")
+    if unlabelled:
+        tid = _create(ws, "Work", "--parent", _epic(ws))
+    else:
+        tid = _create(ws, "Work", "-l", "change:x")
     ws.bdlog.unlink(missing_ok=True)
     acc, _ = replan(ws, tid, {"depends_on": value})
     assert acc == []
     assert ws.logs == [f"{tid}: depends_on ignored: not a list"]
     assert writes(ws) == []
+    # Only the helper's own `show` of the ticket: no parent lookup for a non-list value.
+    assert [json.loads(x)["argv"] for x in ws.bdlog.read_text().splitlines()] == [["show", tid]]
 
 
 def test_only_the_first_20_ids_are_checked(env):

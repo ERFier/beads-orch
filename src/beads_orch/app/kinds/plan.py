@@ -605,7 +605,7 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
     change_ok = v is not None and change_value_ok(v)
     # Without any change label (a ticket of a delegated epic): siblings under the same
     # immediate parent, which must be an epic; unreadable or not an epic fails closed.
-    epic = _change_epic(db, tid) if v is None else ""
+    epic = _change_epic(db, tid) if v is None and isinstance(res["depends_on"], list) else ""
 
     def in_scope(x: str, other: dict) -> str:
         if change_ok:
