@@ -70,6 +70,7 @@ from .housekeeping import (
     _rank_triggers,
     _run_bd_gc,
     _sweep_temp,
+    deadlock_alarm,
     notify_human_tasks,
     sync_work_packages,
 )
@@ -497,6 +498,14 @@ def run(once=False, max_tickets=None):
                     collect(0)  # judge jobs that ended since the last pass against fresh rows
                     ready_by_db = read_ready()
                     notify_human_tasks(s, ready_by_db)
+                    deadlock_alarm(
+                        s,
+                        ready_by_db,
+                        bool(jobs.running()),
+                        paused=frozenset(active),
+                        paused_until=paused_until,
+                        held=held,
+                    )
                     save_state(s)
                     for pdb, ptid, pbefore in pending:
                         if (
