@@ -124,6 +124,19 @@ def test_ticket_without_change_label_rejects_every_id(env):
     assert dep_adds(ws) == []
 
 
+def test_ticket_of_an_epic_without_change_label_waits_for_a_sibling(env):
+    ws = env
+    epic = _create(ws, "Epic")
+    tid = _create(ws, "Work", "--parent", epic)
+    sibling = _create(ws, "Sibling", "--parent", epic)
+    outside = _create(ws, "Outside")
+    acc, st = replan(ws, tid, {"depends_on": [sibling, outside]})
+    assert acc == [sibling]
+    assert st["history"] == [f"Replan: waits for {sibling}"]
+    assert dep_adds(ws) == [["dep", "add", tid, sibling, "--type", "blocks"]]
+    assert f"{tid}: depends_on {outside!r} rejected: not under epic {epic}" in ws.logs
+
+
 def test_accepted_id_gets_the_dependency_and_history(env):
     ws = env
     tid = _create(ws, "Work", "-l", "change:x")

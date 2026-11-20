@@ -602,16 +602,20 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
         return []
     v = label_value(i, "change:")
     change_ok = v is not None and change_value_ok(v)
+    epic = tid.rpartition(".")[0]
 
-    def in_change(x: str, other: dict) -> str:
-        return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+    def in_scope(x: str, other: dict) -> str:
+        if change_ok:
+            return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+        # No change label (a ticket of a delegated epic): siblings under the same parent epic.
+        return "" if x.startswith(epic + ".") else f"not under epic {epic}"
 
     acc = _apply_depends_on(
         db,
         tid,
         res["depends_on"],
-        scope_ok=in_change,
-        blocked_reason="" if change_ok else "the ticket has no change label",
+        scope_ok=in_scope,
+        blocked_reason="" if change_ok or epic else "the ticket has no change label",
     )
     if acc:
         st["history"].append(f"Replan: waits for {', '.join(acc)}")
