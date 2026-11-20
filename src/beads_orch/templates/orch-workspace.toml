@@ -108,9 +108,10 @@ test_command     = "pytest"
 # integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
 # standalone_test_command = "pytest"   # ticket merges into the base branch that belong to no change; unset = off
 # base_gate_every = 10   # full base gate after this many standalone merges; read only with standalone_test_command
-# gate_target_s = 300   # file a gate-debt ticket when the median full merge gate exceeds 300 s
+# gate_target_s = 300   # file a gate-debt candidate when the median full merge gate exceeds 300 s
 # gate_target_window = 10   # number of full merge gates in the median
-# gate_debt_role = "test"   # role of the gate-debt ticket
+# gate_trend_pct = 25   # also file it when the median rose more than 25 % over the previous window
+# gate_debt_role = "test"   # ignored since the debt framework
 # flaky_debt_threshold = 3   # file a fix ticket for a test that passed only on its rerun 3 times
 # flaky_debt_window_days = 7   # days of reruns that count
 # flaky_debt_role = "impl-complex"   # role of the flaky-debt ticket

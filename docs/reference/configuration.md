@@ -124,6 +124,20 @@ A wrong value fails the config load and names the repo and the key.
 | `target` | `"docs/architecture-target.md"` | Repo-relative path of the target document; no `..` segment. |
 | `approval` | `"human"` | `"human"` or `"repo"`: who approves the review result. |
 
+### `repos.<db>.gate_target_s`, `gate_target_window`, `gate_trend_pct` and `gate_debt_role`
+
+The gate-debt detector of one repo ([ADR-0028](../adr/0028-gate-scope-and-test-debt.md), amended by
+[ADR-0176](../adr/0176-gate-debt-trend.md); guide: [Gate debt](../guide/how/gate-debt.md)). It is
+off unless `gate_target_s` is set. A wrong value fails the config load and names the repo and the
+key. `gate_trend_pct` has no effect without `gate_target_s`; `orch doctor` warns about that.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `gate_target_s` | unset | Integer of 1 or more: the target median in seconds of the full merge gate. Unset: the check is off. |
+| `gate_target_window` | `10` | Integer of 1 or more: passing full merge gates per median. |
+| `gate_trend_pct` | unset | Integer from 1 to 1000: files the candidate while the median is at most the target when it rises by more than this percentage over the window before it. Unset: the trend is off. |
+| `gate_debt_role` | `"test"` | Ignored since the debt framework (ADR-0166); `orch doctor` warns when it is set. |
+
 ### `repos.<db>.size_budget` and `repos.<db>.size_debt_target`
 
 The size-debt detector of one repo ([ADR-0169](../adr/0169-size-debt.md), REQ-730). It is off unless
