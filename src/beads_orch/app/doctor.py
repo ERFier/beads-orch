@@ -1510,6 +1510,14 @@ def _gate_target(ctx: Context) -> list[Result]:
     repo = _cfg(ctx).repos[_item(ctx)]
     target = repo.get("gate_target_s")
     if target is None:
+        if "gate_trend_pct" in repo:
+            return [
+                Result(
+                    "warn",
+                    "gate_trend_pct has no effect without gate_target_s",
+                    f"set gate_target_s or remove gate_trend_pct from [repos.{ctx.item}]",
+                )
+            ]
         return [Result("ok", "no gate target")]
     warns: list[Result] = []
     if not _cfg(ctx).general.get("journal", True):
