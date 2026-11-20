@@ -35,7 +35,7 @@ BUG_LABEL = "base-gate"
 
 def _standalone(db: str) -> bool:
     cmd = C.repos.get(db, {}).get("standalone_test_command")
-    return isinstance(cmd, str) and bool(cmd)
+    return isinstance(cmd, str) and bool(cmd.strip())
 
 
 def _every(db: str) -> int:

@@ -95,14 +95,14 @@ def selected_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") 
     """Merge: the scope's command, else test_command, else the TEST: line.
 
     The scope's command is `integration_test_command` for scope "integration" and
-    `standalone_test_command` for scope "standalone" when it is a non-empty string.
+    `standalone_test_command` for scope "standalone" when it is a non-blank string.
     Attempt: TEST: line, attempt_test_command, test_command; `scope` is ignored when merge
     is False.
     """
     if merge:
         names = {"integration": "integration_test_command", "standalone": "standalone_test_command"}
         scoped = C.repos[db].get(names[scope]) if scope in names else None
-        if isinstance(scoped, str) and scoped:
+        if isinstance(scoped, str) and scoped.strip():
             return scoped
         if C.repos[db].get("test_command"):
             return C.repos[db]["test_command"]

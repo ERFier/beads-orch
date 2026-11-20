@@ -356,7 +356,6 @@ def test_req748_release_specs_keep_no_gate_scope(monkeypatch):
 
 
 @pytest.mark.req("REQ-748")
-@pytest.mark.xfail(strict=True, reason="beads-orch-br3zb: blank standalone command is truthy")
 def test_req748_whitespace_only_standalone_command_is_unset(stub, monkeypatch):
     for blank in (" ", "\t\n", "   "):
         repo = {"test_command": "pytest", "standalone_test_command": blank}

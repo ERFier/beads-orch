@@ -74,7 +74,7 @@ def _ticket_spec(
     gate_scope = "integration" if member else "full"
     if kind is MergeKind.TICKET_INTO_BASE:
         standalone = getattr(C, "repos", {}).get(db, {}).get("standalone_test_command")
-        if isinstance(standalone, str) and standalone:
+        if isinstance(standalone, str) and standalone.strip():
             gate_scope = "standalone"
     return MergeSpec(
         kind=kind,
