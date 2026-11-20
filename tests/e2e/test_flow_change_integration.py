@@ -488,3 +488,87 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     starting = next((n for n, x in enumerate(lines) if f"{tid} ({REPO}): starting" in x), None)
     merge_end = next((n for n, x in enumerate(lines) if f"{plain}: merge gate passed" in x), None)
     assert starting is not None and merge_end is not None and starting < merge_end, out
+
+
+ARCHIVE_NEEDS_FIX = (
+    "openspec_archive = \"bash -c 'test -f FIX.md || exit 7; openspec archive {name} --yes'\"\n"
+)
+
+
+def _configure_archive(ws, **kwargs):
+    """_configure, plus an archive command that fails unless FIX.md is in the archive worktree."""
+    _configure(ws, **kwargs)
+    path = ws.sys / "orch.toml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "integration_branches = true\n", "integration_branches = true\n" + ARCHIVE_NEEDS_FIX, 1
+        ),
+        encoding="utf-8",
+    )
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "Archive needs the fix", repo="sys")
+
+
+def _drive_until_archive_fails(ws, rounds=30):
+    """Passes until the archive ticket failed once (no FIX.md yet) and waits for a human."""
+    for _ in range(rounds):
+        ws.orch("run", "--once")
+        ticket = _archive_ticket(ws)
+        if ticket and "needs-human" in ticket["labels"]:
+            return ticket["id"]
+    raise AssertionError("the archive did not fail")
+
+
+def _archive_ticket(ws):
+    return next(iter(_titled(ws, "Archive").values()), None)
+
+
+def _unblock(ws, tid):
+    ws.bd(REPO, "label", "remove", tid, "needs-human")
+
+
+def test_archive_brings_a_base_fix_into_the_change_first(workspace):
+    ws = workspace()
+    _configure_archive(ws)
+    _plan(ws)
+    tid = _drive_until_archive_fails(ws)  # its worktree stays, as in a retry after a base fix
+    _land_on_develop(ws, "FIX.md")  # the base is fixed after the change branch was finished
+    assert not _contains_develop(ws)
+    _unblock(ws, tid)
+    for _ in range(12):
+        ws.orch("run", "--once")
+        if ws.issues(REPO)[tid]["status"] == "closed":
+            break
+    ticket = ws.issues(REPO)[tid]
+    assert ticket["status"] == "closed" and "needs-human" not in ticket["labels"]
+    assert _contains_develop(ws)
+    assert (
+        f"Merge branch 'develop' into {BRANCH}"
+        in _git(ws, "log", "--format=%s", BRANCH).splitlines()
+    )
+    tree = _git(ws, "ls-tree", "-r", "--name-only", BRANCH)
+    assert "FIX.md" in tree and "-add-json-export/proposal.md" in tree
+
+
+def test_base_conflict_at_the_archive_files_the_merge_resolve_unit_and_waits(
+    workspace, monkeypatch
+):
+    monkeypatch.setenv("FAKE_RESOLVER", "leave")
+    ws = workspace()
+    _configure_archive(ws, resolver=True)
+    _plan(ws)
+    tid = _drive_until_archive_fails(ws)
+    branch = _rev(ws, BRANCH)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py", "FIX.md")  # conflicts with the members
+    _unblock(ws, tid)
+    for _ in range(6):
+        ws.orch("run", "--once")
+        if _resolution(ws):
+            break
+    ((_rid, resolution),) = _resolution(ws).items()
+    assert "role:merge-resolve" in resolution["labels"]
+    assert _state(ws)["specs"][KEY]["conflict"]
+    assert ws.issues(REPO)[tid]["status"] != "closed"
+    assert not _contains_develop(ws)
+    assert "-add-json-export/proposal.md" not in _git(ws, "ls-tree", "-r", "--name-only", BRANCH)
+    assert _rev(ws, BRANCH) == branch

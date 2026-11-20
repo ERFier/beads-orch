@@ -25,6 +25,7 @@ type Issue struct {
 	Assignee    string     `json:"assignee"`
 	Labels      []string   `json:"labels"`
 	Deps        []string   `json:"deps"`
+	CreatedAt   string     `json:"created_at,omitempty"`
 	Parent      string     `json:"parent,omitempty"`
 	Links       [][]string `json:"links,omitempty"`
 	Notes       string     `json:"notes,omitempty"`
@@ -590,6 +591,7 @@ func main() {
 			Status:    "open",
 			Labels:    labels,
 			Deps:      []string{},
+			CreatedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
 		}
 		if parentVal, ok := optMaybe(args, "--parent"); ok && parentVal != "" {
 			issue.Parent = parentVal

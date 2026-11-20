@@ -860,6 +860,9 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
                 parsed = json.loads(raw)
             except json.JSONDecodeError:
                 parsed = raw
+        for row in parsed if isinstance(parsed, list) else [parsed]:
+            if isinstance(row, dict):
+                row.pop("created_at", None)  # wall-clock stamp, differs between two runs
         results.append((r.returncode, parsed))
     return results
 
@@ -867,6 +870,8 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
 def _db_snapshot(beads_dir: Path) -> tuple[dict, list[str]]:
     """Return (parsed db.json, insertion-order key list of 'i')."""
     db = json.loads((beads_dir / "db.json").read_text(encoding="utf-8"))
+    for issue in db["i"].values():
+        issue.pop("created_at", None)  # wall-clock stamp, differs between two runs
     return db, list(db["i"].keys())
 
 
