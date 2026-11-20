@@ -441,6 +441,15 @@ KEYS: tuple[Key, ...] = (
         since="0.19.0",
     ),
     Key(
+        "repos.*.gate_trend_pct",
+        "gate",
+        help=(
+            "Also file gate debt when the median rose more than this percent over the "
+            "previous window; unset disables."
+        ),
+        since="0.69.0",
+    ),
+    Key(
         "repos.*.gate_debt_role",
         "policy",
         default="test",

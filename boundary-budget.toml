@@ -242,12 +242,6 @@ reason = "recorded at ratchet start (debt-boundary-detector); reduce through the
 
 [[allow]]
 module = "beads_orch.app.debt"
-owner = "beads_orch.platform.journal"
-names = ["_budget_pick"]
-reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
-
-[[allow]]
-module = "beads_orch.app.debt"
 owner = "beads_orch.platform.statelock"
 names = ["_read_state_doc", "_rewrite_state"]
 reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"

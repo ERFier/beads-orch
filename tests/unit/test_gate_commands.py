@@ -90,6 +90,22 @@ def test_req748_standalone_scope_command(monkeypatch, repo_cfg, scope, want):
     assert gates.selected_cmd({}, "r", True, scope=scope) == want
 
 
+@pytest.mark.parametrize("blank", ["", " ", "\t\n"])
+@pytest.mark.parametrize(
+    ("scope", "key"),
+    [("standalone", "standalone_test_command"), ("integration", "integration_test_command")],
+)
+def test_req748_blank_scope_command_is_unset(monkeypatch, blank, scope, key):
+    from beads_orch.app import gate as gates
+    from beads_orch.platform.config import C
+
+    cfg = {"test_command": "pytest", key: blank}
+    monkeypatch.setattr(C, "repos", {"r": cfg}, raising=False)
+    assert gates.selected_cmd({}, "r", True, scope=scope) == "pytest"
+    cfg[key] = "pytest -k fast"
+    assert gates.selected_cmd({}, "r", True, scope=scope) == "pytest -k fast"
+
+
 def test_req748_standalone_scope_env():
     from beads_orch.adapters import gate as gate_adapter
 

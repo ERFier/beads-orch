@@ -51,6 +51,22 @@ def test_req749_off_without_the_standalone_command(repos):
     assert state == {} and basegate.due_dbs() == []
 
 
+@pytest.mark.req("REQ-749")
+@pytest.mark.parametrize("blank", ["", " ", "\t\n"])
+def test_req749_off_with_a_blank_standalone_command(repos, blank):
+    repos["standalone_test_command"] = blank
+    repos["base_gate_every"] = 3
+    state: dict = {}
+    for n in range(5):
+        basegate.count(state, "db", f"t{n}")
+    basegate.reset(state, "db", "abc")
+    assert state == {} and basegate.due_dbs() == []
+    state = {"base_gate": {"db": {"count": 2, "since": ["a", "b"], "commits": ["", "c1"]}}}
+    before = json.dumps(state, sort_keys=True)
+    assert basegate.drop_unreachable(state, "db", lambda c: False) == []
+    assert json.dumps(state, sort_keys=True) == before
+
+
 def _block(desc):
     """The JSON of the one fenced block of a bug description (REQ-95 (k))."""
     lines = desc.split("\n")
