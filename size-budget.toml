@@ -55,7 +55,7 @@ reason = "recorded at ratchet start (debt-size-detector); reduce through the siz
 
 [files."src/beads_orch/platform/config.py"]
 lines = 1814
-reason = "beads-orch-bdpnz.9 (REQ-751) key checks sit in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742) sits beside _check_flaky_debt; beads-orch-x7qd5.6 adds the gate_trend_pct check beside the gate-target keys; reduce through the size-debt candidate"
+reason = "beads-orch-bdpnz.9 (REQ-751) key checks in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742); x7qd5.6 gate_trend_pct check; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1499
