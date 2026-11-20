@@ -92,6 +92,7 @@ from .recovery import (
     _interrupted_tickets,
     _orphaned_in_progress,
     _progress_mark,
+    _recover_restarts,
     _recover_review,
     _unchanged,
 )
@@ -307,6 +308,8 @@ def run(once=False, max_tickets=None):
             drain()
             if restarts:
                 release = _exec_restart(s, restarts.pop(0), release, lambda: stop_requested[0])
+                # the exec returned (stop or failure): recover every other collected restart too
+                _recover_restarts(s, restarts, lambda: stop_requested[0])
                 restarts.clear()
 
         serial_waiting = [False]

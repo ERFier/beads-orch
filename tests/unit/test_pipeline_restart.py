@@ -797,3 +797,15 @@ def test_a_restart_published_between_two_steps_runs_no_follow_on_step(env, monke
     monkeypatch.setattr(pipeline, "_step_once", step)
     s, e, r = tick(env, ["other", "other"], name="x", change="x")
     assert calls == ["step"] and r is None
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize("stopped", [True, False])
+def test_every_collected_restart_is_recovered_when_the_exec_returns(lp, monkeypatch, stopped):
+    loop, calls = lp
+    monkeypatch.setattr(
+        loop.pipeline, "restart_cancelled", lambda s, db, *k: calls.append(("cancel", db))
+    )
+    restarts = [pipeline.Restart(["py"], "a"), pipeline.Restart(["py"], "b")]
+    recovery._recover_restarts({}, restarts, lambda: stopped)
+    assert calls == [("cancel" if stopped else "fail", "a"), ("cancel" if stopped else "fail", "b")]
