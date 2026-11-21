@@ -7,8 +7,13 @@ appends a line to a counter file (outside the worktree) per run.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
 import pytest
 
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy
@@ -55,6 +60,41 @@ def test_req46_d_check_part_of_the_command_changes_the_fingerprint(cfg):
 
 
 # ------------------------------------------------------------------ REQ-46 (c)
+
+
+@pytest.mark.req("REQ-169")
+def test_req169_d_attempt_pass_is_reused_by_attempt_only(cfg, monkeypatch):
+    # In-process: the tree, the head and the command run are stubbed (the unit tier starts no process).
+    journal = []
+    runs = []
+    monkeypatch.setattr(gates, "log", lambda *a, **k: None)
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: journal.append(f))
+    monkeypatch.setattr(gate_adapter, "gate_tree", lambda path: "T")
+    monkeypatch.setattr(
+        gate_adapter, "head", lambda path, rev="HEAD": "T" if "tree" in rev else "H"
+    )
+    monkeypatch.setattr(gate_adapter, "gate_files", lambda *a, **k: SimpleNamespace(report=None))
+    monkeypatch.setattr(gate_adapter, "remove_gate_files", lambda files: None)
+    monkeypatch.setattr(gate_adapter, "safe", lambda fn: None)
+    monkeypatch.setattr(gate_adapter, "stage_backends", lambda db, stage: ["shell"])
+
+    def execute(db, cmd, path, report, **k):
+        runs.append(cmd)
+        now = datetime.now(UTC)
+        report(gate_adapter.GateRun(False, cmd, now, now, 0.0, "passed", False))
+        return [True, "", "code", None]
+
+    monkeypatch.setattr(gate_adapter, "execute", execute)
+    cfg["test_command"] = "pytest"
+    ticket = {"id": "t", "description": "TEST: pytest"}
+    st = {}
+    assert gates.run_gate("db", ticket, "/tmp/wt", st=st)[0]
+    assert gates.run_gate("db", ticket, "/tmp/wt", st=st)[0]  # second attempt on T: reused
+    assert len(runs) == 1
+    assert journal[-1]["outcome"] == "reused" and journal[-1]["scope"] == "attempt"
+    assert gates.run_gate("db", ticket, "/tmp/wt", merge=True, st=st, scope="full")[0]
+    assert len(runs) == 2  # the full merge gate runs the command again
+    assert journal[-1]["outcome"] == "passed" and journal[-1]["scope"] == "full"
 
 
 # ------------------------------------------------------------------ REQ-47 (a)-(g)

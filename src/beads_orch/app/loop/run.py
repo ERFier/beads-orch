@@ -45,6 +45,7 @@ from ...store.state import (
 )
 from .. import (
     archreview,
+    basegate,
     pool,
     specs,
 )
@@ -471,6 +472,8 @@ def run(once=False, max_tickets=None):
                                     log(f"merge {db} -> {target}: queue job waits, {why}")
                             else:
                                 merge_refused.pop((db, target), None)
+                        if basegate.due_dbs():  # a job: a full gate must not stall the loop
+                            offer("merge", {"base-gate"}, lambda job, s=s: basegate.run_due(s))
                     pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     app_debt.run_pass(s)
                     archreview.file_reviews(s)

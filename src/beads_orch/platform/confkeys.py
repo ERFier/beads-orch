@@ -373,6 +373,19 @@ KEYS: tuple[Key, ...] = (
         since="0.19.0",
     ),
     Key(
+        "repos.*.standalone_test_command",
+        "gate",
+        help="Gate for a ticket that needs no merged base; probed by doctor --gate.",
+        since="0.66.0",
+    ),
+    Key(
+        "repos.*.base_gate_every",
+        "gate",
+        default=10,
+        help="Run the full base gate every Nth merge.",
+        since="0.66.0",
+    ),
+    Key(
         "repos.*.gate_setup",
         "gate",
         default="",

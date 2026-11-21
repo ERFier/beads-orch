@@ -41,8 +41,8 @@ from ...platform.util import git, log
 from ...store.runs import migrate_unreleased
 from ...store.runs import stored as run_stored
 from ...store.state import save_state
+from .. import basegate, pool
 from .. import gate as gates
-from .. import pool
 from ..gitops import (
     release_movable,
 )
@@ -208,9 +208,19 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             notify_event("release-started", text, db=db, subject=db)
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the release
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
+        try:
+            tested = vcs(db).head(at=path)
+        except Exception as ex:  # noqa: BLE001 - the reset never stops the release
+            tested = None
+            log(f"pipeline {db}: tested commit not read: {type(ex).__name__}: {ex}")
         ok, why, out = gates.release_gate(db, path, f"release-{version}")
         if not ok:
             return _fail(why, out)
+        if tested:
+            try:
+                basegate.reset_covered_saved(db, tested)
+            except Exception as ex:  # noqa: BLE001 - the reset never stops the release
+                log(f"pipeline {db}: base gate count not reset: {type(ex).__name__}: {ex}")
         date = datetime.now(UTC).strftime("%Y-%m-%d")
         cmd = f"towncrier build --yes --version {version} --date {date}"
         start = datetime.now(UTC)
