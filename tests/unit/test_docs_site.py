@@ -24,6 +24,12 @@ CAPTIONS = [
 ]
 
 
+# Pages deliberately outside the navigation, exempt by exact path only.
+ORPHAN_STUBS = {
+    "docs/security/security-requirements.md": "legacy pointer to the register, beads-orch-npu8o.13"
+}
+
+
 def load_conf() -> dict[str, Any]:
     return runpy.run_path(str(ROOT / "docs" / "conf.py"))
 
@@ -116,9 +122,6 @@ def uncovered(files: list[str], trees: list[dict[str, Any]], root: Path = ROOT) 
     missing = []
     for rel in files:
         doc = rel.removesuffix(".md")
-        path = root / rel
-        if path.is_file() and path.read_text(encoding="utf-8").startswith("---\norphan: true\n"):
-            continue  # an orphan page is deliberately outside the navigation
         if doc not in docnames and not matches(doc, globs):
             missing.append(rel)
     return missing
@@ -294,8 +297,14 @@ def test_req306_navigation(tmp_path: Path) -> None:
     conf = load_conf()
     trees = parse_toctrees((ROOT / "docs" / "index.md").read_text())
     assert [t["caption"] for t in trees] == CAPTIONS
-    assert uncovered(included_files(conf), trees) == []
+    assert uncovered([f for f in included_files(conf) if f not in ORPHAN_STUBS], trees) == []
     assert uncovered(["docs/new.md"], trees) == ["docs/new.md"]
+    # The exemption is still needed and correct: each stub exists, is an orphan, is unreachable.
+    for stub in ORPHAN_STUBS:
+        assert (ROOT / stub).read_text(encoding="utf-8").startswith("---\norphan: true\n")
+        assert uncovered([stub], trees) == [stub]
+    # Another orphan page is still reported.
+    assert uncovered(["docs/new-orphan.md"], trees) == ["docs/new-orphan.md"]
     # A requirement file outside the register's glob is still reported.
     stray = "docs/security/other/REQ-1.md"
     assert uncovered([stray], trees) == [stray]
@@ -334,7 +343,7 @@ def test_req306_guide_page_in_navigation() -> None:
     assert uncovered(["docs/guide/how/gate-debt.md"], trees) == []
     only_how = [t for t in trees if t["caption"] != "How orch works"]
     assert uncovered(["docs/guide/how/gate-debt.md"], only_how) == ["docs/guide/how/gate-debt.md"]
-    assert uncovered(included_files(load_conf()), trees) == []
+    assert uncovered([f for f in included_files(load_conf()) if f not in ORPHAN_STUBS], trees) == []
 
 
 def test_req306_ideas_link_adrs() -> None:
