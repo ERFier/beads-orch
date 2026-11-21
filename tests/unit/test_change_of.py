@@ -430,3 +430,75 @@ def test_reconcile_adopts_label_only_member_but_not_the_changes_own_tickets(monk
     assert "db-78" in record(s).tickets
     assert not {"db-79", "db-80", "db-81"} & set(record(s).tickets)
     assert gitops.ticket_base("db", row, s) == "feature/x"
+
+
+def test_prefix_inferred_open_member_is_added_to_the_record(monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    s = state()
+    row = {"id": "db-1.9", "parent": "db-1"}
+    assert gitops.change_of("db", "db-1.9", s) is not None  # inferred from the epic prefix
+    assert "db-1.9" not in record(s).tickets
+    gitops.adopt_member("db", row, s)
+    assert "db-1.9" in record(s).tickets
+    own = {"id": "db-1.10", "parent": "db-1", "labels": ["role:plan"]}
+    gitops.adopt_member("db", own, s)
+    assert "db-1.10" not in record(s).tickets
+
+
+def test_queued_merge_of_a_label_only_member_goes_to_the_integration_branch(monkeypatch):
+    from beads_orch.app import merge as app_merge
+
+    s = state()
+    row = {"id": "db-77", "labels": ["change:x"]}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: row if tid == "db-77" else {"id": tid})
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "ticket_repo", lambda s: type("R", (), {"ticket": lambda *a: None})()
+    )
+    seen = []
+    monkeypatch.setattr(
+        app_merge,
+        "merge_ticket",
+        lambda db, tid, s, target, **kw: seen.append(target) or (True, "", ""),
+    )
+    gitops.do_merge("db", "db-77", s, "develop")
+    assert seen == ["feature/x"]
+
+
+def test_undispatched_label_only_member_holds_completion_and_joins_the_review(monkeypatch):
+    s = {
+        "specs": {
+            "db:openspec/changes/x": {
+                "integration": True,
+                "integration_branch": "feature/x",
+                "epic": "e",
+                "format": "speckit",
+                "tickets": {"t1": []},
+            }
+        },
+        "tickets": {},
+    }
+    row = {"id": "db-90", "labels": ["change:x"]}
+    closed = {"t1"}
+    fired = []
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid in closed)
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda *a: [])
+    monkeypatch.setattr("beads_orch.app.specs.pool.slot0_leased", lambda: False)
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [row])
+    monkeypatch.setattr(gitops, "finish_closed_replans", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.specs.changeflow.fire",
+        lambda s, ref, ev, flags=(): fired.append((ev, flags, dict(record(s_, KEY).tickets))),
+    )
+    s_ = s
+    from beads_orch.app import specs
+
+    specs.sync_specs(s)
+    assert "db-90" in record(s).tickets and fired == []  # held while the member is open
+    closed.add("db-90")
+    specs.sync_specs(s)
+    assert [f[0] for f in fired] == ["tickets-done"]
+    assert "db-90" in fired[0][2]

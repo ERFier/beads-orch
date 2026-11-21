@@ -690,7 +690,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         target = base_of(db)
     elif target is None:
         target = ticket_base(db, i, s)
-    elif i.get("parent"):
+    else:  # a parent or a `change:` label may have been added after the merge was queued
         now = ticket_base(db, i, s)  # a queued target may be stale after a reparent
         if target != now and now != base_of(db):
             # never loosen to the base branch here: that skips the integration approval rules
@@ -1797,8 +1797,11 @@ def adopt_member(
     if rec.blocked:
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is blocked")
     same = recorded is not None and recorded.key == rec.key
-    if same:
-        return recorded, None
+    if recorded is not None and same:
+        if tid in recorded.tickets or _orch_own(i, s) or tid == rec.epic:
+            return recorded, None
+        # matched by id prefix only: record it, so completion and the security review see it
+        return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
     if recorded is not None:
         _apply(
             s,
