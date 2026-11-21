@@ -1323,10 +1323,8 @@ def restart_block_reason() -> str | None:
     """Why no job starts: a restart-self waits for the exec; None when none does."""
     with _agent_lock:
         if _restart_pending:
-            keys = sorted(_restart_pending, key=lambda x: (x[0], x[1].prefix))
-            return "restart-self pending in pipeline " + ", ".join(
-                f"{d} {k.prefix}" for d, k in keys
-            )
+            keys = sorted((d, k.prefix) for d, k in _restart_pending)
+            return "restart-self pending in pipeline " + ", ".join(f"{d} {k}" for d, k in keys)
     return None
 
 
@@ -1335,17 +1333,11 @@ def _publish_restart(db: str, kind: Kind) -> None:
     with _agent_lock:
         first = (db, kind) not in _restart_pending
         _restart_pending.add((db, kind))
-    if not first:
-        return
-    me = pool.current_job_id()
-    others = [j for j in pool.running_jobs() if j.id != me]
-    if others:
-        n = len(others)
+    others = [j for j in pool.running_jobs() if j.id != pool.current_job_id()]
+    if first and others:
         names = ", ".join(f"{j.kind} {j.tid or j.db}" for j in others)
-        log(
-            f"{kind.prefix} {db}: restart-self: waiting for {n} running job"
-            f"{'s' if n != 1 else ''} ({names})"
-        )
+        s = "s" if len(others) != 1 else ""
+        log(f"{kind.prefix} {db}: restart-self: waiting for {len(others)} running job{s} ({names})")
 
 
 def _restart_unpend(db: str, kind: Kind) -> None:
@@ -1646,13 +1638,8 @@ def note_start(s) -> None:
 
 def restart_pending(s) -> list[tuple[Kind, str, RestartMark]]:
     """The repos whose run waits for a restart: (kind, repo, the mark), for `orch status`."""
-    out: list[tuple[Kind, str, RestartMark]] = []
-    for kind in KINDS:
-        for db in run_dbs(s, kind.unit):
-            rec = _run(s, db, kind)
-            if rec.restart is not None:
-                out.append((kind, db, rec.restart))
-    return out
+    runs = [(k, db, _run(s, db, k)) for k in KINDS for db in run_dbs(s, k.unit)]
+    return [(k, db, r.restart) for k, db, r in runs if r.restart is not None]
 
 
 def restart_pending_text(db: str, mark: RestartMark, installed: str) -> str:
