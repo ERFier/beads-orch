@@ -21,7 +21,7 @@ orch keeps one registry of debt detectors and one path that files their tickets.
 
 ## What you can decide
 
-- There is no key: the framework is on. Each detector's own keys stay as they are: `gate_target_s`, `test_budget_s` and `flaky_debt_threshold`.
+- There is no key: the framework is on. Each detector's own keys stay as they are: `gate_target_s`, `gate_trend_pct`, `test_budget_s` and `flaky_debt_threshold`.
 - With `[general] journal = false` no detector runs.
 
 ## Details

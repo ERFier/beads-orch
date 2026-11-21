@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 
 import pytest
 
-from beads_orch.services.debt import Detector, Finding, alone, candidate_text, plan, utilisation
+from beads_orch.services.debt import (
+    Detector,
+    Finding,
+    alone,
+    candidate_text,
+    plan,
+    trend,
+    utilisation,
+)
 
 
 def _finding(key: str, rank: float) -> Finding:
@@ -186,3 +195,57 @@ def test_req715_test_debt_candidate_keeps_hostile_values_in_the_fence():
     assert "\r" not in text and "\x00" not in text
     block = text.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
     assert json.loads(block) == data
+
+
+def _durations(*values: float) -> list[dict]:
+    return [{"duration_s": v} for v in values]
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_trend_rise():
+    previous = _durations(440, 460, 470)
+    newest = _durations(600, 700, 740)
+    assert trend(previous, newest) == {
+        "previous_median_s": 460,
+        "median_s": 700,
+        "rise_pct": 52,
+        "window": 3,
+    }
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_trend_fall_is_negative():
+    result = trend(_durations(700, 740, 600), _durations(440, 460, 470))
+    assert result is not None and result["rise_pct"] == -34
+    assert result["previous_median_s"] == 700 and result["median_s"] == 460
+
+
+@pytest.mark.req("REQ-752")
+@pytest.mark.parametrize(
+    ("previous", "newest"),
+    [
+        (_durations(0, 0, 0), _durations(1, 2, 3)),
+        ([], _durations(1, 2, 3)),
+        (_durations(1, 2, 3), []),
+        (_durations(1, 2), _durations(1, 2, 3)),
+    ],
+)
+def test_req752_trend_none_when_a_window_is_unusable(previous, newest):
+    assert trend(previous, newest) is None
+
+
+@pytest.mark.req("REQ-752")
+def test_req752_trend_extreme_finite_durations_do_not_overflow():
+    # a float sum or a float ratio would overflow here; the exact medians and rise do not
+    result = trend(_durations(1e-308), _durations(1e308))
+    assert result is not None
+    assert result["previous_median_s"] == 0 and result["median_s"] == int(1e308)
+    expected = round((Fraction(1e308) - Fraction(1e-308)) / Fraction(1e-308) * 100)
+    assert result["rise_pct"] == expected and result["window"] == 1
+    big = 1.7e308
+    assert trend(_durations(big, big), _durations(big, big)) == {
+        "previous_median_s": int(big),
+        "median_s": int(big),
+        "rise_pct": 0,
+        "window": 2,
+    }
