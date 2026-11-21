@@ -8,6 +8,7 @@ A ticket its change cannot take is held: one question, needs-human, no worktree,
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 from tests.e2e.test_flow_change_integration import (
@@ -81,6 +82,25 @@ def _foreign_branch(ws, branch):
     _git(ws, "branch", branch, sha)
 
 
+def _record_starts(ws):
+    """Make the fake agent record the HEAD of its worktree when it starts, before any merge
+    preparation can move the branch: one `<branch>.head` file per ticket branch."""
+    heads = ws.root / "starts"
+    heads.mkdir(exist_ok=True)
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    probe = f"git rev-parse HEAD >> {heads}/$(git rev-parse --abbrev-ref HEAD | tr / _).head; "
+    assert "exec agent -p" in text
+    path.write_text(text.replace("exec agent -p", probe + "exec agent -p"), encoding="utf-8")
+    _git(ws, "commit", "-qam", "Record starts", repo="sys")
+
+
+def _start_of(ws, branch) -> str:
+    """The commit the ticket's worktree was at when its agent first ran."""
+    heads = ws.root / "starts" / (branch.replace("/", "_") + ".head")
+    return heads.read_text(encoding="utf-8").split()[0]
+
+
 def _is_ancestor(ws, older, newer) -> bool:
     return (
         subprocess.run(
@@ -122,6 +142,7 @@ def _no_branch(ws, tid):
 def test_reparented_ticket_is_based_on_the_integration_tip_and_merges_there(workspace):
     ws = workspace()
     _configure(ws)
+    _record_starts(ws)
     _plan(ws)
     tip = _advance_integration_branch(ws)
     develop = _rev(ws, "develop")
@@ -132,7 +153,10 @@ def test_reparented_ticket_is_based_on_the_integration_tip_and_merges_there(work
     assert tid in _state(ws)["specs"][KEY]["tickets"]
     branch = _branch_of(ws, tid)
     merge = _merge_of(ws, branch, BRANCH)
-    assert _is_ancestor(ws, tip, f"{merge}^2")  # the ticket branch started from the tip
+    assert _is_ancestor(ws, tip, f"{merge}^2")  # the ticket branch contains the tip
+    start = _start_of(ws, branch)  # dispatch, before the merge preparation synchronized anything
+    assert _is_ancestor(ws, tip, start)
+    assert start != develop
     assert _rev(ws, "develop") == develop  # the change merges later, not the member
 
 
@@ -180,8 +204,13 @@ def test_recorded_member_of_a_blocked_change_is_held_once_across_passes(workspac
 
 
 def _second_change(ws):
-    """A second integration change: its epic ticket and a record copied from the first."""
+    """A second integration change: its epic ticket, a record copied from the first, and its
+    branch one commit ahead of develop. Returns (epic, tip of the second branch)."""
     epic = ws.bd(REPO, "create", "Change second-change", "-t", "epic")["id"]
+    tree = _git(ws, "rev-parse", "develop^{tree}")
+    who = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+    tip = _git(ws, *who, "commit-tree", tree, "-p", "develop", "-m", "Second tip")
+    _git(ws, "branch", SECOND_BRANCH, tip)
 
     def edit(state):
         rec = dict(state["specs"][KEY])
@@ -197,16 +226,17 @@ def _second_change(ws):
         state["specs"][SECOND] = rec
 
     _edit_state(ws, edit)
-    return epic
+    return epic, tip
 
 
 def test_ticket_with_old_epic_prefix_reparented_under_another_change_uses_that_change(workspace):
     ws = workspace()
     _configure(ws)
+    _record_starts(ws)
     _plan(ws)
     ws.orch("run", "--once", "--max", "1")  # the plan ticket runs and files the member tickets
     old = change_epic(ws)
-    second = _second_change(ws)
+    second, second_tip = _second_change(ws)
     tid = _standalone(ws, parent=old)
     assert tid.startswith(old + ".")  # the id prefix names the first change's epic
     ws.bd(REPO, "update", tid, "--parent", second)
@@ -216,28 +246,68 @@ def test_ticket_with_old_epic_prefix_reparented_under_another_change_uses_that_c
     assert tid in specs[SECOND]["tickets"]
     assert tid not in specs[KEY]["tickets"]
     branch = _branch_of(ws, tid)
+    start = _start_of(ws, branch)  # at dispatch: the second change's tip, not develop or the first
+    assert _is_ancestor(ws, second_tip, start)
+    assert start != develop
     _merge_of(ws, branch, SECOND_BRANCH)
-    assert f"Merge branch '{branch}'" not in _git(ws, "log", "--format=%s", BRANCH)
+    first_log = (
+        _git(ws, "log", "--format=%s", BRANCH) if _git(ws, "branch", "--list", BRANCH) else ""
+    )
+    assert f"Merge branch '{branch}'" not in first_log  # the first change got nothing
     assert _rev(ws, "develop") == develop
 
 
-def test_ticket_queued_for_develop_and_reparented_merges_into_the_integration_branch(workspace):
+STALE_HOOK = """\
+import os, subprocess
+from beads_orch.app import gitops
+
+_real = gitops.do_merge
+
+
+def do_merge(db, tid, s, target=None, **k):
+    spec = os.environ.pop("ORCH_TEST_REPARENT", "")
+    if spec and spec.split(":")[0] == tid and target == "develop":
+        _, epic, beads = spec.split(":", 2)
+        env = os.environ | {"BEADS_DIR": beads}
+        subprocess.run(
+            ["bd", "update", tid, "--parent", epic], env=env, check=True, capture_output=True
+        )
+        open(os.environ["ORCH_TEST_REPARENT_MARK"], "w").close()
+    return _real(db, tid, s, target, **k)
+
+
+gitops.do_merge = do_merge
+"""
+
+
+def test_queued_merge_with_a_stale_develop_target_merges_into_the_integration_branch(
+    workspace, tmp_path, monkeypatch
+):
     ws = workspace()
     _configure(ws)
     _plan(ws)
     _advance_integration_branch(ws)  # the integration branch exists, as after the first member
     tid = _standalone(ws)
     develop = _rev(ws, "develop")
-    for _ in range(30):  # approval is required on develop: the ticket waits there, ready to merge
+    for _ in range(30):  # approval is required on develop: the ticket waits there
         ws.orch("run", "--once", "--max", "1")
         if "ready-to-merge" in ws.issues(REPO)[tid]["labels"]:
             break
     else:
         raise AssertionError(f"{tid} never waited for its merge")
     branch = _branch_of(ws, tid)
-    assert _rev(ws, "develop") == develop
-    ws.bd(REPO, "update", tid, "--parent", change_epic(ws))  # its queued target is now stale
+    ws.orch("approve", tid)  # the merge queue now holds target=develop for it
+    hook = tmp_path / "stale-hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(STALE_HOOK, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", f"{hook}{os.pathsep}{os.environ['PYTHONPATH']}")
+    mark = tmp_path / "reparented"
+    monkeypatch.setenv("ORCH_TEST_REPARENT_MARK", str(mark))
+    beads = str(ws.root / REPO / ".beads")
+    # the ticket moves under the change after the queue took target=develop, before do_merge
+    monkeypatch.setenv("ORCH_TEST_REPARENT", f"{tid}:{change_epic(ws)}:{beads}")
     _run_until_closed(ws, tid)
+    assert mark.exists()  # the reparent happened inside do_merge(target="develop")
     _merge_of(ws, branch, BRANCH)
     assert tid in _state(ws)["specs"][KEY]["tickets"]
     assert f"Merge branch '{branch}'" not in _git(ws, "log", "--format=%s", "develop")
