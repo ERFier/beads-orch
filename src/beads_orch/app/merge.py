@@ -72,7 +72,7 @@ def _ticket_spec(
     if resolution and member:
         kind = MergeKind.RESOLUTION
     gate_scope = "integration" if member else "full"
-    if kind is MergeKind.TICKET_INTO_BASE:
+    if kind is MergeKind.TICKET_INTO_BASE and not resolution:  # REQ-748: resolutions stay full
         standalone = getattr(C, "repos", {}).get(db, {}).get("standalone_test_command")
         if isinstance(standalone, str) and standalone.strip():
             gate_scope = "standalone"

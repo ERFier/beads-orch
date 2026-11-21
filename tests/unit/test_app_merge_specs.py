@@ -367,15 +367,7 @@ def test_req748_whitespace_only_standalone_command_is_unset(stub, monkeypatch):
 @pytest.mark.req("REQ-748")
 @pytest.mark.parametrize(
     "target",
-    [
-        "feature/c",
-        pytest.param(
-            "develop",
-            marks=pytest.mark.xfail(
-                strict=True, reason="beads-orch-ny7u1: base-target resolution gets standalone"
-            ),
-        ),
-    ],
+    ["feature/c", "develop"],
 )
 def test_req748_resolution_ticket_never_gets_standalone(stub, monkeypatch, target):
     _standalone(monkeypatch)
@@ -383,6 +375,7 @@ def test_req748_resolution_ticket_never_gets_standalone(stub, monkeypatch, targe
         DB, {}, target, "fix/t-2", None, f"{DB}:openspec/changes/c",
         decided=None, approved=False, resolution=True,
     )  # fmt: skip
-    assert spec.gate_scope != "standalone"
     if target == "feature/c":
         assert spec.kind is MergeKind.RESOLUTION and spec.gate_scope == "integration"
+    else:
+        assert (spec.kind, spec.gate_scope) == (MergeKind.TICKET_INTO_BASE, "full")
