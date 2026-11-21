@@ -1,1 +1,0 @@
-When two pipelines request a restart in the same pass and the restart does not happen (a stop request, or `exec` fails), both runs are now recovered together instead of one being held and the other cancelled.
