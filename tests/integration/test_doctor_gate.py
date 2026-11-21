@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import os
-import tempfile
-from pathlib import Path
-from types import SimpleNamespace
+import subprocess
 from unittest.mock import Mock
 
 import pytest
 
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.git import vcs
 from beads_orch.app import doctor
 from beads_orch.app.doctor import make_context
 from beads_orch.platform.config import C
@@ -78,20 +77,9 @@ def test_req324_doctor_never_runs_rule_command(app, tmp_path, monkeypatch, comma
     probe = Mock(wraps=gate_adapter.probe_gate)
     monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     monkeypatch.chdir(tmp_path)
-    probe_dirs: list[str] = []
-    found_in_probe_dir: list[str] = []
-
-    class Watched(tempfile.TemporaryDirectory):  # type: ignore[type-arg]
-        def __exit__(self, *exc):
-            probe_dirs.append(self.name)
-            found_in_probe_dir.extend(str(p) for p in Path(self.name).rglob("pwned"))
-            return super().__exit__(*exc)
-
-    monkeypatch.setattr(doctor, "tempfile", SimpleNamespace(TemporaryDirectory=Watched))
     _gate(test_command="true", gate_rules=[{"name": "docs", "command": command}])
+    probe_dirs = {call.args[1] for call in probe.call_args_list}
     assert len(probe_dirs) == 1
-    assert {call.args[1] for call in probe.call_args_list} == set(probe_dirs)
-    assert found_in_probe_dir == []
     scripts = [call.args[2] for call in probe.call_args_list]
     expected = ["command -v true >/dev/null"]
     if program is not None:
@@ -137,3 +125,47 @@ def test_req170_g_doctor_probe_sees_no_gate_variable(app, tmp_path):
     (line,) = _gate(test_command="ls -q", gate_setup=setup)
     assert line.status == "ok"
     assert out.read_text().strip() == "[][][]"
+
+
+def test_gate_setup_runs_in_checkout_of_base_branch(app):
+    (line,) = _gate(test_command="ls -q", gate_setup="ls; test -f orch.toml")
+    assert (line.status, line.message) == ("ok", "ls found")
+
+
+def test_gate_setup_failure_shows_bounded_cleaned_output_tail_and_directory(app):
+    setup = (
+        "for i in 1 2 3 4 5 6 7 8; do echo early-line-$i; done; "
+        "echo \"mid $(printf 'x%.0s' $(seq 1 250))\"; "
+        "printf 'ctl\\033[31mred\\n'; echo final-line; false"
+    )
+    (line,) = _gate(test_command="ls -q", gate_setup=setup)
+    assert line.status == "fail"
+    assert line.message.startswith("gate_setup failed (exit 1): ")
+    assert "final-line" in line.message
+    assert "early-line" not in line.message
+    assert "\x1b" not in line.message
+    assert len(line.message) <= len("gate_setup failed (exit 1): ") + 200
+    assert line.hint.startswith("gate_setup ran in ")
+    assert "_probe-" in line.hint
+
+
+def test_overlapping_probe_checkouts_do_not_remove_each_other(app):
+    port = vcs("app")
+    with port.detached("develop", unique=True) as first:
+        with port.detached("develop", unique=True) as second:
+            assert first != second
+            assert (first / "orch.toml").exists()
+        assert not second.exists()
+        assert (first / "orch.toml").exists()
+    assert not first.exists()
+
+
+def test_failed_probe_checkout_leaves_no_directory(app):
+    port = vcs("app")
+    with port.detached("develop", unique=True) as ok:
+        parent = ok.parent
+    before = set(parent.iterdir())
+    with pytest.raises(subprocess.CalledProcessError):
+        with port.detached("no-such-branch", unique=True):
+            pass
+    assert set(parent.iterdir()) == before

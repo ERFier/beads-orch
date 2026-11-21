@@ -52,6 +52,7 @@ from ..gitops import (
     route_merge_failure,
     ticket_base,
 )
+from ..pipeline import run as pipeline
 from .common import _MERGE_BLOCKED
 
 
@@ -126,8 +127,20 @@ def _sync_review_requests(s) -> bool:
     return changed
 
 
+def _is_closed(db, tid) -> bool:
+    """True when the unit is closed, which a merge does; an unreadable unit is not closed."""
+    try:
+        return issue(db, tid).get("status") == "closed"
+    except Exception:  # noqa: BLE001 - the cleanup must never stop the loop
+        return False
+
+
 def _clean_approvals(s, db, rows):
-    """Drop the approvals of db that are malformed or whose unit is no longer ready to merge."""
+    """Drop the approvals of db that are malformed or whose unit is no longer ready to merge.
+
+    A closed unit (merged or closed by hand) gets a neutral line: its approval is only stale,
+    not removed because of a failure. REQ-185 (c) still wants a line for it.
+    """
     ids = {x["id"] for x in rows}
     approvals = s["approvals"]
     for k in [k for k in approvals if k.startswith(f"{db}:")]:
@@ -137,7 +150,10 @@ def _clean_approvals(s, db, rows):
             log(f"{one_line(tid, 80)}: approval removed, malformed entry")
         elif tid not in ids:
             del approvals[k]
-            log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
+            if _is_closed(db, tid):
+                log(f"{one_line(tid, 80)}: stale approval dropped, unit is closed")
+            else:
+                log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
 
 
 def _merge_blocked(db: str, i: dict) -> bool:
@@ -164,7 +180,10 @@ def _merge_approved(s, db, x, e, tried):
         return
     target = ticket_base(db, x, s)
     tried.add(tid)
-    with _merging(s, tid):
+    with _merging(s, tid) as admitted:
+        if not admitted:
+            tried.discard(tid)
+            return
         ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
     approvals = s["approvals"]
     k = key(db, tid)
@@ -241,15 +260,23 @@ def _expedite_first(s, db: str, rows: list[dict]) -> list[dict]:
 
 @contextmanager
 def _merging(s, tid: str):
-    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021)."""
+    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021).
+
+    Yields whether the row may start: the check and the entry (the row counts as started) happen
+    under the lock a restart-self publishes under, so no row starts after the publication.
+    """
     job_id = current_job.get()
     run = runs(s).get(job_id) if job_id else None
-    if run is not None:
-        run["merging"] = tid
-        run["step"] = "merge"
-        save_state(s)
+    with pipeline.job_start() as admitted:
+        if not admitted:
+            yield False
+            return
+        if run is not None:
+            run["merging"] = tid
+            run["step"] = "merge"
+            save_state(s)
     try:
-        yield
+        yield True
     finally:
         if run is not None:
             run["merging"] = None
@@ -260,18 +287,24 @@ def _merging(s, tid: str):
 def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
     """Merge the approved units of one target queue, then those the approval mode allows."""
     tried: set[str] = set()
+    taken = 0  # rows of this queue handled
     if isinstance(s.get("approvals"), dict):
         # Read the approvals first: the marker saves during a merge adopt later ones, and a unit
         # approved while the queue merges waits for the next merge job (ADR-0052 fairness).
         approved = [(x, approval_of(s, db, x["id"])) for x in rows]
         for x, e in approved:
             if e is not None:
+                if pipeline.restart_block_reason():
+                    return
+                taken += 1
                 _merge_approved(s, db, x, e, tried)
     mode = approval.mode(db)
     for x in rows:
         tid = x["id"]
         if tid in tried:
             continue
+        if pipeline.restart_block_reason():
+            return
         if approval.forced(s, db, tid):
             continue
         on_base = target == base_of(db)
@@ -291,7 +324,10 @@ def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
             held, decision = hold_for_approval(db, i, s, sticky=True)
             if held:
                 continue
-        with _merging(s, tid):
+        taken += 1
+        with _merging(s, tid) as admitted:
+            if not admitted:
+                return
             if decision is not None:
                 ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
             else:

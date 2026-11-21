@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from types import SimpleNamespace
 
@@ -211,11 +212,18 @@ def test_req751_valid_values_load_and_unset_keys_stay_unset(tmp_path):
 def test_req751_doctor_gate_probes_standalone_test_command(monkeypatch):
     probed: list[str] = []
 
-    def probe(db, tmp, script, timeout):
+    def probe(db, tmp, script, timeout, out):
         probed.append(script)
         return 1, False
 
+    class _Vcs:
+        @contextlib.contextmanager
+        def detached(self, base, unique=False):
+            yield "/tmp/detached"
+
     monkeypatch.setattr(doctor.gate_adapter, "probe_gate", probe)
+    monkeypatch.setattr(doctor, "base_of", lambda db: "main")
+    monkeypatch.setattr(doctor, "vcs", lambda db: _Vcs())
     cfg = SimpleNamespace(
         repos={"sys": {"standalone_test_command": "no-such-prog-x -q"}},
         general={},

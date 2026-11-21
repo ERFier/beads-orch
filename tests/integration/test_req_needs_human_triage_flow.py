@@ -316,7 +316,7 @@ def record_needs_human(*args, **kw):
 
 
 @pytest.mark.req("REQ-281")
-def test_req281_d_escalation_reason_is_one_clean_line_of_200_characters(env, tmp_path):
+def test_req281_d_escalation_keeps_the_full_reason_and_logs_200_characters(env, tmp_path):
     ws = env
     events = tmp_path / "needs-human"
     spy = ws.sys / "plugins" / "spy.py"
@@ -331,15 +331,18 @@ def test_req281_d_escalation_reason_is_one_clean_line_of_200_characters(env, tmp
     logged = [x for x in out.splitlines() if "needs human" in x and "triage: bad" in x]
     escalated = [x for x in out.splitlines() if "triage escalated to the human: bad" in x]
     assert len(logged) == len(escalated) == 1
-    for surface, marker in (
-        (event["why"], "triage: "),
-        (text, "triage: "),
-        (logged[0], "triage: "),
-        (escalated[0], "to the human: "),
-    ):
+    full = "bad?[2J" + "x" * 300 + " second"  # the whole triage reason, one line, no controls
+    multi = "bad?[2J" + "x" * 300 + "\nsecond"  # the stored text keeps the line break
+    assert event["why"].split("triage: ", 1)[1] == full
+    assert text.split("triage: ", 1)[1] == full[:200]  # the notification is capped
+    (row,) = ws.bd(DB, "show", tid)
+    comments = [c["text"] for c in row.get("comments", [])]
+    assert comments == [f"Needs human: {event['why'].split('; triage: ')[0]}; triage: {multi}"]
+    triaged = ws.orch("questions", "--triaged")
+    assert "escalated to the human: bad?[2J" + "x" * 300 + "\n    second" in triaged
+    for surface, marker in ((logged[0], "triage: "), (escalated[0], "to the human: ")):
         reason = surface.split(marker, 1)[1]
-        assert reason.startswith("bad") and len(reason) == 200, surface
-        assert reason.isprintable() and "second" not in reason, surface
+        assert reason == full[:200] and reason.isprintable(), surface
     for surface in (event["why"], text, out):
         assert "\x1b" not in surface and "\r" not in surface
     assert "\n" not in text and "\n" not in event["why"]

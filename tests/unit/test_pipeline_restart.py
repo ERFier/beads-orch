@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from beads_orch import __version__
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
@@ -103,7 +104,11 @@ def test_a_b_restart_advances_saves_and_returns_the_fixed_argv(env, monkeypatch)
         and e["state"] == "running"
         and e["since"] == LATER.isoformat(timespec="seconds")
     )
-    assert e["restart"] == {"from_pid": os.getpid(), "at": "2026-10-19T12:05:00+00:00"}
+    assert e["restart"] == {
+        "from_pid": os.getpid(),
+        "at": "2026-10-19T12:05:00+00:00",
+        "version": __version__,
+    }
     assert [(j["step"], j["outcome"]) for j in env.journal] == [("restart-self", "restart")]
     assert "--config=/tmp/x" not in r.argv
 
@@ -612,3 +617,195 @@ def test_req272_restart_waits_for_two_running_tickets(two_slots, monkeypatch, tm
     assert execs == [["a-1", "a-2"]]  # once, after both ended
     assert runs == ["a-1", "a-2"]
     assert not [x for x in threading.enumerate() if x.name.startswith("orch-job-")]
+
+
+# ---------------------------------------------------------------- no job starts while pending
+
+
+KEY = ("sys", pipeline.CHANGE)
+
+
+def _fake_jobs(monkeypatch, *jobs):
+    monkeypatch.setattr(loop.pool, "_pool", SimpleNamespace(running=lambda: list(jobs), current=1))
+    monkeypatch.setattr(loop.pool, "current_job_id", lambda: "me", raising=True)
+    monkeypatch.setattr(pipeline.pool, "current_job_id", lambda: "me")
+
+
+def _job(id, kind, db=None, tid=None):
+    return SimpleNamespace(id=id, kind=kind, db=db, tid=tid)
+
+
+@pytest.mark.req("REQ-154")
+def test_a_restart_tick_sets_the_flag_and_logs_the_wait_once(env, monkeypatch):
+    _fake_jobs(
+        monkeypatch,
+        _job("me", "pipeline", "sys"),
+        _job("1", "merge", "sys"),
+        _job("2", "ticket", "sys", "t-4"),
+    )
+    assert pipeline.restart_block_reason() is None
+    _, _, r = tick(env, ["restart-self", "other"], name="x", change="x")
+    assert isinstance(r, pipeline.Restart)
+    assert KEY in pipeline._restart_pending
+    assert pipeline.restart_block_reason() == "restart-self pending in pipeline sys pipeline"
+    pipeline._publish_restart("sys", pipeline.CHANGE)  # a second tick of the same restart
+    waits = [x for x in env.logs if "restart-self: waiting" in x]
+    assert waits == [
+        "pipeline sys: restart-self: waiting for 2 running jobs (merge sys, ticket t-4)"
+    ]
+
+
+@pytest.mark.req("REQ-154")
+def test_the_wait_line_is_silent_without_another_job_and_singular_for_one(env, monkeypatch):
+    pipeline._publish_restart("sys", pipeline.CHANGE)
+    assert not [x for x in env.logs if "waiting" in x]
+    pipeline._restart_pending.clear()
+    _fake_jobs(monkeypatch, _job("me", "pipeline"), _job("1", "summary", "sys", "t-1"))
+    pipeline._publish_restart("sys", pipeline.CHANGE)
+    assert [x for x in env.logs if "waiting" in x] == [
+        "pipeline sys: restart-self: waiting for 1 running job (summary t-1)"
+    ]
+
+
+@pytest.mark.req("REQ-154")
+def test_job_start_and_agent_start_refuse_while_the_restart_is_pending(env):
+    with pipeline.job_start() as ok:
+        assert ok
+    with pipeline.agent_start() as ok:
+        assert ok
+    pipeline._restart_pending.add(KEY)
+    with pipeline.job_start() as ok:
+        assert not ok
+    with pipeline.agent_start() as ok:
+        assert not ok
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize("how", ["cancelled", "failed"])
+def test_cancel_and_failure_of_the_restart_clear_the_flag(env, how):
+    env.cfg["steps"] = ["restart-self", "other"]
+    e = {"v": 1, "run": "r", "steps": ["restart-self", "other"], "index": 1, "state": "running"}
+    e["restart"] = {"from_pid": 1, "at": NOW.isoformat()}
+    s = {"pipeline": {"sys": e}}
+    pipeline._restart_pending.add(KEY)
+    if how == "cancelled":
+        pipeline.restart_cancelled(s, "sys")
+    else:
+        pipeline.restart_failed(s, "sys", OSError("nope"))
+    assert pipeline.restart_block_reason() is None
+
+
+@pytest.mark.req("REQ-154")
+def test_a_record_with_a_restart_mark_runs_no_step(env):
+    s, e, r = tick(
+        env,
+        ["restart-self", "other"],
+        index=1,
+        restart={"from_pid": 1, "at": NOW.isoformat()},
+    )
+    assert r is None
+    assert e["index"] == 1 and not env.journal
+
+
+@pytest.mark.req("REQ-154")
+def test_a_restart_published_during_the_first_merge_leaves_the_second_row(monkeypatch):
+    from beads_orch.app import approval
+    from beads_orch.app.loop import merges
+
+    merged: list[str] = []
+
+    def do_merge(db, tid, s, target, **kw):
+        merged.append(tid)
+        pipeline._restart_pending.add(KEY)  # the pipeline job publishes while this merge runs
+        return True, "", None
+
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+    monkeypatch.setattr(merges, "base_of", lambda db: "main")
+    monkeypatch.setattr(merges, "issue", lambda db, tid: {"id": tid, "labels": []})
+    monkeypatch.setattr(merges, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(merges, "do_merge", do_merge)
+    rows = [{"id": "a-1"}, {"id": "a-2"}]
+    merges._merge_queue({}, "a", "main", rows)
+    assert merged == ["a-1"]  # a-2 stays ready-to-merge for the restarted process
+
+
+@pytest.mark.req("REQ-154")
+def test_a_restart_published_before_the_first_row_takes_no_row(monkeypatch):
+    from beads_orch.app import approval
+    from beads_orch.app.loop import merges
+
+    merged: list[str] = []
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+    monkeypatch.setattr(merges, "base_of", lambda db: "main")
+    monkeypatch.setattr(merges, "issue", lambda db, tid: {"id": tid, "labels": []})
+    monkeypatch.setattr(merges, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(merges, "do_merge", lambda db, tid, *a, **kw: merged.append(tid))
+    pipeline._restart_pending.add(KEY)  # another job published before this queue took a row
+    merges._merge_queue({}, "a", "main", [{"id": "a-1"}])
+    assert merged == []
+
+
+@pytest.mark.req("REQ-154")
+def test_a_pending_restart_of_the_release_kind_stops_the_change_step(env):
+    pipeline._restart_pending.add(("sys", pipeline.RELEASE))  # published by a concurrent job
+    s, e, r = tick(env, ["other"], name="x", change="x")
+    assert r is None
+    assert e["index"] == 0 and not env.journal
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_restart_published_after_the_early_check_starts_no_row(monkeypatch, approved):
+    from beads_orch.app import approval
+    from beads_orch.app.loop import merges
+
+    merged: list[str] = []
+
+    def issue(db, tid):  # runs after the early check, before the row is admitted
+        pipeline._restart_pending.add(KEY)
+        return {"id": tid, "labels": []}
+
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+    monkeypatch.setattr(merges, "approval_of", lambda s, db, tid: {"tip": "t", "by": "me"})
+    monkeypatch.setattr(merges, "base_of", lambda db: "main")
+    monkeypatch.setattr(merges, "ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr(merges, "issue", issue)
+    monkeypatch.setattr(merges, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(merges, "do_merge", lambda db, tid, *a, **kw: merged.append(tid))
+    s: dict = {"approvals": {}} if approved else {}
+    merges._merge_queue(s, "a", "main", [{"id": "a-1"}])
+    assert merged == []
+
+
+@pytest.mark.req("REQ-154")
+def test_a_restart_published_between_two_steps_runs_no_follow_on_step(env, monkeypatch):
+    calls: list[str] = []
+    real = pipeline._step_once
+
+    def step(*a, **kw):
+        calls.append("step")
+        out = real(*a, **kw)
+        pipeline._restart_pending.add(("sys", pipeline.RELEASE))  # a release job publishes now
+        return out
+
+    monkeypatch.setattr(pipeline, "_step_once", step)
+    s, e, r = tick(env, ["other", "other"], name="x", change="x")
+    assert calls == ["step"] and r is None
+
+
+@pytest.mark.req("REQ-154")
+@pytest.mark.parametrize("stopped", [True, False])
+def test_every_collected_restart_is_recovered_when_the_exec_returns(lp, monkeypatch, stopped):
+    loop, calls = lp
+    monkeypatch.setattr(
+        loop.pipeline, "restart_cancelled", lambda s, db, *k: calls.append(("cancel", db))
+    )
+    restarts = [pipeline.Restart(["py"], "a"), pipeline.Restart(["py"], "b")]
+    recovery.recover_restarts({}, restarts, lambda: stopped)
+    assert calls == [("cancel" if stopped else "fail", "a"), ("cancel" if stopped else "fail", "b")]
