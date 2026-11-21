@@ -230,7 +230,7 @@ def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypat
     ws.orch("run", "--once")
     (qid,) = [i for i, x in ws.issues(DB).items() if "question" in x["labels"]]
     (question,) = [a for a in _question_creates(log) if any(asker in x for x in a)]
-    assert "--no-inherit-labels" not in question
+    assert "--no-inherit-labels" in question
     if epic:
         assert question[question.index("--parent") + 1] == epic
     else:
