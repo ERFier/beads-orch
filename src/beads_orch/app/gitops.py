@@ -680,7 +680,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     i = issue(db, tid)
     ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     ce = change_epic(db, tid, s)
-    if ce is None and isinstance(i, dict):  # before any target is used: a held ticket never merges
+    if (
+        ce is None and isinstance(i, dict) and i.get("id")
+    ):  # before any target is used: a held ticket never merges
         problem = adopt_member(db, i, s, hold=True)[1]
         if problem is not None:
             return False, f"{tid} is held: {problem}", "change"
@@ -1646,8 +1648,11 @@ def held_change(db: str, tid: str, s: dict, row: dict | None = None) -> ChangeUn
     """The record when `tid` is a member of a change in conflict or blocked, or when its change
     cannot take it (adopt_member: one question, needs-human); the resolution ticket, its review
     and a question blocking it are never held (ADR-0038)."""
-    if row is None:
-        row = issue(db, tid)
+    if row is None and any(r.integration for r in change_repo(s).changes(db)):
+        try:
+            row = issue(db, tid)
+        except Exception:  # noqa: BLE001 - bd down: the recorded membership alone decides
+            row = None
     if isinstance(row, dict) and (row.get("parent") or labels(row)):
         rec, problem = adopt_member(db, row, s, hold=True)
         if problem is not None and rec is not None:
@@ -1787,7 +1792,10 @@ def adopt_member(
         if problem is None:
             return recorded, None
         return _held_problem(db, i, s, hold, None, problem)
-    if rec.done:
+    if rec.done and not (
+        tid in rec.tickets
+        or (rec.epic and (root_of(tid) == rec.epic or tid.startswith(rec.epic + ".")))
+    ):  # a member of an ended record by id stays a plain ticket (REQ-106)
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is finished")
     if rec.blocked:
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is blocked")
@@ -1838,7 +1846,7 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     if adopt_member(db, i, s, hold=True)[1] is not None:
         return None  # the change cannot take it: held for a human, no worktree, no agent
-    if held_change(db, tid, s, i) is not None:
+    if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)
     if found is None:
