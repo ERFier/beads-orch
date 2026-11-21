@@ -412,20 +412,12 @@ def test_parent_id_with_a_dash_prefix_is_not_shown(monkeypatch):
     assert gitops._parent_chain("db", {"id": "db-5", "parent": "--all"}, {"db-1"}) == ([], False)
 
 
-@pytest.mark.parametrize("rec", [{"done": True}, {"blocked": "why"}])
-def test_stale_integration_target_never_merges_into_the_base(monkeypatch, rec):
-    from beads_orch.app import merge as app_merge
-
-    s = state(**rec)
-    row = {"id": "db-1.1"}
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: row)
-    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(
-        gitops, "ticket_repo", lambda s: type("R", (), {"ticket": lambda *a: None})()
-    )
-    seen = []
-    monkeypatch.setattr(
-        app_merge, "merge_ticket", lambda db, tid, s, target, **kw: seen.append(target)
-    )
-    ok, why, kind = gitops.do_merge("db", "db-1.1", s, "feature/x")
-    assert (ok, kind) == (False, "moved") and seen == []
+def test_label_only_ticket_is_not_reconciled_but_ticket_base_adopts_it(monkeypatch):
+    s = state()
+    row = {"id": "db-78", "labels": ["change:x"]}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [row])
+    gitops.reconcile_members("db", s)
+    assert "db-78" not in record(s).tickets
+    assert gitops.ticket_base("db", row, s) == "feature/x"
+    assert "db-78" in record(s).tickets

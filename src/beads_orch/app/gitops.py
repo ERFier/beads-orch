@@ -661,21 +661,6 @@ def decided_tip(s: dict, db: str, tid: str) -> str:
     return tip if isinstance(tip, str) else ""
 
 
-def _current_target(db: str, i: dict, s: dict, target: str | None) -> tuple[str, str | None]:
-    """(branch, reason): where a queued merge of ticket row `i` goes now. The reason is set when
-    the merge must be decided again: the change cannot take the ticket, or the target moved
-    from an integration branch to the base branch (the approval rules differ there)."""
-    _rec, problem = adopt_member(db, i, s)
-    if problem:
-        return "", problem
-    now = ticket_base(db, i, s)
-    # base -> integration only loosens nothing (the queue applied the stricter base rules);
-    # integration -> base would skip the approval rules, so decide again
-    if target is not None and target != now and now == base_of(db):
-        return now, f"merge target changed from {target} to {now}"
-    return now, None
-
-
 def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: bool = False):
     """Bring the branch up to date, re-run the gate, merge it into the base branch.
 
@@ -697,15 +682,14 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     ce = change_epic(db, tid, s)
     if ce is not None:
         target = base_of(db)
-    elif isinstance(i, dict):
-        current, again = _current_target(db, i, s, target)
-        if again is not None:
-            return False, f"{tid}: {again}; deciding again", "moved"
-        if target is not None and target != current:
-            log(f"{tid}: merge target {target} replaced by {current} (current change membership)")
-        target = current
     elif target is None:
         target = ticket_base(db, i, s)
+    elif i.get("parent"):
+        now = ticket_base(db, i, s)  # a queued target may be stale after a reparent
+        if target != now and now != base_of(db):
+            # never loosen to the base branch here: that skips the integration approval rules
+            log(f"{tid}: merge target {target} replaced by {now} (current change membership)")
+            target = now
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     if ce is not None:
@@ -1692,7 +1676,9 @@ def _parent_chain(db: str, i: dict, stop: set[str]) -> tuple[list[str], bool]:
     return chain, False
 
 
-def _target_change(db: str, i: dict, s: dict) -> tuple[ChangeUnit | None, str | None]:
+def _target_change(
+    db: str, i: dict, s: dict, *, by_label: bool = True
+) -> tuple[ChangeUnit | None, str | None]:
     """The record a ticket points at, in any state, and why that cannot be told (else None).
 
     The nearest bd parent that is a change epic wins; the record named by a `change:` label
@@ -1708,7 +1694,7 @@ def _target_change(db: str, i: dict, s: dict) -> tuple[ChangeUnit | None, str | 
         for rec in records:
             if chain and rec.epic == chain[-1]:
                 return rec, None
-    label = label_value(i, "change:")
+    label = label_value(i, "change:") if by_label else None
     if label is not None:
         named = [r for r in records if PurePosixPath(r.ref.key).name == label]
         return next((r for r in named if not r.done), named[0] if named else None), None
@@ -1716,7 +1702,7 @@ def _target_change(db: str, i: dict, s: dict) -> tuple[ChangeUnit | None, str | 
 
 
 def adopt_member(
-    db: str, i: dict, s: dict, *, hold: bool = False
+    db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True
 ) -> tuple[ChangeUnit | None, str | None]:
     """Make a ticket moved under a change epic (or labelled `change:<name>`) a member.
 
@@ -1724,12 +1710,12 @@ def adopt_member(
     id prefix or descendant match. An open, unblocked target other than today's record takes the
     ticket into its `tickets` and the old record drops it. Returns (record, problem): `problem`
     names why the change cannot take the ticket (finished, blocked, unresolvable chain); nothing
-    changes then. `hold` is accepted and ignored here."""
+    changes then. `hold` is accepted and ignored here. `by_label` false ignores the label."""
     tid = i["id"]
-    recorded = change_of(db, tid, s, held=True)
     if i.get("parent") is None and not labels(i):
-        return recorded, None
-    rec, problem = _target_change(db, i, s)
+        return change_of(db, tid, s), None
+    recorded = change_of(db, tid, s, held=True)
+    rec, problem = _target_change(db, i, s, by_label=by_label)
     if rec is None:
         return (None, problem) if problem else (recorded, None)
     if rec.done:
@@ -1749,13 +1735,19 @@ def adopt_member(
 
 
 def reconcile_members(db: str, s: dict) -> None:
-    """Adopt every open ticket moved under a change epic or labelled `change:<name>` into the
-    change record, before the change's open tickets and security review are collected."""
+    """Adopt every open ticket whose parent chain reaches a change epic into the change record
+    (never by label alone: REQ-248 f), before the change's open tickets and security review
+    are collected."""
     if not any(r.integration and not r.done for r in change_repo(s).changes(db)):
         return
-    for i in open_issues(db):
-        if isinstance(i.get("id"), str) and (i.get("parent") or labels(i)):
-            adopt_member(db, i, s)
+    try:
+        rows = open_issues(db)
+    except Exception as e:  # noqa: BLE001 - a bd failure must not stop the spec sync
+        log(f"{db}: change membership not reconciled: {type(e).__name__}")
+        return
+    for i in rows:
+        if isinstance(i.get("id"), str) and i.get("parent"):
+            adopt_member(db, i, s, by_label=False)
 
 
 def ticket_base(db: str, i: dict, s: dict) -> str:
