@@ -1,0 +1,1 @@
+A limit-stop triage that escalates to the human now keeps its whole reason, with the options the human must choose between, in a needs-human comment on the ticket and in the answer shown by `orch questions --triaged`; only the one-line log is still cut.

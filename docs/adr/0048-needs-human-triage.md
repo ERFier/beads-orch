@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-27 · Candidate `beads-orch-pphu` · Spec `openspec/changes/needs-human-triage` · Amends ADR-0037 Decision 8 (part 4 of `beads-orch-q28q`, split out there, is now decided) · Builds on ADR-0037 (question triage: `question_triage`, `triage_question`, the answer role's escalation path, the audit in `orch status` and `orch questions --triaged`), ADR-0033 (third-question replan routing, `question_total`), ADR-0015 (answer runs), ADR-0022 (run journal), ADR-0044 (functional rules go to OpenSpec specs; Decision 5) and ADR-0047 (format)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0184](0184-limit-stop-escalation-keeps-full-reason.md).
+
 ## Context
 
 - **A limit stop always waits for the human, even when an agent could clear it.** When a ticket's role has no further `escalate_to` (or the replan limit is reached), orch sets `needs-human` after `[general] max_attempts` failed attempts (red gates included) or after more than `max_review_rounds` review rounds (`kinds.escalate`). The human then reads the findings or the history and decides. On 2026-10-27, this repo's `state.json` held 9 tickets whose counter stood at such a limit: 5 by review rounds (`beads-orch-jhao`, `tygv.13`, `xygf`, `jnlm.7`, `jnlm.9`) and 4 by failed attempts (`beads-orch-93n`, `782.77`, `ygok`, `wcsz.25`).
