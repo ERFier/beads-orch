@@ -10,7 +10,7 @@ ADRs that change it. Since [ADR-0174](0174-adr-threshold.md) every ADR names wha
 changes in its `Amends:` and `Supersedes:` lines; the links of older ADRs come from
 the review of 2026-11-12.
 
-145 ADRs: 53 accepted, 87 amended, 1 superseded, 4 withdrawn.
+146 ADRs: 53 accepted, 88 amended, 1 superseded, 4 withdrawn.
 
 | ADR | Title | Status | Changed by |
 | --- | --- | --- | --- |
