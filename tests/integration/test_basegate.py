@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import basegate, gitops
 from beads_orch.app.gitops import C
 from beads_orch.platform import journal
@@ -248,6 +249,50 @@ def test_req749_the_changed_baseline_is_the_last_commit_even_after_a_failure(bg)
         merge_ticket(bg, f"t{n}", "develop")
     basegate.run_due()
     assert seen == [first]
+
+
+def _run_with_last(bg, commit):
+    """One `_run_one` with `commit` as the stored baseline: (changed_base, changed paths)."""
+    seen = []
+    real = gate_adapter.gate_files
+
+    def spy(*a, **kw):
+        f = real(*a, **kw)
+        data = Path(f.changed).read_bytes() if f.changed else b""
+        seen.append((kw["changed_base"], data))
+        return f
+
+    bg.monkeypatch.setattr(gate_adapter, "gate_files", spy)
+    state = {"base_gate": {"db": {"last": {"commit": commit}}}}
+    basegate._run_one(state, "db")
+    return seen
+
+
+@pytest.mark.req("REQ-170")
+def test_req170_a_stored_baseline_that_is_no_object_id_is_not_used_as_a_git_argument(bg):
+    [(base, data)] = _run_with_last(bg, "--output=pwned")
+    assert base is None and data == b"*\0"  # as for a first run
+    assert not list(bg.repo.rglob("pwned*"))
+    assert [x for x in bg.logs if "not an object id" in x and "--output" not in x]
+
+
+@pytest.mark.req("REQ-170")
+def test_req170_a_valid_stored_baseline_gives_the_changed_paths_file(bg):
+    old = g(bg.repo, "rev-parse", "develop")
+    g(bg.repo, "checkout", "-q", "develop")
+    (bg.repo / "newfile.py").write_text("x\n")
+    g(bg.repo, "add", "newfile.py")
+    g(bg.repo, "commit", "-qm", "later")
+    g(bg.repo, "checkout", "-q", "human")
+    assert len(old) == 40
+    assert _run_with_last(bg, old) == [(old, b"newfile.py\0")]
+
+
+@pytest.mark.req("REQ-170")
+def test_req170_a_64_hex_object_id_is_accepted(bg):
+    oid = "a" * 64
+    [(base, _)] = _run_with_last(bg, oid)
+    assert base == oid
 
 
 HOSTILE_BASE = "feat/$(touch${IFS}pwned);`touch${IFS}pwned2`"

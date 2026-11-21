@@ -124,7 +124,15 @@ def changed_paths(
         return None
     try:
         r = sh(
-            ["git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"]
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--end-of-options",
+            ]
             + ([changed_base, "HEAD"] if direct else [f"{changed_base}...HEAD"])
             + ["--"],
             cwd=path,
