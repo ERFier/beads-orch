@@ -1,3 +1,0 @@
-A pending `restart-self` now says so: the pipeline logs once what the restart waits for, and `orch status` shows `<db>: restart pending since <time>, running <old>, installed <new>`.
-While a restart is pending no job of any kind starts, a merge queue stops before its next row, and a refused ticket is logged as `dispatch: a ticket not started: restart-self pending ...` instead of `starting work again`.
-The steps after `restart-self` run only in the restarted process, and a restart collected while other jobs still run (in the final drain, at idle, or with `max_parallel = 1`) runs before the loop waits again or exits.
