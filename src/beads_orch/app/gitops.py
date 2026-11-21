@@ -55,6 +55,7 @@ from ..adapters.git.ops import (
     remove_worktree,
     replanned_refs,
     throwaway_clone,
+    update_checkout,
     wt_path,
 )
 from ..adapters.notify import event as notify_event
@@ -1682,8 +1683,8 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
                 if not ok:
                     log(f"{tid}: {branch} is merging; base merge left to its merges")
                 return _worktree_of(s, db, i, branch)
-    if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
-        if not ensure_integration(db, found, s):
+    if found is not None and resolution_of(db, tid, s) is None:
+        if not wt_path(db, tid).exists() and not ensure_integration(db, found, s):
             return None
         found = _current(s, found)
         branch = ticket_base(db, i, s)
@@ -1691,7 +1692,17 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
             if ok and sync_integration(db, found, s)[0] in ("conflict", "retry"):
                 return None
         if not ok:
-            log(f"{tid}: {branch} is merging; base merge left to its merges")
+            log(f"{tid}: {branch} is merging; dispatch deferred until the base is synced")
+            return None
+        path, br = _worktree_of(s, db, i, branch)
+        why = update_checkout(path, f"refs/heads/{branch}")
+        if why:
+            log(
+                f"{tid}: rerun deferred, worktree {path} not updated from {branch} ({why}); "
+                "its work is kept: commit or discard it, or remove the worktree, then rerun"
+            )
+            return None
+        return path, br
     return _worktree_of(s, db, i, ticket_base(db, i, s))
 
 
