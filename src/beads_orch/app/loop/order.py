@@ -210,9 +210,9 @@ def dispatchable(
     def awaiting_answer() -> set[str]:
         """Tickets of *db* with an unanswered question record (read once per call)."""
         if not asking:
-            asking.append(
-                {q.blocks for q in question_repo().questions(db) if not q.answer and q.blocks}
-            )
+            # a bare Config without a data dir (unit stubs) has no question folder to read
+            records = question_repo().questions(db) if getattr(C, "qdir", None) else ()
+            asking.append({q.blocks for q in records if not q.answer and q.blocks})
         return asking[0]
 
     def fresh_ready() -> set[str]:
