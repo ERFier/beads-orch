@@ -19,6 +19,7 @@ Every pass of `orch run`, before a job starts. A start that has to wait gives it
 - The run journal records each admission wait.
 - A gate that waits behind a waiting release gate shows `waiting for release gate`.
 - A start with no estimate of its own uses an estimate of the same work or type in the repo, and the waiting line names it, for example `memory: need 625 MB (estimate from review runs of any tool), …`.
+- A pipeline command step (`command:<name>`) is the exception: without past runs of its own it is admitted at a fixed 256 MB and 0.5 core, never at the gate estimate, so a short install is not held behind gate load.
 
 ## What you can decide
 
