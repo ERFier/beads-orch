@@ -76,6 +76,41 @@ def test_req266_other_keys_ignored(tmp_path):
     assert platform_estimates.estimate(lines, "merge", "app", "codex")[2] == "type"
 
 
+@pytest.mark.parametrize(
+    ("with_history", "want"), [(True, (250.0, 0.625)), (False, (256.0, 0.5))], ids=["own", "none"]
+)
+def test_command_step_never_uses_the_gate_estimate(
+    tmp_path, monkeypatch, harness, with_history, want
+):
+    """A command step (stage pipeline) has its own estimate, else a small fixed need; gates
+    busy on a loaded host do not hold it (beads-orch-mt45p)."""
+    gates = [_gate(stage="merge", peak_rss_mb=3000, cpu_s=25, duration_s=10)]
+    own = [_gate(stage="pipeline", peak_rss_mb=200, cpu_s=4, duration_s=8)]
+    lines = journal.read(_write(tmp_path, gates))
+    assert platform_estimates.estimate(lines, "pipeline", "app", "") == (None, None, "")
+    lines = journal.read(_write(tmp_path, gates + own))
+    assert platform_estimates.estimate(lines, "pipeline", "app", "") == (250, 0.625, "")
+
+    monkeypatch.setattr(pool, "_admission", object())
+    history = _write(tmp_path, gates + (own if with_history else []))
+    monkeypatch.setattr(journal, "path", lambda: history)
+    monkeypatch.setattr(pool, "_estimates", platform_estimates.Estimates(history))
+    need = pool.pool_need("pipeline", "app", "", gate=True)
+    assert (need.mem_mb, need.cores) == want
+    gate_need = pool.pool_need("merge", "app", "", gate=True)
+    assert gate_need.cores == 3.125
+
+    h = harness(cpu_target=90, max_gates=3)
+    h.reading = pool.Readings(1800, 0, 7.5, 10)
+    with h.adm.admit(_need(cores=3.0), "A: merge gate"):
+        entered, _ = h.start(need, "app: command:install gate")
+        assert entered.wait(5), h.logs
+        assert h.logs == []
+        waits, _ = h.start(_need(cores=gate_need.cores), "B: gate with the gate estimate")
+        h.waiting()
+        assert not waits.is_set()
+
+
 def test_req266_no_history(tmp_path):
     path = _write(
         tmp_path, [{"type": "agent", "repo": "app", "kind": "implement", "tool": "codex"}]
@@ -315,7 +350,7 @@ def test_req267_platform_without_readings(harness):
 
 @pytest.mark.parametrize("load, running", [(10.5, 1), (0, 10.5)])
 def test_req267_cpu_check(harness, load, running):
-    h = harness(cpu_target=90)
+    h = harness(cpu_target=90, max_gates=3)
     h.reading = pool.Readings(None, None, load, 12)
     with h.adm.admit(_need(cores=running, gate=False), "A: agent run"):
         entered, _ = h.start(_need())
@@ -368,7 +403,7 @@ def test_req355_unset_keeps_cpu_target(harness):
     h.reading = pool.Readings(None, None, 3.5, 6)
     with h.adm.admit(_need(cores=3.5), "A: merge gate"):
         entered, _ = h.start(_need(cores=1), "B: attempt gate")
-        assert entered.wait(5)
+        assert entered.wait(5), h.logs
         assert h.logs == []
 
 
@@ -389,7 +424,7 @@ def test_req355_agent_never_reads_gate_key(harness):
     h.reading = pool.Readings(None, None, 1, 12)
     with h.adm.admit(_need(cores=1), "A: merge gate"):
         entered, _ = h.start(_need(cores=1, gate=False), "B: agent run")
-        assert entered.wait(5)
+        assert entered.wait(5), h.logs
         assert h.logs == []
         h.reading = pool.Readings(None, None, 12, 12)
         refused, _ = h.start(_need(cores=1, gate=False), "C: agent run")
@@ -403,7 +438,7 @@ def test_req355_only_gate_key_without_load_average(harness):
     h.reading = pool.Readings(None, None, None, 12)
     with h.adm.admit(_need(cores=3, gate=False), "A: agent run"):
         entered, _ = h.start(_need(cores=3), "B: attempt gate")
-        assert entered.wait(5)
+        assert entered.wait(5), h.logs
         assert h.logs == []
 
 
@@ -1325,7 +1360,7 @@ def test_req551_memory_reason_names_source(harness, source, gate, text):
 
 
 def test_req551_cpu_reason_names_source(harness):
-    h = harness(cpu_target=90)
+    h = harness(cpu_target=90, max_gates=3)
     h.reading = pool.Readings(None, None, 10.5, 12)
     with h.adm.admit(_need(cores=1, gate=False), "A: agent run"):
         entered, _ = h.start(_noted("type", gate=True, cores=3.0))
@@ -1342,7 +1377,7 @@ def test_req551_admitted_fallback_logs_nothing(harness):
     h = harness(memory_reserve_mb=512)
     with h.adm.admit(_need(mem=1000, gate=False), "A: agent run"):
         entered, _ = h.start(_noted("work", mem=100))
-        assert entered.wait(5)
+        assert entered.wait(5), h.logs
         assert h.logs == []
 
 
