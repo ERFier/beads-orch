@@ -1,0 +1,1 @@
+Escalating a question whose answer ticket still carries role labels now removes every `role:*` label from that ticket before it is reopened with `answer:human`. If the ticket cannot be read, a label cannot be removed or the ticket is missing, the escalation fails with an error and changes nothing, so it can be retried and a reopened question never keeps a working role.
