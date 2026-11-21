@@ -116,6 +116,9 @@ def uncovered(files: list[str], trees: list[dict[str, Any]], root: Path = ROOT) 
     missing = []
     for rel in files:
         doc = rel.removesuffix(".md")
+        path = root / rel
+        if path.is_file() and path.read_text(encoding="utf-8").startswith("---\norphan: true\n"):
+            continue  # an orphan page is deliberately outside the navigation
         if doc not in docnames and not matches(doc, globs):
             missing.append(rel)
     return missing

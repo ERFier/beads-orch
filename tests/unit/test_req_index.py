@@ -79,6 +79,23 @@ def test_req_index_resolves_in_this_repo():
     }
     risks = (root / "docs/security/risk-register.md").read_text(encoding="utf-8")
     assert itemdocs.check(itemdocs.REQ, items, register.splitlines(), risks) == []
+    lines = {m[0]: m[1:] for m in re.findall(REGISTER_PATTERN, register, re.M)}
+    # Duplicate rows: REQ-110 keeps one file, REQ-116 and REQ-134 are merged into it.
+    assert "REQ-110.md" in files
+    for rid in ("REQ-116", "REQ-134"):
+        assert lines[rid][0] == "merged"
+        assert lines[rid][1].startswith("into REQ-110, case (")
+        assert f"{rid}.md" not in files
+    # Former functional rows live in specs; no file is left for them.
+    assert lines["REQ-91"][0] == "spec" and lines["REQ-91"][1].startswith("agent-strategies:")
+    assert lines["REQ-254"][0] == "spec" and lines["REQ-254"][1].startswith("test-harness:")
+    # Functional rows keep a file that names the ticket moving them; CLI rules map to specs.
+    functional = [rid for rid, (kind, _) in lines.items() if kind == "functional"]
+    assert functional
+    for rid in functional:
+        text = (folder / f"{rid}.md").read_text("utf-8")
+        assert re.search(r"^- Moving: beads-orch-\w+", text, re.M), rid
+    assert lines["REQ-208"][0] == "spec" and lines["REQ-208"][1].startswith("agent-prompt-rules:")
 
 
 def test_spec_dirs_include_open_changes(tmp_path):
