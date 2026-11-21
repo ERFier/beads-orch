@@ -222,8 +222,10 @@ def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypat
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
-    args = ["-l", "role:impl-simple", "-d", "FAKE_ASK: human\nTEST: true"]
-    epic = ws.bd(DB, "create", "Epic", "-t", "epic")["id"] if below_epic else None
+    args = ["-l", "role:impl-simple", "-d", "FAKE_ASK: opus\nFAKE_ANSWER_ESCALATE\nTEST: true"]
+    epic = None
+    if below_epic:
+        epic = ws.bd(DB, "create", "Epic", "-t", "epic", "-l", "role:impl-complex")["id"]
     if epic:
         args += ["--parent", epic]
     asker = ws.bd(DB, "create", "Ask thing", "-t", "task", *args)["id"]
@@ -236,6 +238,12 @@ def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypat
     else:
         assert "--parent" not in question
     assert not qid.startswith(asker + ".")
+    ws.orch("run", "--once")  # triage escalates to the human
+    assert sorted(ws.issues(DB)[qid]["labels"]) == ["answer:human", "question"]
+    out = ws.orch("run", "--once")  # the escalated question is not dispatched as work
+    after = ws.issues(DB)
+    assert after[qid]["status"] == "open" and f"{qid}.1" not in after
+    assert f"{qid}:" not in out
 
 
 def test_req249_approved_review_closes_before_the_merge(workspace, tmp_path, monkeypatch):
