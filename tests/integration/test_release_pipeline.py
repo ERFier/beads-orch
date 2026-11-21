@@ -274,7 +274,8 @@ def test_req512_release_of_merged_fragments(env):
     assert isinstance(restart, pipeline.Restart) and restart.kind is pipeline.RELEASE
     assert git(env.repo, "remote") == "" and not git(env.repo, "for-each-ref", "refs/remotes")
     assert not {"push", "pull", "ls-remote"} & {a[0] for a in env.calls if a}
-    # the next process continues with follow-up
+    # the next process continues with follow-up (note_start clears the mark at its start)
+    pipeline.note_start(s)
     assert tick(s, started_at=NOW + timedelta(minutes=1)) is None
     assert s["release_pipeline"]["sys"]["state"] == "done"
     assert "pipeline" not in s
