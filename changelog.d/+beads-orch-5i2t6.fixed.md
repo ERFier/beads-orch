@@ -1,0 +1,1 @@
+`orch doctor --gate` now runs `gate_setup` in a temporary detached checkout of the base branch instead of an empty directory, so a setup that installs dependencies (`npm ci`, `poetry install`, `go mod download`) no longer fails falsely; a failing setup shows the tail of its output and the directory it ran in.
