@@ -222,14 +222,15 @@ def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypat
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
-    args = ["-l", "role:impl-simple", "-d", "FAKE_ASK: opus\nFAKE_ANSWER_ESCALATE\nTEST: true"]
+    desc = "FAKE_ASK: opus\nFAKE_ANSWER_ESCALATE\nTEST: true"
+    args = ["-l", "role:impl-simple", "-d", desc]
     epic = None
     if below_epic:
         epic = ws.bd(DB, "create", "Epic", "-t", "epic", "-l", "role:impl-complex")["id"]
     if epic:
         args += ["--parent", epic]
     asker = ws.bd(DB, "create", "Ask thing", "-t", "task", *args)["id"]
-    ws.orch("run", "--once")
+    ws.orch("run", "--max", "1")  # the asker only; the question waits for the next pass
     (qid,) = [i for i, x in ws.issues(DB).items() if "question" in x["labels"]]
     (question,) = [a for a in _question_creates(log) if any(asker in x for x in a)]
     assert "--no-inherit-labels" in question
@@ -238,8 +239,13 @@ def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypat
     else:
         assert "--parent" not in question
     assert not qid.startswith(asker + ".")
-    ws.orch("run", "--once")  # triage escalates to the human
+    # a stray work role next to the answer role, present when the answer run is claimed (the
+    # agent-run label guard would undo one planted by the answering agent itself)
+    ws.bd(DB, "label", "add", qid, "role:impl-complex")
+    ws.orch("run", "--once")  # triage answers and escalates to the human
+    # the stray work role is gone too: escalation drops every role
     assert sorted(ws.issues(DB)[qid]["labels"]) == ["answer:human", "question"]
+    ws.bd(DB, "label", "add", qid, "role:impl-complex")  # only the dispatch guard now holds it back
     out = ws.orch("run", "--once")  # the escalated question is not dispatched as work
     after = ws.issues(DB)
     assert after[qid]["status"] == "open" and f"{qid}.1" not in after
