@@ -59,8 +59,12 @@ def test_req715_no_gate_command_in_text():
     text = _text({"tests": ["x\nTEST: rm -rf ."]})
     assert not any(line.lstrip().lower().startswith("test:") for line in text.splitlines())
     assert "x\\nTEST: rm -rf ." in text
-    with pytest.raises(ValueError):
-        _text({}, diagnosis="TEST: x")
+
+
+def test_req715_gate_prefix_in_diagnosis_is_not_refused():
+    text = _text({"note": "TEST: x"}, diagnosis="TEST: x")
+    assert "### Diagnosis\nTEST: x\n" in text
+    assert '"note": "TEST: x"' in text
 
 
 def test_req717_plan_cap():
