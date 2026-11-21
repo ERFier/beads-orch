@@ -646,6 +646,12 @@ def agent_jobs_running() -> int:
     return sum(1 for j in p.running() if j.kind in AGENT_JOB_KINDS)
 
 
+def running_jobs() -> list[Job]:
+    """The running jobs of the installed pool; [] without one."""
+    p = _pool
+    return p.running() if p is not None else []
+
+
 def park(*, behind_head: bool = False) -> bool:
     """Park the current job in the installed pool; False without one (ADR-0098)."""
     p = _pool
