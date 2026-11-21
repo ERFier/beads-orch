@@ -27,7 +27,7 @@ reason = "recorded at ratchet start (debt-size-detector); reduce through the siz
 
 [files."src/beads_orch/app/doctor.py"]
 lines = 2285
-reason = "ratchet start 2141; +55 REQ-736; +54 REQ-742; x7qd5.6 gate_trend_pct; beads-orch-5i2t6 +27 detached-checkout gate probe (_probe_programs); the probe shares doctor.py's private _GATE_FIELDS/_first_program/_item helpers and a split would add a new module plus import-boundary entries beyond this fix, and the code is already minimal; reduce through the size-debt candidate"
+reason = "ratchet start 2141; +55 REQ-736; +54 REQ-742; x7qd5.6 gate_trend_pct; beads-orch-5i2t6 +27 detached-checkout gate probe; it shares doctor.py private helpers and a split needs a new module plus boundary entries; reduce via the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
