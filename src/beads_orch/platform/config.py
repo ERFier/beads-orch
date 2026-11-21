@@ -561,6 +561,13 @@ def _check_gate_target(repos: dict, roles: dict) -> None:
                 raise ConfigError(
                     f"orch.toml: [repos.{db}] {name} must be an integer >= 1, got {value!r}"
                 )
+        if "gate_trend_pct" in repo:
+            value = repo["gate_trend_pct"]
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 1000:
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] gate_trend_pct must be an integer from 1 to 1000, "
+                    f"got {value!r}"
+                )
         if "gate_target_s" not in repo:
             continue
         role = repo.get("gate_debt_role", "test")

@@ -217,7 +217,7 @@ The Finish example becomes `{"status": "done", "created": ["<ids>"], "depends_on
 
 1. `"depends_on" not in res` means nothing happens. A value that is not a list logs `f"{tid}: depends_on ignored: not a list"` and stops.
 2. `ids = specs.clean_ids(value, field="depends_on")`. `clean_ids` gains the keyword `field: str = "created"` and logs `f"{field} entry {x!r} ignored: not a ticket id"`, so existing callers log as today. Only the first 20 ids are checked. Each further id logs `rejected: more than 20 ids`.
-3. The ticket's own label `v = label_value(i, "change:")`. If `v` fails `change_value_ok`, every id is rejected with `the ticket has no change label`.
+3. The ticket's own label `v = label_value(i, "change:")`. If `v` is present but fails `change_value_ok`, every id is rejected with `the ticket has no change label`. If there is no `change:` label (amended by beads-orch-4fw4c), the ticket's immediate parent is read only after step 1 (a non-list value makes no `bd` call); only when that parent cannot be verified as an epic is every id rejected with `the ticket has no change label`.
 4. For each id `x`, the first matching reason in this order rejects it:
    - `the ticket itself` (`x == tid`);
    - `an ancestor` (`tid.startswith(x + ".")`);
@@ -226,6 +226,7 @@ The Finish example becomes `{"status": "done", "created": ["<ids>"], "depends_on
    - `not found` (`issue(db, x).get("id") != x`);
    - `closed`;
    - `not in change <v>` (`f"change:{v}"` is not in its labels);
+   - without any `change:` label (amended by beads-orch-4fw4c): `not a child of epic <e>` when the id is not an immediate child of the ticket's parent `<e>`, which must be an epic (read with `_change_epic`, unreadable or not an epic fails closed); when the parent cannot be verified, step 3 has already rejected every id. An invalid change label never uses this fallback;
    - `would close a dependency cycle` (`depends_transitively(db, x, tid)`);
    - `refused by bd` (`dep_add(db, tid, x, "blocks")` returned `False`).
 
