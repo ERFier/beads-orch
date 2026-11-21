@@ -134,6 +134,8 @@ def _answer_stop(q: QuestionRecord, res: dict | None, s) -> None:
         reason = " ".join(clean_text(raw).split()) or "answer run failed"
         cut, why = one_line(reason, 200), STOP_WHY[cause]
         needs_human(qdb, tid, f"{why}; triage: {reason}", log_why=f"{why}; triage: {cut}")
+        repo = ticket_repo(s)
+        repo.put(repo.ticket(qdb, tid).noted(f"Needs human: {why}; triage: {reason}"))
         router.answer(q, f"escalated to the human: {reason}", "orch")
         log(f"{q.id}: triage escalated to the human: {cut}")
         return

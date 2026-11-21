@@ -334,6 +334,10 @@ def test_req281_d_escalation_keeps_the_full_reason_and_logs_200_characters(env, 
     full = "bad?[2J" + "x" * 300 + " second"  # the whole triage reason, one line, no controls
     assert event["why"].split("triage: ", 1)[1] == full
     assert text.split("triage: ", 1)[1] == full
+    notes = state(ws, tid)["history"]  # the needs-human note persisted on the held ticket
+    assert [n for n in notes if n.startswith("Needs human: ")] == [
+        f"Needs human: {event['why'].split('; triage: ')[0]}; triage: {full}"
+    ]
     for surface, marker in ((logged[0], "triage: "), (escalated[0], "to the human: ")):
         reason = surface.split(marker, 1)[1]
         assert reason == full[:200] and reason.isprintable(), surface

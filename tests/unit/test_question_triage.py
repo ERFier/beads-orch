@@ -299,24 +299,25 @@ def test_req281_answer_stop_escalation_keeps_the_full_triage_reason(qs, monkeypa
     from beads_orch.app.cli.questions import _triaged_text
     from beads_orch.app.kinds import answer as kinds_answer
     from beads_orch.services.questions import QuestionRouter
+    from beads_orch.store.tickets import tickets
 
     options = "(a) grant more rounds (b) hold the finished-change members (c) stop the change"
     reason = "The human must decide: " + "context " * 30 + options
     assert len(reason) > 200
-    answers, held, logs = [], [], []
+    answers, held, logs, s = [], [], [], {"tickets": {}, "index": {}}
     monkeypatch.setattr(
         QuestionRouter, "answer", lambda self, q, text, by, **kw: answers.append((text, by)) or q
     )
     monkeypatch.setattr(kinds_answer, "needs_human", lambda db, tid, why, **kw: held.append(why))
     monkeypatch.setattr(kinds_answer, "log", logs.append)
     q = _q("q1", "Stopped", stop="review-rounds")
-    kinds_answer._answer_stop(
-        _record(q), {"status": "done", "escalate": True, "reason": reason}, {}
-    )
+    kinds_answer._answer_stop(_record(q), {"status": "done", "escalate": True, "reason": reason}, s)
     ((text, by),) = answers
     assert by == "orch" and text == f"escalated to the human: {reason}"
     assert held == [f"too many review rounds; triage: {reason}"]
     assert logs == [f"q1: triage escalated to the human: {reason[:200]}"]
+    (note,) = tickets(s).get("r", "t-1").history  # the needs-human note on the held ticket
+    assert note == f"Needs human: too many review rounds; triage: {reason}"
     shown = _triaged_text({**q, "answer": text, "answered_by": by, "answered_at": "2026-11-21"})
     assert shown.endswith(f"): {text}") and options in shown
 

@@ -1,1 +1,1 @@
-A limit-stop triage that escalates to the human now keeps its whole reason, with the options the human must choose between, in the needs-human note and in `orch questions --triaged`; only the one-line log is still cut.
+A limit-stop triage that escalates to the human now keeps its whole reason, with the options the human must choose between, in the needs-human note on the ticket, in the answer shown by `orch questions --triaged`; only the one-line log is still cut.
