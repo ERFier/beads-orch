@@ -105,7 +105,7 @@ class MemoryVcs:
             self.checkout_map[path] = branch, False
         return path
 
-    def detached(self, branch: str) -> AbstractContextManager[Path]:
+    def detached(self, branch: str, *, unique: bool = False) -> AbstractContextManager[Path]:
         return self._detached(branch)
 
     @contextmanager
