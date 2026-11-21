@@ -9,7 +9,7 @@ import pytest
 
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import questions as app_questions
-from beads_orch.app.loop import housekeeping
+from beads_orch.app.loop import housekeeping, order
 from beads_orch.platform import util
 from beads_orch.platform.config import C
 from beads_orch.store import state as S
@@ -679,3 +679,20 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     assert made[-1][1] == ["question", "role:answer-opus"]
     assert f"t-1: too many, triaged to answer-opus as q{len(made)}" in logs
     assert kinds.triage_stop(*stop) is False
+
+
+def test_unanswered_question_keeps_asker_from_dispatch(qs, monkeypatch):
+    _q("q1", "Waiting?")
+    monkeypatch.setattr(C, "roles", {"implementer": {"kind": "work"}}, raising=False)
+    rows = [{"id": "t-1", "status": "open", "labels": ["role:implementer"], "issue_type": "task"}]
+    skipped: list[tuple[str, str, str]] = []
+    result = order.dispatchable(
+        "r", rows, frozenset(), None, None, list, quiet=True, skipped=skipped
+    )
+    assert result == []
+    assert skipped == [("t-1", "question", "waiting for an answer")]
+    # answered: the ticket is no longer held back for a question
+    _q("q1", "Waiting?", answer="A) yes")
+    skipped.clear()
+    order.dispatchable("r", rows, frozenset(), None, None, list, quiet=True, skipped=skipped)
+    assert all(reason != "question" for _, reason, _ in skipped)
