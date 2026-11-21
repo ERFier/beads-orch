@@ -15,6 +15,7 @@ KEY = f"{REPO}:openspec/changes/x"
 PLUGIN = """
 import json
 import os
+import signal
 import subprocess
 
 from beads_orch.app.pipeline import human as pipeline_human
@@ -27,7 +28,9 @@ _log = os.environ["RESTART_LOG"]
 def _execv(path, argv):
     with open(_log, "a", encoding="utf-8") as f:
         f.write(json.dumps({"path": path, "argv": argv, "pid": os.getpid()}) + "\\n")
-    if os.environ.get("RESTART_MODE") == "fail":
+    if os.environ.get("RESTART_MODE") in ("fail", "fail-stop"):
+        if os.environ["RESTART_MODE"] == "fail-stop":
+            os.kill(os.getpid(), signal.SIGINT)  # the stop arrives as the exec fails
         raise OSError("exec refused")
     os._exit(subprocess.run(argv, check=False).returncode)
 
@@ -830,3 +833,53 @@ def test_req154_a_restart_collected_in_the_serial_wait_executes_before_any_offer
     assert out.count(RESTART) == 1 and len(_execs(tmp_path)) == 1
     assert f"{late} (" not in out.split(RESTART)[0]  # no offer before the exec
     assert "restart-self: waiting" not in out  # no other job runs
+
+
+# Both pipelines publish their restart only once each one reached it, so one pass collects two.
+BOTH_PLUGIN = (
+    PLUGIN
+    + """
+import threading
+
+_both = threading.Barrier(2)
+_real_publish = pipeline._publish_restart
+
+
+def _publish(db, kind):
+    _both.wait(30)
+    _real_publish(db, kind)
+
+
+pipeline._publish_restart = _publish
+"""
+)
+
+
+@pytest.mark.parametrize("mode", ["fail", "fail-stop"])
+def test_two_concurrent_restart_requests_are_both_recovered(workspace, monkeypatch, tmp_path, mode):
+    """Two pipelines reach restart-self in one pass; the failed exec holds both, even on a stop."""
+    _env(monkeypatch, tmp_path, RESTART_MODE=mode)
+    _machine(tmp_path, monkeypatch, 4)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    other = "csaf-pipeline"
+    _setup(ws, ["restart-self", "other"], plugin=BOTH_PLUGIN)
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f'\n[repos.{other}.pipeline]\nsteps = ["restart-self", "other"]\n'
+        + f'[repos.{other}.pipeline.commands]\ninstall = "true"\n',
+        encoding="utf-8",
+    )
+    _orch(ws, "run", "--once")  # first sight primes both pipelines
+    s = _state(ws)
+    s["specs"] = {f"{r}:openspec/changes/x": {"done": True, "tickets": {}} for r in (REPO, other)}
+    _state_path(ws).write_text(json.dumps(s), encoding="utf-8")
+
+    out = _orch(ws, "run", "--once")
+
+    assert len(_execs(tmp_path)) == 1
+    for r in (REPO, other):
+        assert f"Pipeline of {r} held at restart-self" in out
+        e = _state(ws)["pipeline"][r]
+        assert e["state"] == "held" and e["index"] == 0 and e["restart"] is None, r
+        assert e["hold"]["reason"] == "restart failed: OSError", r
