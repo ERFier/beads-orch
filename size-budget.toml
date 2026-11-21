@@ -26,8 +26,8 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2285
-reason = "ratchet start 2141; +55 REQ-736; +54 REQ-742; x7qd5.6 gate_trend_pct; beads-orch-5i2t6 +27 detached-checkout gate probe; it shares doctor.py private helpers and a split needs a new module plus boundary entries; reduce via the size-debt candidate"
+lines = 2296
+reason = "ratchet start 2141, then REQ-736, REQ-742, gate_trend_pct, detached-checkout probe; beads-orch-tis1u.11 +11 gate-command wording in the bd check, cannot move in this change; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2168
