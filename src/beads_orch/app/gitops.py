@@ -1792,10 +1792,7 @@ def adopt_member(
         if problem is None:
             return recorded, None
         return _held_problem(db, i, s, hold, None, problem)
-    if rec.done and not (
-        tid in rec.tickets
-        or (rec.epic and (root_of(tid) == rec.epic or tid.startswith(rec.epic + ".")))
-    ):  # a member of an ended record by id stays a plain ticket (REQ-106)
+    if rec.done:  # an open recorded or prefix member of a finished change is held as well
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is finished")
     if rec.blocked:
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is blocked")
@@ -1811,10 +1808,30 @@ def adopt_member(
     return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
 
 
+_OWN_ROLES = ("role:plan", "role:system-plan")
+
+
+def _orch_own(i: dict, s: dict) -> bool:
+    """True for a ticket orch files for a change itself: its security review, its fix planning
+    or a planning ticket. A label alone never makes these members (REQ-248 f)."""
+    lbls = labels(i)
+    if any(x in _OWN_ROLES for x in lbls):
+        return True
+    role = C.general.get("security_review_role", confkeys.default("general.security_review_role"))
+    if isinstance(role, str) and role and f"role:{role}" in lbls:
+        return True
+    desc = i.get("description")
+    return isinstance(desc, str) and any(
+        ln.startswith(("orch-key: security-review:", "orch-key: security-fixes:"))
+        for ln in desc.splitlines()
+    )
+
+
 def reconcile_members(db: str, s: dict) -> None:
-    """Adopt every open ticket whose parent chain reaches a change epic into the change record
-    (never by label alone: REQ-248 f), before the change's open tickets and security review
-    are collected."""
+    """Adopt every open ticket whose parent chain reaches a change epic, or that carries a
+    change's `change:` label, into the change record, before the change's open tickets and
+    security review are collected. The change's own review and planning tickets never join by
+    label (REQ-248 f)."""
     if not any(r.integration and not r.done for r in change_repo(s).changes(db)):
         return
     try:
@@ -1823,8 +1840,12 @@ def reconcile_members(db: str, s: dict) -> None:
         log(f"{db}: change membership not reconciled: {type(e).__name__}")
         return
     for i in rows:
-        if isinstance(i.get("id"), str) and i.get("parent"):
-            adopt_member(db, i, s, by_label=False)
+        if not isinstance(i.get("id"), str):
+            continue
+        if i.get("parent"):
+            adopt_member(db, i, s, by_label=not _orch_own(i, s))
+        elif label_value(i, "change:") is not None and not _orch_own(i, s):
+            adopt_member(db, i, s)
 
 
 def ticket_base(db: str, i: dict, s: dict) -> str:

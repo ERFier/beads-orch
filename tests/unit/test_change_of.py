@@ -412,12 +412,21 @@ def test_parent_id_with_a_dash_prefix_is_not_shown(monkeypatch):
     assert gitops._parent_chain("db", {"id": "db-5", "parent": "--all"}, {"db-1"}) == ([], False)
 
 
-def test_label_only_ticket_is_not_reconciled_but_ticket_base_adopts_it(monkeypatch):
+def test_reconcile_adopts_label_only_member_but_not_the_changes_own_tickets(monkeypatch):
     s = state()
+    own = [
+        {"id": "db-79", "labels": ["change:x", "role:security-review"]},
+        {"id": "db-80", "labels": ["change:x", "role:plan"]},
+        {
+            "id": "db-81",
+            "labels": ["change:x"],
+            "description": "d\n\norch-key: security-fixes:db:x:1",
+        },
+    ]
     row = {"id": "db-78", "labels": ["change:x"]}
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "open_issues", lambda db: [row])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [row, *own])
     gitops.reconcile_members("db", s)
-    assert "db-78" not in record(s).tickets
-    assert gitops.ticket_base("db", row, s) == "feature/x"
     assert "db-78" in record(s).tickets
+    assert not {"db-79", "db-80", "db-81"} & set(record(s).tickets)
+    assert gitops.ticket_base("db", row, s) == "feature/x"

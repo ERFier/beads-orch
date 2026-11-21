@@ -121,3 +121,14 @@ def test_cyclic_parent_chain_is_held_once(env):
         assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
     assert len(env.asked) == 1
     assert env.held == ["db-5"]
+
+
+@pytest.mark.parametrize("how", ["recorded", "prefix"])
+def test_open_recorded_or_prefix_member_of_finished_change_is_held(env, how):
+    s = state(done=True, tickets={"db-5": []} if how == "recorded" else {})
+    env.rows.update({"db-5": row(), "db-1": {"id": "db-1", "parent": None}})
+    for _ in range(2):
+        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
+    ok, _why, kind = gitops.do_merge("db", "db-5", s)
+    assert (ok, kind) == (False, "change")
+    assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []
