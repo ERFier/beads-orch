@@ -93,9 +93,9 @@ from .recovery import (
     _interrupted_tickets,
     _orphaned_in_progress,
     _progress_mark,
-    _recover_restarts,
     _recover_review,
     _unchanged,
+    recover_restarts,
 )
 
 
@@ -635,7 +635,7 @@ def run(once=False, max_tickets=None):
             abort_registered()
             jobs.stop(JOIN_S)
             s = load_state()
-            _recover_restarts(s, restarts)
+            recover_restarts(s, restarts, lambda: True)
             restarts.clear()
             for job in running:
                 if job.kind == "ticket" and job.db and job.tid:

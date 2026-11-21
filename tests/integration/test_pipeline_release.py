@@ -1652,7 +1652,7 @@ def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_no
     )
 
 
-@pytest.mark.parametrize("case", ["stop-before-exec", "exec-fails", "stop-after-exec-failure"])
+@pytest.mark.parametrize("case", ["stop-before-exec", "exec-fails"])
 def test_two_concurrent_restart_requests_are_both_recovered(
     world,  # noqa: F811
     monkeypatch,
@@ -1761,8 +1761,6 @@ def test_two_concurrent_restart_requests_are_both_recovered(
         raise OSError("no exec")
 
     def lock(path):
-        if case == "stop-after-exec-failure":
-            signal.raise_signal(signal.SIGINT)  # the stop arrives while the lock is retaken
         return lambda: None
 
     monkeypatch.setattr(os, "execv", refuse)

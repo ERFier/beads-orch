@@ -214,7 +214,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False, rest=()):
     """
     argv = restart.argv
     if stopping():
-        _recover_restarts(s, [restart, *rest], None)
+        recover_restarts(s, [restart, *rest], lambda: True)
         return release
     log(f"{restart.kind.prefix} {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
@@ -230,31 +230,23 @@ def _exec_restart(s, restart, release, stopping=lambda: False, rest=()):
         os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
     except OSError as ex:
         release = _acquire_lock(C.data / "orch.lock")
-        _recover_restarts(s, [restart, *rest], ex)
+        recover_restarts(s, [restart, *rest], failure=ex)
         return release
     return release
 
 
-def _recover_restarts(s, restarts, failure: OSError | None = None) -> None:
-    """Cancel every restart (`failure` None) or send each back to `restart-self`, held."""
-    for restart in restarts:
-        if failure is None:
-            pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
-        else:
-            pipeline.restart_failed(s, restart.db, failure, *_kind_arg(restart))
-
-
-def recover_restarts(s, restarts, stopping=lambda: False) -> None:
-    """Recover collected restarts that were not executed because the exec of another returned.
+def recover_restarts(s, restarts, stopping=lambda: False, failure: OSError | None = None) -> None:
+    """Recover collected restarts whose exec did not replace the process.
 
     On a stop each is cancelled (`restart-self` stays current); otherwise each goes back to
-    `restart-self` with the failure hold, so no pending flag or restart mark outlives them.
+    `restart-self` with the failure hold (`failure`, or a note that another restart failed), so
+    no pending flag or restart mark outlives them.
     """
     for restart in restarts:
         if stopping():
             pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
         else:
-            ex = OSError("another restart failed to exec first")
+            ex = failure or OSError("another restart failed to exec first")
             pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
 
 

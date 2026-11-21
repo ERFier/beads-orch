@@ -857,10 +857,9 @@ pipeline._publish_restart = _publish
 )
 
 
-@pytest.mark.parametrize("mode", ["fail", "fail-stop"])
-def test_two_concurrent_restart_requests_are_both_recovered(workspace, monkeypatch, tmp_path, mode):
+def test_two_concurrent_restart_requests_are_both_recovered(workspace, monkeypatch, tmp_path):
     """Two pipelines reach restart-self in one pass; the failed exec holds both, even on a stop."""
-    _env(monkeypatch, tmp_path, RESTART_MODE=mode)
+    _env(monkeypatch, tmp_path, RESTART_MODE="fail-stop")
     _machine(tmp_path, monkeypatch, 4)
     ws = workspace(plugin_files=["plugins/p.py"])
     other = "csaf-pipeline"

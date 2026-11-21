@@ -74,7 +74,7 @@ lines = 4676
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (the flow test asserts the member dependency and log line; the test stays in this file)"
 
 [files."tests/integration/test_pipeline_release.py"]
-lines = 1787
+lines = 1785
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-wo9pm.5 (the end-to-end restart test needs the file's pipeline fixtures and stays in this file)"
 
 [files."tests/unit/test_pipeline_state.py"]
