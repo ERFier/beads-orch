@@ -294,6 +294,33 @@ def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeyp
     assert s["tickets"]["r:t-2"] == entry()
 
 
+@pytest.mark.req("REQ-281")
+def test_req281_answer_stop_escalation_keeps_the_full_triage_reason(qs, monkeypatch):
+    from beads_orch.app.cli.questions import _triaged_text
+    from beads_orch.app.kinds import answer as kinds_answer
+    from beads_orch.services.questions import QuestionRouter
+
+    options = "(a) grant more rounds (b) hold the finished-change members (c) stop the change"
+    reason = "The human must decide: " + "context " * 30 + options
+    assert len(reason) > 200
+    answers, held, logs = [], [], []
+    monkeypatch.setattr(
+        QuestionRouter, "answer", lambda self, q, text, by, **kw: answers.append((text, by)) or q
+    )
+    monkeypatch.setattr(kinds_answer, "needs_human", lambda db, tid, why, **kw: held.append(why))
+    monkeypatch.setattr(kinds_answer, "log", logs.append)
+    q = _q("q1", "Stopped", stop="review-rounds")
+    kinds_answer._answer_stop(
+        _record(q), {"status": "done", "escalate": True, "reason": reason}, {}
+    )
+    ((text, by),) = answers
+    assert by == "orch" and text == f"escalated to the human: {reason}"
+    assert held == [f"too many review rounds; triage: {reason}"]
+    assert logs == [f"q1: triage escalated to the human: {reason[:200]}"]
+    shown = _triaged_text({**q, "answer": text, "answered_by": by, "answered_at": "2026-11-21"})
+    assert shown.endswith(f"): {text}") and options in shown
+
+
 @pytest.mark.req("REQ-280")
 def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatch):
     from beads_orch.app.kinds import common as kinds

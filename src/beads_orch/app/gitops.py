@@ -1131,22 +1131,27 @@ def hold_human(
     text: str | None = None,
     label: bool = True,
     subject: str | None = None,
+    log_why: str | None = None,
 ) -> None:
-    """The one way to hold a ticket for a human: label, notification and `needs_human` event."""
+    """The one way to hold a ticket for a human: label, notification and `needs_human` event.
+
+    `log_why`, when given, is the text of the one-line log; the notification and the event keep
+    `why` in full.
+    """
     if label:
         label_add(db, tid, "needs-human")
     if text is None:
         text = f"{ticket_text(db, tid, _title_of(db, tid))}: {core_approval.clean(why)}"
     notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
-    log(f"{tid}: needs human — {why}")
+    log(f"{tid}: needs human — {why if log_why is None else log_why}")
     emit("needs_human", db=db, tid=tid, why=why)
 
 
-def needs_human(db, tid, why, title: str | None = None):
+def needs_human(db, tid, why, title: str | None = None, *, log_why: str | None = None):
     text = None
     if title is not None:
         text = f"{ticket_text(db, tid, title)}: {core_approval.clean(why)}"
-    hold_human(db, tid, why, text=text)
+    hold_human(db, tid, why, text=text, log_why=log_why)
 
 
 #: What the effect of a send-back edge needs: the issue row, the state, the finding, the path.

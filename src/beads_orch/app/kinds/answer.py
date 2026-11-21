@@ -11,7 +11,7 @@ from ...adapters.beads.bd import (
     claimed,
     issue,
 )
-from ...core.text import one_line
+from ...core.text import clean_text, one_line
 from ...core.units import (
     QuestionRecord,
 )
@@ -128,11 +128,14 @@ def _answer_stop(q: QuestionRecord, res: dict | None, s) -> None:
     cause, tid, qdb = str(q.stop), q.blocks, q.db
     router = _questions()
     if not res or res.get("escalate"):
-        reason = one_line((res or {}).get("reason") or (res or {}).get("answer") or "", 200)
-        reason = reason or "answer run failed"
-        needs_human(qdb, tid, f"{STOP_WHY[cause]}; triage: {reason}")
+        # The full triage text goes to the needs-human note and the answer record (the options
+        # for the human are in it); only the one-line log is cut.
+        raw = (res or {}).get("reason") or (res or {}).get("answer") or ""
+        reason = " ".join(clean_text(raw).split()) or "answer run failed"
+        cut, why = one_line(reason, 200), STOP_WHY[cause]
+        needs_human(qdb, tid, f"{why}; triage: {reason}", log_why=f"{why}; triage: {cut}")
         router.answer(q, f"escalated to the human: {reason}", "orch")
-        log(f"{q.id}: triage escalated to the human: {reason}")
+        log(f"{q.id}: triage escalated to the human: {cut}")
         return
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(qdb) else "architect"
