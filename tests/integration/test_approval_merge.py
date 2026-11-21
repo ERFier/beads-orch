@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from beads_orch.adapters.beads.bd import label_add
+from beads_orch.adapters.beads.bd import label_add, label_rm
 from beads_orch.app import approval, gitops
 from beads_orch.app import gate as gates
 from beads_orch.app.loop import merges
@@ -59,6 +59,7 @@ def test_merged_under_require_approval_consumes_the_entry(run):
     )
     assert run.s["approvals"] == {} and len(run.merges) == 1
     assert gitops.issue(DB, run.tid)["status"] == "closed"
+    assert "approval removed" not in out
 
 
 def test_moved_target_keeps_the_entry_and_rebinds_the_tip(run, monkeypatch):
@@ -162,13 +163,21 @@ def test_req185_c_stale_and_foreign_entries_are_removed_with_log_lines(run):
     entry = {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": run.tip}
     run.s["approvals"].update({f"{DB}:{closed}": dict(entry), "x": dict(entry), "other:1": entry})
     out = run.pass_()
-    assert f"{closed}: approval removed, no longer ready to merge" in out
+    assert f"{closed}: stale approval dropped, unit is closed" in out
+    assert f"{closed}: approval removed" not in out
     assert "approvals: removed entry x (unknown repo)" in out
     assert "approvals: removed entry other:1 (unknown repo)" in out
     assert run.s["approvals"] == {} and len(run.merges) == 1
     run.s["approvals"] = []
     assert "approvals: malformed section; cleared" in run.pass_()
     assert run.s["approvals"] == {}
+
+
+def test_req185_g_a_unit_that_lost_ready_state_open_logs_its_dropped_approval(run):
+    label_rm(DB, run.tid, "ready-to-merge")
+    out = run.pass_()
+    assert f"{run.tid}: approval removed, no longer ready to merge" in out
+    assert run.s["approvals"] == {} and run.merges == []
 
 
 def test_req185_d_an_entry_merges_only_its_own_unit_with_one_gate(run):

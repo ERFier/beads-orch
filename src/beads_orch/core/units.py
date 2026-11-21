@@ -752,10 +752,11 @@ class InFlightChange:
 
 @dataclass(frozen=True)
 class RestartMark:
-    """The process that asked for a restart and when."""
+    """The process that asked for a restart, when, and the version it was running."""
 
     from_pid: int
     at: str
+    version: str = ""
 
 
 @dataclass(frozen=True)
@@ -1062,9 +1063,9 @@ class _PipelineRecord:
     def slot_cleared(self) -> Self:
         return self.evolve(slot_wait=None)
 
-    def restart_requested(self, pid: int, now: str) -> Self:
+    def restart_requested(self, pid: int, now: str, version: str = "") -> Self:
         """A restart step asked for a new process (today `_restart`)."""
-        return self.evolve(restart=RestartMark(pid, now), installed=False)
+        return self.evolve(restart=RestartMark(pid, now, version), installed=False)
 
     def restart_cleared(self) -> Self:
         return self.evolve(restart=None)

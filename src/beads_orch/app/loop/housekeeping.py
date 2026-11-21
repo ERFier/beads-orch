@@ -77,9 +77,36 @@ def sync_work_packages(s):
         log(f"{sys_tid}: work package finished in {target}")
 
 
+def withdraw_closed_questions(questions: list) -> None:
+    """Withdraw each unanswered question whose ticket is closed (merged, closed by hand).
+
+    Otherwise the asking ticket, unblocked by the closed question ticket, starts a paid agent
+    run every pass only to find the question unanswered. Never stops the loop.
+    """
+    from .. import questions as app_questions
+
+    for q in questions:
+        retry = (
+            q.answered_by == "orch"
+            and (q.answer or "").startswith("withdrawn:")
+            and q.mirror is not None
+            and not q.extra.get("mirror_settled")
+        )  # a withdrawal whose mirror close may have failed
+        if (q.answer and not retry) or q.db not in C.repos:
+            continue
+        try:
+            if not retry and issue(q.db, q.id).get("status") != "closed":
+                continue
+            app_questions.router().withdraw(q, "its question ticket was closed without an answer")
+        except Exception as e:  # noqa: BLE001 - a withdrawal never stops the loop
+            log(f"{q.id}: withdrawing the closed question failed: {type(e).__name__}")
+
+
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
     from .. import questions as app_questions
 
+    questions = list(question_repo().questions())
+    withdraw_closed_questions(questions)
     questions = list(question_repo().questions())
     if any(q.notify_deferred is True and not q.answer for q in questions):
         app_questions.router().release(questions)

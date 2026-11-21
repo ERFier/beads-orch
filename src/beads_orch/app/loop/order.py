@@ -38,6 +38,7 @@ from ...platform.config import (
 from ...platform.util import log, parse_time
 from ...services.admission import AdmissionFacts, Wip, gate_waits_text
 from ...store.changes import changes as change_repo
+from ...store.questions import questions as question_repo
 from ...store.state import (
     load_state,
     plan_holds,
@@ -204,6 +205,15 @@ def dispatchable(
         if e.get("db") == db and isinstance(e.get("tid"), str)
     }
     fresh: list[set[str]] = []
+    asking: list[set[str]] = []
+
+    def awaiting_answer() -> set[str]:
+        """Tickets of *db* with an unanswered question record (read once per call)."""
+        if not asking:
+            # a bare Config without a data dir (unit stubs) has no question folder to read
+            records = question_repo().questions(db) if getattr(C, "qdir", None) else ()
+            asking.append({q.blocks for q in records if not q.answer and q.blocks})
+        return asking[0]
 
     def fresh_ready() -> set[str]:
         if not fresh:
@@ -216,12 +226,20 @@ def dispatchable(
         hold = HOLD_LABELS & set(labels(i))
         role = role_of(i)
         mine = role in C.roles and C.roles[role].get("level", "repo") == level_of(db)
+        # A question is answered by answer roles only; a work role never runs on it (uybjp.6).
+        if mine and "question" in labels(i) and C.roles[role].get("kind") == "work":
+            mine = False
         if status != "open" or hold:
             if skipped is not None and mine:
                 if hold:
                     skipped.append((i["id"], "label", ", ".join(sorted(hold))))
                 else:
                     skipped.append((i["id"], "not-open", str(status)))
+            continue
+        if mine and str(i["id"]) in awaiting_answer():
+            # an unanswered question, whatever became of its ticket: no paid run to learn it
+            if skipped is not None:
+                skipped.append((i["id"], "question", "waiting for an answer"))
             continue
         if mine:
             rc = C.roles[role]

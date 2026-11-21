@@ -902,7 +902,7 @@ Trust-boundary crossings that matter:
 
 - **F203, F204, F206 (program output → orch's process).** Only an exit code, a bounded version match, a fixed word or a JSON shape crosses. Nothing is printed, stored or passed on (REQ-120).
 - **F199 (plugin code → the registry) and F213 (registry → `orch run`).** Exceptions and malformed results become `fail` lines. Plugin checks never run in preflight, and preflight fails closed (REQ-118, REQ-119).
-- **F207 (configuration → the gate shell).** Only commands from `orch.toml`, only their first program, quoted, in a temporary directory, never a ticket's `TEST:` line (REQ-121).
+- **F207 (configuration → the gate shell).** Only commands from `orch.toml`, only their first program, quoted, in a temporary checkout of the base branch, never a ticket's `TEST:` line (REQ-121).
 - **F210/F211 (constant → agent tool → orch).** No untrusted text goes into the prompt, and no answer text comes out (REQ-122).
 - **F219–F225 (agent-influenced ids → the operator's interactive shell).** Values are filtered, printed literally, never evaluated and escaped by argcomplete (REQ-124, REQ-125).
 - **F218 (an agent worktree's `orch.toml` → the completers).** No plugin load, no gate shell, no tool, only `bd list` (REQ-125 (a), (e)).

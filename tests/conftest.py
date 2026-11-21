@@ -676,6 +676,7 @@ def _isolate_pipeline_agent_hold(monkeypatch):
 
     monkeypatch.setattr(pipeline, "_install_changed", False)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
+    monkeypatch.setattr(pipeline, "_restart_pending", set())
     yield
 
 
