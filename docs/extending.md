@@ -2012,7 +2012,7 @@ The prompt variable **`$SECURITY_REQS`** names the requirement files the agent r
 **Migrating another workspace.** The command `orch reqs` reads, checks and splits these files; it never commits and makes no `bd` call. Its actions are `index` (`--write` regenerates the register, `--check` exits 1 and prints each problem), `show <id>`, `list [--class CLASS] [--grep TEXT]` and `split [--force]`. To move a repo from the single file to the folder:
 
 1. Run `orch reqs split --repo <db>` (or `--dir <security_dir>` for a directory outside a workspace). It writes `requirements/` only when every word of each row and of the prose is kept; any difference stops it with nothing written. It refuses an existing folder unless you pass `--force`.
-2. Run `orch reqs index --check` and fix what it reports, then regenerate the register with `orch reqs index --write` if it still differs.
+2. Run `orch reqs index --check --repo <db>` (or `--dir <security_dir>`, the same selection as step 1) and fix what it reports, then regenerate the register with `orch reqs index --write --repo <db>` (or `--dir <security_dir>`) if it still differs.
 3. Review the diff and commit it as any other change. Do this only when no change in flight still edits the single file, because such a change would conflict with the split.
 4. Change custom prompts that name `security-requirements.md` to use `$SECURITY_REQS`.
 
