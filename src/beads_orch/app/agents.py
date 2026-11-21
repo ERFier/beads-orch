@@ -426,7 +426,7 @@ def ticket_context_parts(
         add(
             f"gate command {tid} (Beads, untrusted)",
             "gate-command",
-            f"## Gate command\nTEST: {gate[0]}",
+            f"## Gate command\n{gate[0]}",
         )
     notes = i.get("notes")
     if isinstance(notes, str) and notes.strip():
