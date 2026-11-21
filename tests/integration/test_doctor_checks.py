@@ -298,22 +298,17 @@ def test_req420_current_bd(workspace):
     assert x.status == "ok"
 
 
-def test_req420_old_bd(workspace, monkeypatch):
+def test_req420_bd_without_metadata_fails(workspace, monkeypatch):
+    import sys
+
+    from beads_orch.platform.util import sh
+
     ws, ctx = _ctx(workspace)
     monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
     lines = _lines(ctx, "bd")
     assert {x.status for x in lines} == {"fail"}
     assert "bd lacks --set-metadata; orch cannot set gate commands" in [x.message for x in lines]
     assert {x.hint for x in lines} == {"install bd 1.3.1 or later"}
-
-
-def test_req420_bd_without_metadata_fails(workspace, monkeypatch):
-    import sys
-
-    from beads_orch.platform.util import sh
-
-    ws = workspace()
-    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
     result = sh(
         [sys.executable, "-m", "beads_orch", "doctor", "--only", "bd"], cwd=ws.sys, check=False
     )
