@@ -194,7 +194,8 @@ INDEX_EMPTY = "| ID | class | where |\n|---|---|---|\n"
 
 
 def test_req757_repo_file_splits_losslessly() -> None:
-    src = (REPO / "docs/security/security-requirements.md").read_text()
+    # The frozen pre-split input of REQ-757 (beads-orch-npu8o.13), not the live stub.
+    src = (REPO / "tests/unit/data/security-requirements-pre-split.md").read_text()
     risks = (REPO / "docs/security/risk-register.md").read_text()
     files = split_single(REQ, src, risks)
     lines = src.split("\n")

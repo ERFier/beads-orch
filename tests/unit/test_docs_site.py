@@ -100,6 +100,15 @@ def parse_toctrees(text: str) -> list[dict[str, Any]]:
 def uncovered(files: list[str], trees: list[dict[str, Any]]) -> list[str]:
     docnames = {t_entry for t in trees for t_entry in t["entries"] if not t["glob"]}
     globs = [e for t in trees if t["glob"] for e in t["entries"]]
+    for page in sorted(docnames):
+        # A listed page may carry its own glob toctree (the requirements register).
+        source = ROOT / f"{page}.md"
+        if not source.is_file():
+            continue
+        for tree in parse_toctrees(source.read_text(encoding="utf-8")):
+            if tree["glob"]:
+                base = Path(page).parent
+                globs += [(base / e).as_posix() for e in tree["entries"]]
     missing = []
     for rel in files:
         doc = rel.removesuffix(".md")
@@ -297,6 +306,16 @@ def test_req306_navigation() -> None:
     getting_started = next(t["entries"] for t in trees if t["caption"] == "Getting started")
     assert getting_started == ["README", "docs/guide/getting-started"]
     assert [m for page in link_checked_pages() for m in missing_links(page)] == []
+
+
+def test_req754_requirement_files_reachable_from_the_register() -> None:
+    trees = parse_toctrees((ROOT / "docs" / "index.md").read_text())
+    reqs = sorted((ROOT / "docs/security/requirements").glob("REQ-*.md"))
+    assert reqs
+    assert uncovered([p.relative_to(ROOT).as_posix() for p in reqs], trees) == []
+    # A requirement file outside the register's glob is still reported.
+    stray = "docs/security/other/REQ-1.md"
+    assert uncovered([stray], trees) == [stray]
 
 
 def test_req306_guide_page_in_navigation() -> None:
