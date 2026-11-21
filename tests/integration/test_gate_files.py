@@ -325,6 +325,7 @@ def test_req170_a_diff_argv_is_the_fixed_list(env, tmp_path, monkeypatch):
             "-z",
             "--no-renames",
             "--no-ext-diff",
+            "--end-of-options",
             "refs/heads/develop...HEAD",
             "--",
         ]
