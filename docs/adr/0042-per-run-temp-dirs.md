@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-25 · Ticket `beads-orch-12f6` (P1 bug) · Builds on ADR-0011 (gate script, `ORCH_GATE_STATUS`), ADR-0013 (gate reuse, REQ-46), ADR-0028 (gate data files), ADR-0007 (agent environment), ADR-0023 (`orch doctor`) · Amends ADR-0023 (the `--gate` probe's temp dir is no longer only under the system temp dir), REQ-27, REQ-170 (d) and REQ-172 (c) (location of orch's gate files)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0182](0182-doctor-gate-probe-checkout.md) (D10).
+
 ## Context
 
 On 2026-10-25 the devcontainer's `/tmp` held 464 entries, about 4.3 GB and 500,000 files; per the user it caused the container crash of the night before. Three sources:
