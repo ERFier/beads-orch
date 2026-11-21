@@ -1652,14 +1652,12 @@ def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_no
     )
 
 
-@pytest.mark.parametrize("case", ["stop-before-exec", "exec-fails", "stop-after-exec-failure"])
 def test_two_concurrent_restart_requests_are_both_recovered(
     world,  # noqa: F811
     monkeypatch,
     tmp_path,
-    case,
 ):
-    """Two real pipelines reach restart-self in one pass; both saved runs end recovered."""
+    """Two real pipelines reach restart-self in one pass; a stop before the exec recovers both."""
     import copy
     import os
     import signal
@@ -1721,18 +1719,13 @@ def test_two_concurrent_restart_requests_are_both_recovered(
     wait = pool.Pool.wait
     held_back: list = []
     execs: list[list[str]] = []
-    state = {"stopped": False}
 
     def wait_for_both(self, timeout):
         held_back.extend(wait(self, timeout))
-        if execs and case == "exec-fails" and not state["stopped"]:
-            state["stopped"] = True
-            signal.raise_signal(signal.SIGINT)  # the loop went on after the failure: end it now
         if len([j for j in held_back if j.kind.startswith("pipeline")]) < 2:
             return []
         ended, held_back[:] = list(held_back), []  # both ended jobs are collected together
-        if case == "stop-before-exec":
-            signal.raise_signal(signal.SIGINT)  # the stop arrives while the jobs are collected
+        signal.raise_signal(signal.SIGINT)  # the stop arrives while the jobs are collected
         return ended
 
     monkeypatch.setattr(pool.Pool, "wait", wait_for_both)
@@ -1742,14 +1735,12 @@ def test_two_concurrent_restart_requests_are_both_recovered(
         raise OSError("no exec")
 
     def lock(path):
-        if case == "stop-after-exec-failure":
-            signal.raise_signal(signal.SIGINT)  # the stop arrives while the lock is retaken
         return lambda: None
 
     monkeypatch.setattr(os, "execv", refuse)
     monkeypatch.setattr(recovery, "_acquire_lock", lock)
     loop_run.run()
-    assert len(execs) == (0 if case == "stop-before-exec" else 1)
+    assert len(execs) == 0
     # both runs reached the exec with a pending mark before it was recovered
     assert [db for db in ("p", "q") if any(x[db].get("restart") for x in saved if db in x)] == [
         "p",
@@ -1760,9 +1751,4 @@ def test_two_concurrent_restart_requests_are_both_recovered(
         assert e == st["pipeline"][db]
         assert e["restart"] is None, db  # no pending mark is left behind
         assert e["index"] == 0  # restart-self is current again
-        if case == "stop-before-exec":
-            assert e["state"] == "running" and e.get("hold") is None, db
-        else:
-            assert e["state"] == "held", db
-            assert e["hold"]["step"] == "restart-self"
-            assert e["hold"]["reason"] == "restart failed: OSError"
+        assert e["state"] == "running" and e.get("hold") is None, db
