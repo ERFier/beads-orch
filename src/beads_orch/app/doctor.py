@@ -1468,7 +1468,7 @@ def _probe_programs(
         if rc != 0:
             hint = f"install {prog} into the environment that gate_setup activates"
             message = f"{prog} not found after gate_setup"
-            if prog in rule_labels:
+            if rule_labels.get(prog):
                 message += f" ({', '.join(rule_labels[prog])})"
             parts.append(("fail", message, hint))
         else:
