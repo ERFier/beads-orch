@@ -332,11 +332,14 @@ def test_req281_d_escalation_keeps_the_full_reason_and_logs_200_characters(env, 
     escalated = [x for x in out.splitlines() if "triage escalated to the human: bad" in x]
     assert len(logged) == len(escalated) == 1
     full = "bad?[2J" + "x" * 300 + " second"  # the whole triage reason, one line, no controls
+    multi = "bad?[2J" + "x" * 300 + "\nsecond"  # the stored text keeps the line break
     assert event["why"].split("triage: ", 1)[1] == full
     assert text.split("triage: ", 1)[1] == full
     (row,) = ws.bd(DB, "show", tid)
     comments = [c["text"] for c in row.get("comments", [])]
-    assert comments == [f"Needs human: {event['why'].split('; triage: ')[0]}; triage: {full}"]
+    assert comments == [f"Needs human: {event['why'].split('; triage: ')[0]}; triage: {multi}"]
+    triaged = ws.orch("questions", "--triaged")
+    assert "escalated to the human: bad?[2J" + "x" * 300 + "\n    second" in triaged
     for surface, marker in ((logged[0], "triage: "), (escalated[0], "to the human: ")):
         reason = surface.split(marker, 1)[1]
         assert reason == full[:200] and reason.isprintable(), surface

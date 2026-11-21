@@ -300,7 +300,7 @@ def test_req281_answer_stop_escalation_keeps_the_full_triage_reason(qs, monkeypa
     from beads_orch.app.kinds import answer as kinds_answer
     from beads_orch.services.questions import QuestionRouter
 
-    options = "(a) grant more rounds (b) hold the finished-change members (c) stop the change"
+    options = "(a) grant more rounds\n(b) hold the finished-change members\n(c) stop the change"
     reason = "The human must decide: " + "context " * 30 + options
     assert len(reason) > 200
     answers, held, logs, comments = [], [], [], []
@@ -315,11 +315,12 @@ def test_req281_answer_stop_escalation_keeps_the_full_triage_reason(qs, monkeypa
     kinds_answer._answer_stop(_record(q), {"status": "done", "escalate": True, "reason": reason}, s)
     ((text, by),) = answers
     assert by == "orch" and text == f"escalated to the human: {reason}"
-    assert held == [f"too many review rounds; triage: {reason}"]
-    assert logs == [f"q1: triage escalated to the human: {reason[:200]}"]
+    flat = " ".join(reason.split())
+    assert held == [f"too many review rounds; triage: {flat}"]
+    assert logs == [f"q1: triage escalated to the human: {flat[:200]}"]
     assert comments == [f"Needs human: too many review rounds; triage: {reason}"]
     shown = _triaged_text({**q, "answer": text, "answered_by": by, "answered_at": "2026-11-21"})
-    assert shown.endswith(f"): {text}") and options in shown
+    assert options.replace("\n", "\n    ") in shown
 
 
 @pytest.mark.req("REQ-280")

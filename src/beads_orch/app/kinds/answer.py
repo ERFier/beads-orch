@@ -132,9 +132,10 @@ def _answer_stop(q: QuestionRecord, res: dict | None, s) -> None:
         # The full triage text goes to the needs-human comment on the held ticket and to the
         # answer record (the options for the human are in it); only the one-line log is cut.
         raw = (res or {}).get("reason") or (res or {}).get("answer") or ""
-        reason = " ".join(clean_text(raw).split()) or "answer run failed"
-        cut, why = one_line(reason, 200), STOP_WHY[cause]
-        needs_human(qdb, tid, f"{why}; triage: {reason}", log_why=f"{why}; triage: {cut}")
+        reason = clean_text(raw).strip() or "answer run failed"  # keeps the line breaks
+        flat = " ".join(reason.split())  # one line for the notification, event and log
+        cut, why = one_line(flat, 200), STOP_WHY[cause]
+        needs_human(qdb, tid, f"{why}; triage: {flat}", log_why=f"{why}; triage: {cut}")
         comment_add(qdb, tid, f"Needs human: {why}; triage: {reason}")
         router.answer(q, f"escalated to the human: {reason}", "orch")
         log(f"{q.id}: triage escalated to the human: {cut}")
