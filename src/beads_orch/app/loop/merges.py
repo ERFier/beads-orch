@@ -127,8 +127,20 @@ def _sync_review_requests(s) -> bool:
     return changed
 
 
+def _is_closed(db, tid) -> bool:
+    """True when the unit is closed, which a merge does; an unreadable unit is not closed."""
+    try:
+        return issue(db, tid).get("status") == "closed"
+    except Exception:  # noqa: BLE001 - the cleanup must never stop the loop
+        return False
+
+
 def _clean_approvals(s, db, rows):
-    """Drop the approvals of db that are malformed or whose unit is no longer ready to merge."""
+    """Drop the approvals of db that are malformed or whose unit is no longer ready to merge.
+
+    A closed unit (merged or closed by hand) gets a neutral line: its approval is only stale,
+    not removed because of a failure. REQ-185 (c) still wants a line for it.
+    """
     ids = {x["id"] for x in rows}
     approvals = s["approvals"]
     for k in [k for k in approvals if k.startswith(f"{db}:")]:
@@ -138,7 +150,10 @@ def _clean_approvals(s, db, rows):
             log(f"{one_line(tid, 80)}: approval removed, malformed entry")
         elif tid not in ids:
             del approvals[k]
-            log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
+            if _is_closed(db, tid):
+                log(f"{one_line(tid, 80)}: stale approval dropped, unit is closed")
+            else:
+                log(f"{one_line(tid, 80)}: approval removed, no longer ready to merge")
 
 
 def _merge_blocked(db: str, i: dict) -> bool:
