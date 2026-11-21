@@ -735,14 +735,17 @@ def test_req674_second_release_gate_is_not_held_by_the_first(harness):
 def test_req673_pool_json_order_is_admission_order(harness):
     h = harness(max_gates=1)
     with h.adm.admit(_need(), "A: attempt gate"):
-        for label, need in [
-            ("B: merge gate", _need(work="merge")),
-            ("a: release gate", _release(repo="a")),
-            ("C: attempt gate", _need()),
-            ("b: release gate", _release(repo="b")),
-        ]:
+        for count, (label, need) in enumerate(
+            [
+                ("B: merge gate", _need(work="merge")),
+                ("a: release gate", _release(repo="a")),
+                ("C: attempt gate", _need()),
+                ("b: release gate", _release(repo="b")),
+            ],
+            start=1,
+        ):
             h.start(need, label)
-            h.waiting(len(pool.read_waiting(h.path)) + 1)
+            h.waiting(count)
         assert [r["label"] for r in pool.read_waiting(h.path)] == [
             "a: release gate",
             "b: release gate",
