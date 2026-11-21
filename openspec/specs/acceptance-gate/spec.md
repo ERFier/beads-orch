@@ -57,7 +57,8 @@ When a repo sets `gate_setup`, orch SHALL run it before each gate command for th
 
 ### Requirement: Merge gate runs the repo's full gate
 Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever the `TEST:` line and `attempt_test_command` say.
-- Base-branch ticket merges, change merges, release: `test_command` (scope `full`).
+- Change merges, release, and base-branch ticket merges of other kinds: `test_command` (scope `full`).
+- Standalone ticket merge into the base branch: `standalone_test_command` (scope `standalone`) when set, else `test_command` (scope `full`).
 - Integration-branch ticket merge: `integration_test_command`, else `test_command`.
 - Applying gate rules of stage `integration` or `base` replace these; never at the release.
 - Empty: the `TEST:` line, else no gate.
@@ -88,7 +89,7 @@ Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever
 - **THEN** the merge gate runs `pytest`
 
 #### Scenario: Standalone ticket
-- **WHEN** a ticket that belongs to no integration change merges into the base branch of that repo
+- **WHEN** a ticket that belongs to no integration change merges into the base branch of that repo, which sets no `standalone_test_command`
 - **THEN** the merge gate runs `pytest`
 
 #### Scenario: No integration_test_command
@@ -98,6 +99,10 @@ Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever
 #### Scenario: Docs-only ticket merge into the base branch
 - **WHEN** a repo sets `test_command = "pytest"` and a rule `docs` with `paths = ["openspec/**"]`, `command = "make docs"` and `stages = ["base"]`, and a standalone ticket that changed only `openspec/changes/x/proposal.md` merges into the base branch
 - **THEN** the merge gate runs `make docs`
+
+#### Scenario: Standalone ticket with a standalone command
+- **WHEN** the repo also sets `standalone_test_command = "pytest --orch-affected"` and a ticket of no change merges into the base branch
+- **THEN** the merge gate runs `pytest --orch-affected` with scope `standalone`
 
 ### Requirement: Configurable gate shell
 orch SHALL run every gate command, including its setup, through the argument list `[general] gate_shell` with the composed command appended as the last argument. The default SHALL be `["bash", "-lc"]`. orch SHALL NOT pass the gate command through `shell=True` or any other shell than the configured one. A `gate_shell` that is not a non-empty list of strings SHALL be rejected at config load with a message naming the key.
@@ -268,11 +273,11 @@ The per-repo key `integration_test_command` SHALL be optional. A value that is n
 - **THEN** the gate check runs that command in a scratch worktree and reports its result
 
 ### Requirement: Merge gates receive their scope and changed paths
-For every gate, orch SHALL set `ORCH_GATE_SCOPE` (`attempt`, `integration` or `full`). For every merge gate it SHALL set `ORCH_GATE_CHANGED` to a temporary file outside the worktree holding the NUL-separated paths that differ between the merge target and the gated tree. When the diff fails, the file SHALL hold the single entry `*`. The paths SHALL never appear in the command string, and the file SHALL be removed after the run.
+For every gate, orch SHALL set `ORCH_GATE_SCOPE` (`attempt`, `integration`, `standalone` or `full`). For every merge gate and every attempt gate it SHALL set `ORCH_GATE_CHANGED` to a temporary file outside the worktree holding the NUL-separated paths that differ between the merge target and the gated tree. When the diff fails, the file SHALL hold the single entry `*`. The paths SHALL never appear in the command string, and the file SHALL be removed after the run.
 
 #### Scenario: Ticket merge
 - **WHEN** a ticket's branch changed `src/a.py` and `tests/unit/test_a.py`, and its merge gate runs
-- **THEN** the file named by `ORCH_GATE_CHANGED` holds exactly those two paths, and `ORCH_GATE_SCOPE` is `integration` or `full` according to the merge target
+- **THEN** the file named by `ORCH_GATE_CHANGED` holds exactly those two paths, and `ORCH_GATE_SCOPE` is `integration`, `standalone` or `full` according to the merge target and the repo's keys
 
 #### Scenario: Hostile path name
 - **WHEN** the ticket's branch adds a file named `$(touch pwned).py`
@@ -281,6 +286,10 @@ For every gate, orch SHALL set `ORCH_GATE_SCOPE` (`attempt`, `integration` or `f
 #### Scenario: File removed
 - **WHEN** a merge gate finishes, passed or failed
 - **THEN** the changed-paths file no longer exists
+
+#### Scenario: Attempt gate
+- **WHEN** a member ticket of change `x` changed `src/a.py` against `feature/x` and its attempt gate runs
+- **THEN** `ORCH_GATE_SCOPE` is `attempt`, the file named by `ORCH_GATE_CHANGED` holds `src/a.py`, no `ORCH_GATE_REPORT` is set, and the file is removed after the run
 
 ### Requirement: Merge and release gates offer a report directory
 For merge and release gates, but not for attempts or reruns, orch SHALL set `ORCH_GATE_REPORT` to an empty temporary directory outside the worktree. It SHALL read the JUnit XML files found there after the run as described in run-journal, and SHALL remove the directory afterwards. A missing, empty or invalid report SHALL NOT change the gate's result.

@@ -717,17 +717,19 @@ def test_req154_no_job_starts_after_restart_self_published_and_the_step_after_it
 
     published, restart = _line(out, "TEST: restart published"), _line(out, RESTART)
     lines = out.splitlines()
+    restarted = _line(out, "restarted (pid")
     [late] = [k for k, v in ws.issues(REPO).items() if v["title"] == "Late"]
-    # Late was created after the publication and offered by the held scheduler: refused
-    assert f"{late} (" not in "\n".join(lines[published:]) and f"{late}:" not in out
-    assert ws.issues(REPO)[late]["status"] == "open"  # left to the restarted process
+    # Late was created after the publication and offered by the held scheduler: refused. The
+    # restarted process (output after its line) may legitimately start Late before the `after`
+    # step interrupts it, so only this process's output (up to that line) is checked.
+    before_restart = "\n".join(lines[published:restarted])
+    assert f"{late} (" not in before_restart and f"{late}:" not in "\n".join(lines[:restarted])
     assert "dispatch: starting work again" not in "\n".join(lines[:restart])
     wait = next(  # the other running jobs vary with when the quick run ended; Slow runs till then
         i for i, x in enumerate(lines) if "restart-self: waiting for" in x and f"ticket {slow}" in x
     )
     assert wait < _line(out, f"{slow}: attempt gate passed") < restart
     assert out.count("restart-self: waiting") == 1
-    restarted = _line(out, "restarted (pid")
     assert restart < restarted < _line(out, "pipeline csaf-toolkit: after done")
     assert out.count("after done") == 1 and len(_execs(tmp_path)) == 1
 

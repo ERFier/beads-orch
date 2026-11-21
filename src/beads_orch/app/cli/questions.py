@@ -18,7 +18,7 @@ from ...adapters.beads.bd import (
     key_part,
     role_of,
 )
-from ...core.text import one_line
+from ...core.text import clean_text, one_line
 from ...platform import journal
 from ...platform.config import (
     AGENT_ANSWERERS,
@@ -255,10 +255,10 @@ def _triaged_answered(questions: list[dict]) -> list[dict]:
 
 
 def _triaged_text(q: dict) -> str:
-    """q_display of a question plus its cleaned answer line."""
+    """q_display of a question plus its whole cleaned answer (continuation lines indented)."""
     return (
         f"{q_display(q)}\n  Answer ({one_line(q.get('answered_by'), 64)}, "
-        f"{one_line(q.get('answered_at'), 32)}): {one_line(q.get('answer'), 500)}"
+        f"{one_line(q.get('answered_at'), 32)}): {clean_text(q.get('answer'), indent='    ')}"
     )
 
 

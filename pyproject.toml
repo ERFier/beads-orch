@@ -47,6 +47,7 @@ markers = [
     "e2e: runs orch against a temp workspace through loop passes or several concurrent orch processes",
     "serial: cannot run next to other tests; runs in the serial pass",
     "req(id): tests threat-model requirement REQ-<n>, set from `test_req<n>_` names",
+    "contract(name): tests one side of the contract of component <name>",
 ]
 addopts = "--strict-markers"
 

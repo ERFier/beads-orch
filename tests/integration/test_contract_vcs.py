@@ -16,6 +16,8 @@ from beads_orch.app import gitops
 from beads_orch.ports.vcs import AutoMerge, SyncOutcome, Vcs, VcsError
 from tests.fakes.vcs import MemoryVcs
 
+pytestmark = pytest.mark.contract("git")
+
 
 def g(root, *args):
     result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)

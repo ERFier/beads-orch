@@ -177,6 +177,9 @@ def _release_started(monkeypatch):
     monkeypatch.setattr(gates, "test_cmd", lambda *a, **k: "true")
     monkeypatch.setattr("beads_orch.app.pipeline.release.release_worktree", worktree)
     monkeypatch.setattr(gates, "release_gate", stop)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.vcs", lambda db: SimpleNamespace(head=lambda at: "c")
+    )
     ctx = SimpleNamespace(record=PipelineRunRecord(db="app", commit="c", change="add-x"), db="app")
     with pytest.raises(Stop):
         release._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")

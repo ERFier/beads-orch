@@ -438,3 +438,30 @@ def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatc
     assert st["history"][-1].startswith("Attempt with w: Attempt check failed (")
     assert len(calls) == 1  # no rerun
     assert "gate_ok" not in st
+
+
+def _scope_run(repo, tmp_path, monkeypatch, scope, st):
+    """One merge gate on `repo`; returns (result, journal scopes, ORCH_GATE_SCOPE values)."""
+    seen: list[dict] = []
+    monkeypatch.setattr(gates, "journal_run", lambda run, **kw: seen.append(kw))
+    out = tmp_path / "scopes"
+    out.unlink(missing_ok=True)
+    cmd = f'echo "$ORCH_GATE_SCOPE" >> {out}'
+    C.repos["db"]["test_command"] = cmd
+    C.repos["db"]["standalone_test_command"] = cmd
+    res = gates.run_gate("db", {"id": "t-1"}, repo, merge=True, st=st, scope=scope)
+    ran = out.read_text().split() if out.exists() else []
+    return res, [(k["stage"], k["scope"]) for k in seen], ran
+
+
+@POSIX
+def test_req748_standalone_merge_runs_scoped_and_is_not_reused_by_full(
+    repo, cfg, tmp_path, monkeypatch
+):
+    st: dict = {}
+    res, journaled, ran = _scope_run(repo, tmp_path, monkeypatch, "standalone", st)
+    assert res[0] is True
+    assert ran == ["standalone"] and journaled == [("merge", "standalone")]
+    again, journaled, ran = _scope_run(repo, tmp_path, monkeypatch, "full", st)
+    assert again[0] is True
+    assert ran == ["full"] and journaled == [("merge", "full")]

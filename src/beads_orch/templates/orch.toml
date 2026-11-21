@@ -114,6 +114,8 @@ test_command     = $test_command
 # reuse_gate_results = true
 # gate_rerun = "pytest -q --lf --lfnf=none"
 # integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
+# standalone_test_command = "pytest"   # ticket merges into the base branch that belong to no change; unset = off
+# base_gate_every = 10   # full base gate after this many standalone merges; read only with standalone_test_command
 # gate_target_s = 300   # file a gate-debt candidate when the median full merge gate exceeds 300 s
 # gate_target_window = 10   # number of full merge gates in the median
 # gate_trend_pct = 25   # also file it when the median rose more than 25 % over the previous window
