@@ -334,7 +334,7 @@ def test_req281_d_escalation_keeps_the_full_reason_and_logs_200_characters(env, 
     full = "bad?[2J" + "x" * 300 + " second"  # the whole triage reason, one line, no controls
     multi = "bad?[2J" + "x" * 300 + "\nsecond"  # the stored text keeps the line break
     assert event["why"].split("triage: ", 1)[1] == full
-    assert text.split("triage: ", 1)[1] == full
+    assert text.split("triage: ", 1)[1] == full[:200]  # the notification is capped
     (row,) = ws.bd(DB, "show", tid)
     comments = [c["text"] for c in row.get("comments", [])]
     assert comments == [f"Needs human: {event['why'].split('; triage: ')[0]}; triage: {multi}"]
