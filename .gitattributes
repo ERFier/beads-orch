@@ -5,3 +5,4 @@
 *.png binary
 *.jpg binary
 tests/fakes/bin/** binary
+docs/security/requirements/README.md merge=union

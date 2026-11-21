@@ -4,7 +4,7 @@ Status: Draft · to be completed by the security architect as DFD, STRIDE table,
 
 ## Files of this model
 
-- [security-requirements.md](security-requirements.md): the requirement index and the security requirements (REQ rows).
+- [requirements/README.md](requirements/README.md): the register of requirement ids; each security requirement is a file `requirements/REQ-<n>.md` (the old `security-requirements.md` is a stub).
 - [risk-register.md](risk-register.md): the risk register (R- rows).
 - [dfd.md](dfd.md): the data flow diagrams with their element and flow tables.
 
