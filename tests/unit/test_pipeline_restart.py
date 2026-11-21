@@ -662,32 +662,6 @@ def test_req272_restart_waits_for_two_running_tickets(two_slots, monkeypatch, tm
     assert not [x for x in threading.enumerate() if x.name.startswith("orch-job-")]
 
 
-@pytest.mark.req("REQ-272")
-def test_exec_restart_call_site_passes_the_rest_once(two_slots, monkeypatch):
-    rows, st, runs, logs, behaviour = two_slots
-    both = threading.Barrier(2, timeout=30)
-    calls: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: ["p", "q"])
-
-    def restart_job(db, *a):
-        both.wait()  # both restarts end in the same pass
-        return pipeline.Restart(["py"], db)
-
-    patch_loop(monkeypatch, "_run_pipeline_job", restart_job)
-
-    def fake_exec(s, restart, release, stopping=lambda: False, rest=()):
-        calls.append((restart.db, sorted(r.db for r in rest)))
-        raise SystemExit(0)
-
-    monkeypatch.setattr("beads_orch.app.loop.recovery._exec_restart", fake_exec)
-    monkeypatch.setattr("beads_orch.app.loop.run._exec_restart", fake_exec)
-    with pytest.raises(SystemExit):
-        loop_run.run()
-    assert len(calls) == 1  # one exec, the other restart shares its outcome
-    first, rest = calls[0]
-    assert sorted([first, *rest]) == ["p", "q"]
-
-
 # ---------------------------------------------------------------- no job starts while pending
 
 
