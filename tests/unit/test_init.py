@@ -487,6 +487,18 @@ def test_templates_show_gate_scope_keys_commented(tmp_path, monkeypatch, workspa
 
 
 @pytest.mark.parametrize("workspace", [False, True])
+def test_templates_show_standalone_gate_keys_commented(tmp_path, monkeypatch, workspace):
+    """Both base-gate keys (ADR-0175) are listed, commented, next to integration_test_command."""
+    path = _render(tmp_path, monkeypatch, workspace)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    key = "# integration_test_command = "
+    anchor = next(i for i, line in enumerate(lines) if line.startswith(key))
+    assert lines[anchor + 1].startswith("# standalone_test_command = ")
+    assert lines[anchor + 2].startswith("# base_gate_every = 10")
+    Config().load(path)
+
+
+@pytest.mark.parametrize("workspace", [False, True])
 def test_templates_show_secret_examples_and_doctor_check(tmp_path, monkeypatch, workspace):
     path = _render(tmp_path, monkeypatch, workspace)
     cfg = Config().load(path)

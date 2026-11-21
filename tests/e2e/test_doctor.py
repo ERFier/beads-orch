@@ -70,7 +70,9 @@ def test_healthy_workspace(workspace, tmp_path):
     )
     toml = ws.sys / "orch.toml"
     base = toml.read_text(encoding="utf-8").replace(
-        "[repos.csaf-toolkit]\n", '[repos.csaf-toolkit]\nfix_command = "true"\n', 1
+        "[repos.csaf-toolkit]\n",
+        '[repos.csaf-toolkit]\nfix_command = "true"\nstandalone_test_command = "true"\n',
+        1,
     )
     # architecture-review is opt-in; doctor reports it as not set up without a trigger.
     toml.write_text(

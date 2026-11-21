@@ -6,6 +6,44 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.71.1] - 2026-11-21
+
+### Fixed
+
+- A rerun of a change member now syncs the base branch into the change's integration branch even when the member's worktree already exists, and brings that worktree up to the integration branch by fast-forward or merge; a worktree with uncommitted or conflicting work defers the rerun and keeps its work.
+- A second restart-self request collected in the same pass is now cancelled or held with the first instead of being dropped with its pending restart mark.
+- Release-pipeline `command:` steps such as the install no longer wait for gate CPU capacity: they use their own past run times, or a small fixed need, instead of the gate estimate.
+- When several self-restart requests are collected in one pass and the re-exec fails, all of them now end held with the same "restart failed" reason, even if a stop arrives meanwhile.
+- When two pipelines request a restart in the same pass and the restart does not happen (a stop request, or `exec` fails), both runs are now recovered together instead of one being held and the other cancelled.
+
+
+## [0.71.0] - 2026-11-21
+
+### Added
+
+- Repos can gate standalone ticket merges with `standalone_test_command`, backed by a full base-branch gate every `base_gate_every` merges; attempt gates now receive `ORCH_GATE_CHANGED`.
+
+### Changed
+
+- Changed: an attempt gate pass is no longer reused as the full merge gate; the merge gate runs.
+
+### Fixed
+
+- A base gate no longer reruns on every loop pass after the base branch was rewritten or its counter section was malformed.
+- A docs-only merge gate chosen by a gate rule no longer resets the base-gate count.
+- A limit-stop triage that escalates to the human now keeps its whole reason, with the options the human must choose between, in a needs-human comment on the ticket and in the answer shown by `orch questions --triaged`; only the one-line log is still cut.
+- A ticket that waited on a question no longer restarts its agent every minute when the question's own ticket was closed without an answer (for example merged as code): orch now withdraws such a question and logs it once.
+- Escalating a question whose answer ticket still carries role labels now removes every `role:*` label from that ticket before it is reopened with `answer:human`. If the ticket cannot be read or is not found, or a label cannot be removed, the escalation fails with an error before the question is escalated, the ticket is reopened or anybody is notified. Role labels removed before a failing removal may already be gone, and a retry completes the escalation, so a reopened question never keeps a working role.
+- Question tickets no longer inherit the labels of their role-labelled epic; they carry only the labels orch gives them.
+- The base gate now ignores a stored baseline commit that is not a full object id, and `git diff` for changed paths ends options before the revision.
+- The dispatcher no longer runs an implementation or test role on a ticket labelled `question`; answer roles still pick such tickets up.
+- `orch doctor --gate` now runs `gate_setup` in a temporary detached checkout of the base branch instead of an empty directory, so a setup that installs dependencies (`npm ci`, `poetry install`, `go mod download`) no longer fails falsely; a failing setup shows the tail of its output and the directory it ran in.
+
+### Security
+
+- The bug a failed base gate files lists failing tests and counted tickets only inside an escaped JSON block, so no id can become a gate command line.
+
+
 ## [0.70.0] - 2026-11-21
 
 ### Added

@@ -69,16 +69,15 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
         calls.append((argv, kw))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    def no_mkstemp(*a, **k):
-        raise AssertionError("mkstemp called")
-
     monkeypatch.setattr(util, "sh", fake_sh)
-    monkeypatch.setattr(gitops.tempfile, "mkstemp", no_mkstemp)
     assert gates.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == [*gitops.C.gate_shell, "pytest"]
     env = calls[0][1].get("extra_env")
     # ADR-0042: the run's own temp dir, only through the environment, removed afterwards.
     tmp = Path(env["TMPDIR"])
+    # ADR-0175 Decision 5: every attempt gate gets the changed-paths file, outside tmp_path.
+    changed = env.pop("ORCH_GATE_CHANGED")
+    assert not changed.startswith(str(tmp_path))
     assert env == (
         {"ORCH_GATE_SCOPE": "attempt"}
         | dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
@@ -108,7 +107,7 @@ def test_run_gate_timeout_removes_file(monkeypatch, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_run_gate_mkstemp_oserror_propagates(monkeypatch, tmp_path):
+def test_run_gate_mkstemp_oserror_is_env_result_gate_not_started(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "true")
     called = []
 
@@ -117,8 +116,8 @@ def test_run_gate_mkstemp_oserror_propagates(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gitops.tempfile, "mkstemp", bad)
     monkeypatch.setattr(util, "sh", lambda *a, **k: called.append(1))
-    with pytest.raises(OSError):
-        gates.run_gate("r", _issue("true"), tmp_path)
+    ok, why, kind = gates.run_gate("r", _issue("true"), tmp_path)
+    assert (ok, kind) == (False, "env") and why.startswith("gate data files not created")
     assert not called
 
 

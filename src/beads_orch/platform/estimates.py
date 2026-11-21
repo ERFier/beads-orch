@@ -54,6 +54,14 @@ ESTIMATE_WINDOW = 10
 ESTIMATE_MARGIN = 1.25
 
 
+#: The gate stage name of a release-pipeline command step (adapters.gate.run_command).
+COMMAND_STAGE = "pipeline"
+
+#: The need of a command step without a measured run of its own: seconds-long, small.
+COMMAND_DEFAULT_MB = 256.0
+COMMAND_DEFAULT_CORES = 0.5
+
+
 def estimate(
     lines: list[dict],
     work: str,
@@ -109,7 +117,8 @@ def estimate(
         chain.append(("", collect(own)))
     if tool != "":
         chain.append(("work", collect(same_work)))
-    chain.append(("type", collect(same_type)))
+    if work != COMMAND_STAGE or tool != "":  # a command step never borrows the gate estimate
+        chain.append(("type", collect(same_type)))
     for source, samples in chain:
         if samples:
             return (

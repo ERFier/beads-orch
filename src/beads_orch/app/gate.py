@@ -94,13 +94,15 @@ def test_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> s
 def selected_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> str:
     """Merge: the scope's command, else test_command, else the TEST: line.
 
-    The scope's command is `integration_test_command` for scope "integration" when it is a
-    non-empty string. Attempt: TEST: line, attempt_test_command, test_command; `scope` is
-    ignored when merge is False.
+    The scope's command is `integration_test_command` for scope "integration" and
+    `standalone_test_command` for scope "standalone" when it is a non-blank string.
+    Attempt: TEST: line, attempt_test_command, test_command; `scope` is ignored when merge
+    is False.
     """
     if merge:
-        scoped = C.repos[db].get("integration_test_command") if scope == "integration" else None
-        if isinstance(scoped, str) and scoped:
+        names = {"integration": "integration_test_command", "standalone": "standalone_test_command"}
+        scoped = C.repos[db].get(names[scope]) if scope in names else None
+        if isinstance(scoped, str) and scoped.strip():
             return scoped
         if C.repos[db].get("test_command"):
             return C.repos[db]["test_command"]
@@ -271,6 +273,7 @@ def run_gate(
     *,
     scope: str = "full",
     changed_base: str | None = None,
+    facts: dict[str, bool] | None = None,
 ) -> tuple:
     """Run the acceptance gate. Returns (ok, why, gate_kind).
 
@@ -279,10 +282,18 @@ def run_gate(
     A failing `gate_setup` is reported through a temp ORCH_GATE_STATUS file and is "env".
     With `st`, a gate that passed on the same tree and command is skipped and a green run is
     recorded in st["gate_ok"] (ADR-0013 Decisions 2 and 6).
-    `scope` and `changed_base` apply to merge gates only; an attempt gate is always scope
-    "attempt". A merge scope other than "integration" or "full" raises ValueError.
-    `changed_base` names the ref the changed-paths file (ORCH_GATE_CHANGED, merge gates only)
-    and the choice by `gate_rules` are taken against (ADR-0061); an attempt gate gets no file.
+    `scope` applies to merge gates only; an attempt gate is always scope "attempt". A merge
+    scope other than "integration", "standalone" or "full" raises ValueError.
+    `changed_base` names the ref (the ticket's merge target) the changed-paths file
+    (ORCH_GATE_CHANGED, every gate, ADR-0175 Decision 5) and the choice by `gate_rules` are
+    taken against (ADR-0061). A merge gate lists the paths since the merge base; an attempt gate
+    lists the paths that differ between the target tree and HEAD (two-tree diff). Without
+    `changed_base`, or when the diff fails, the file holds `*`. Only merge gates get a report
+    directory.
+    With `facts`, a passing merge gate (run, flaky rerun pass or reused record) sets
+    facts["full"] to whether it covered the repo's full command, unnarrowed: scope `full` and no
+    gate rule chose the command (ADR-0180 Decision 2, REQ-749). A failure, an attempt gate and
+    an empty command leave it unset.
     """
     plan = gate_plan(db, i, path, merge=merge, scope=scope, changed_base=changed_base)
     scope = plan.scope
@@ -295,6 +306,10 @@ def run_gate(
         for cls in (hooks.GATE_BACKENDS.get(n) for n in gate_adapter.stage_backends(db, rule_stage))
         if cls is not None
     )
+
+    def covered() -> None:
+        if facts is not None and merge:
+            facts["full"] = scope == "full" and not by_rules
 
     def last(ok: bool, rerun: bool = False) -> None:
         if track and st is not None:
@@ -355,10 +370,11 @@ def run_gate(
             files = gate_adapter.gate_files(
                 path,
                 scope,
-                changed=merge,
+                changed=True,
                 changed_base=changed_base,
                 report=merge,
-                **({} if paths is gate_policy.NOT_COMPUTED else {"paths": paths}),
+                direct=not merge,
+                **({} if not merge or paths is gate_policy.NOT_COMPUTED else {"paths": paths}),
             )
         except OSError as e:
             return [False, f"gate data files not created: {e}", "env", None]
@@ -389,6 +405,8 @@ def run_gate(
         log(started)
         *done, flaky = execute()
         result = tuple(done)
+        if result[0]:
+            covered()
         if flaky is not None:
             record_flaky(db, i, noted(), *flaky)
         return result
@@ -454,11 +472,14 @@ def run_gate(
             rules=rule_names,
         )
         last(True)
+        covered()
         return True, "", "code"
     log(started)
     *done, flaky = execute()
     result = tuple(done)
     last(result[0], rerun=flaky is not None)
+    if result[0]:
+        covered()
     if flaky is not None:
         tail1, ids = flaky
         record_flaky(db, i, noted(), tail1, ids, st)
@@ -490,12 +511,15 @@ def replay_gate(
     backends: Sequence[Sequence[str]],
     *,
     ticket: str = "",
+    target: str | None = None,
 ) -> list[Replay] | None:
     """Run the gate of `stage` as orch would, once per entry of `backends` (`orch gate run`).
 
     The request is built as `run_gate` and `release_gate` build it. Each entry is the ordered
     backend list of one `run_stage` call. Nothing is journalled, no admission slot is taken, and
-    nothing is retried. None when the stage has no gate command.
+    nothing is retried. None when the stage has no gate command. An attempt gate diffs the
+    worktree directly against `target` (a branch; the base branch when None), as a real attempt
+    gate does; merge and release stages ignore `target`.
     """
     merge = stage != "attempt"
     if stage == "release":
@@ -503,19 +527,24 @@ def replay_gate(
         plan = GatePlan(cmd, "", cmd, "release", "full", (), False, None, "")
         base: str | None = ""
     else:
-        base = f"refs/heads/{base_of(db)}"
+        branch = base_of(db) if merge or not target else target
+        base = f"refs/heads/{branch}"
         scope = "integration" if stage == "integration" else "full"
         plan = gate_plan(db, i, path, merge=merge, scope=scope, changed_base=base)
     if not plan.cmd:
         return None
     path = str(path)
+    replay_paths: dict[str, Any] = (
+        {} if not merge or plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}
+    )
     files = gate_adapter.gate_files(
         path,
         plan.scope,
-        changed=merge,
+        changed=True,
         changed_base=base,
         report=merge,
-        **({} if plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}),
+        direct=not merge,
+        **replay_paths,
     )
     out: list[Replay] = []
     try:
@@ -632,6 +661,7 @@ class TicketGate:
 
     def run(self, request: GateRequest) -> GateOutcome:
         start = time.monotonic()
+        facts: dict[str, bool] = {}
         ok, why, kind = gate_of(
             self.s,
             self.db,
@@ -641,9 +671,12 @@ class TicketGate:
             merge=True,
             scope=request.scope,
             changed_base=f"refs/heads/{self.target}",
+            facts=facts,
         )
         failure = None if ok else ("env" if kind == "env" else "code")
-        return GateOutcome(ok, time.monotonic() - start, failure, why or "")
+        return GateOutcome(
+            ok, time.monotonic() - start, failure, why or "", full=bool(facts.get("full"))
+        )
 
 
 def rule_components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:

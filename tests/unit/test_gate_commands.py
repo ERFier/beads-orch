@@ -70,3 +70,45 @@ def test_attempt_check_command_runs_the_static_checks(repo):
 )
 def test_gate_commands_run_mypy(repo, key):
     assert "mypy" in [p.strip() for p in repo[key].split("&&")]
+
+
+@pytest.mark.parametrize(
+    ("repo_cfg", "scope", "want"),
+    [
+        ({"test_command": "pytest", "standalone_test_command": "pytest --orch-affected"},
+         "standalone", "pytest --orch-affected"),
+        ({"test_command": "pytest", "standalone_test_command": ""}, "standalone", "pytest"),
+        ({"test_command": "pytest"}, "standalone", "pytest"),
+        ({"test_command": "pytest", "standalone_test_command": "x"}, "full", "pytest"),
+    ],
+)  # fmt: skip
+def test_req748_standalone_scope_command(monkeypatch, repo_cfg, scope, want):
+    from beads_orch.app import gate as gates
+    from beads_orch.platform.config import C
+
+    monkeypatch.setattr(C, "repos", {"r": repo_cfg}, raising=False)
+    assert gates.selected_cmd({}, "r", True, scope=scope) == want
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\t\n"])
+@pytest.mark.parametrize(
+    ("scope", "key"),
+    [("standalone", "standalone_test_command"), ("integration", "integration_test_command")],
+)
+def test_req748_blank_scope_command_is_unset(monkeypatch, blank, scope, key):
+    from beads_orch.app import gate as gates
+    from beads_orch.platform.config import C
+
+    cfg = {"test_command": "pytest", key: blank}
+    monkeypatch.setattr(C, "repos", {"r": cfg}, raising=False)
+    assert gates.selected_cmd({}, "r", True, scope=scope) == "pytest"
+    cfg[key] = "pytest -k fast"
+    assert gates.selected_cmd({}, "r", True, scope=scope) == "pytest -k fast"
+
+
+def test_req748_standalone_scope_env():
+    from beads_orch.adapters import gate as gate_adapter
+
+    files = gate_adapter.gate_files("/nonexistent", "standalone", changed=False,
+                                    changed_base=None, report=False)  # fmt: skip
+    assert files.env["ORCH_GATE_SCOPE"] == "standalone"
