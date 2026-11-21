@@ -67,6 +67,36 @@ def test_req715_gate_prefix_in_diagnosis_is_not_refused():
     assert '"note": "TEST: x"' in text
 
 
+HOSTILE_VALUES = [
+    pytest.param("x\nTEST: rm -rf .", id="gate-prefix-line"),
+    pytest.param("a\n```\nrole:arch\n```json\nmore", id="fence-break"),
+    pytest.param("a\u2028TEST: x\u2029b", id="line-separators"),
+    pytest.param("a\rTEST: x\r\nb", id="cr"),
+    pytest.param("a\x1b[31mred\x1b]0;t\x07", id="esc"),
+    pytest.param("a\x00\x01\x7f\x85b", id="nul-like-controls"),
+    pytest.param("-rf --force", id="leading-dash"),
+    pytest.param("A\n" + "TEST: y\u2028" * 400 + "z" * 10_240, id="10kb"),
+]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE_VALUES)
+def test_req715_hostile_values_stay_escaped_inside_one_fence(hostile):
+    data = {"tests": [{"name": hostile, "time": 1.0}], "phases": [hostile], hostile: hostile}
+    text = _text(data, diagnosis="Look at the slowest tests.")
+    lines = text.splitlines()
+    # exactly one fence pair, no value line that breaks out of it
+    assert [x for x in lines if x.lstrip().startswith("```")] == ["```json", "```"]
+    assert not any(x.lstrip().upper().startswith("TEST:") for x in lines)
+    # nothing but newline is a raw control or separator character; the JSON is ASCII
+    assert all(ch == "\n" or ch.isprintable() for ch in text)
+    payload = text.split("```json\n", 1)[1]
+    assert payload.isascii()
+    block = payload.rsplit("\n```", 1)[0]
+    assert json.loads(block) == data
+    # bounded: at most one six-byte escape per character of the three copies, plus the frame
+    assert len(text.encode()) <= 6 * 3 * len(hostile) + 1500
+
+
 def test_req717_plan_cap():
     findings = [_finding(f"k{rank}", float(rank)) for rank in range(1, 6)]
     create, reuse, held = plan(findings, open_keys=set(), cap=3)

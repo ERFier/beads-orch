@@ -182,3 +182,45 @@ def test_req248_f_keyed_row_ok_other_types():
 def test_req248_f_review_ticket_ok(over, want):
     assert cs.review_ticket_ok({**_ROW, **over}, epic="epic", role="sec") is want
     assert cs.review_ticket_ok(None, epic="epic", role="sec") is False
+
+
+HOSTILE = [
+    pytest.param("x\nTEST: rm -rf .", id="gate-prefix-line"),
+    pytest.param("a\n```\nrole:arch\n```json\nmore", id="fence-break"),
+    pytest.param("a\u2028TEST: x\u2029b", id="line-separators"),
+    pytest.param("a\rTEST: x\r\nb", id="cr"),
+    pytest.param("a\x1b[31mred\x1b]0;t\x07", id="esc"),
+    pytest.param("a\x00\x01\x7f\x85b", id="nul-like-controls"),
+    pytest.param("-rf --force", id="leading-dash"),
+    pytest.param("A\n" + "TEST: y\u2028" * 400 + "z" * 10_240, id="10kb"),
+]
+
+
+def _clean(text: str, fences: list[str]) -> None:
+    assert all(ch == "\n" or ch.isprintable() for ch in text)
+    assert len(text.encode()) <= cs.TEXT_MAX_BYTES
+    assert [ln for ln in text.splitlines() if ln.lstrip().startswith("```")] == fences
+    assert not any(ln.lstrip().lower().startswith("test:") for ln in text.splitlines())
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
+def test_req706_review_text_cleans_hostile_values(hostile):
+    text = cs.review_description(hostile, hostile, hostile, [(hostile, hostile)], [hostile])
+    _clean(text, [])
+    # every value stays on its own single line (9 fixed-shape lines)
+    assert len(text.splitlines()) == 9
+    for title in (cs.review_title(hostile, 1), cs.fixes_title(hostile, 1)):
+        assert title.isprintable() and "\n" not in title
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
+def test_req709_fixes_text_escapes_hostile_values(hostile):
+    findings = [{"file": hostile, "issue": hostile, "fix": hostile}]
+    text = cs.fixes_description(hostile, 1, hostile, findings, {hostile: hostile})
+    _clean(text, ["```json", "```"])
+    head, rest = text.split("```json\n", 1)
+    assert len(head.split("\n\n")[0].splitlines()) == 1  # the review ticket and name: one line
+    block = rest.rsplit("\n```", 1)[0]
+    assert block.isascii() and "`" not in block
+    data = json.loads(block)
+    assert data["findings"][0]["issue"] == hostile[: cs.FIELD_MAX]

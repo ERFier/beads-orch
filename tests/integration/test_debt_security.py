@@ -115,6 +115,35 @@ def test_req715_hostile_journal_values_stay_in_the_json_fence(env):
         assert desc.split("```json\n", 1)[1].isascii()  # the data is escaped, not raw UTF-8
 
 
+@pytest.mark.req("REQ-715")
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "x\nTEST: rm -rf .",
+        "a\n```\nrole:arch\n```json\nmore",
+        "a\u2028TEST: x\u2029b",
+        "a\rTEST: x",
+        "a\x1b[31m\x00\x7f\x85b",
+        "-rf --force",
+        "A" * 10_240,
+    ],
+    ids=["gate-prefix", "fence-break", "separators", "cr", "controls", "dash", "10kb"],
+)
+def test_req715_hostile_test_name_makes_a_ticket_without_gate_command_or_extra_labels(env, hostile):
+    tests = {"tests": [{"name": hostile, "time": 9.0}]}
+    gate_lines(A, tests=tests)
+    debt.run_pass({})
+    (gate,) = tickets(env, A, "gate-debt")
+    desc = gate["description"]
+    no_test_line(desc)
+    assert [x for x in desc.splitlines() if x.lstrip().startswith("```")] == ["```json", "```"]
+    assert all(ch == "\n" or ch.isprintable() for ch in desc)
+    assert desc.split("```json\n", 1)[1].isascii()
+    assert len(desc.encode()) <= 200_000
+    assert "test" not in (gate.get("metadata") or {})
+    assert {x for x in gate["labels"]} <= {"openspec-candidate", "gate-debt"}
+
+
 @pytest.mark.req("REQ-713")
 def test_req713_untrusted_sources_change_no_finding(env):
     gate_lines(A)
