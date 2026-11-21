@@ -6,6 +6,25 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.70.0] - 2026-11-21
+
+### Added
+
+- An opt-in per-repo key `gate_trend_pct` files the gate-debt candidate when the median full merge gate rises more than that percentage over the previous window, and the candidate's data carries the trend.
+
+### Changed
+
+- The architecture guide now states that every work attempt, a retry after needs-human included, first merges the current base into the ticket branch, and that a worktree with uncommitted tracked leftovers skips that merge.
+
+### Fixed
+
+- A merged or closed unit no longer logs 'approval removed, no longer ready to merge' after its merge; the line stays for a unit that lost its ready state while still open.
+- A pending `restart-self` now says so: the pipeline logs once what the restart waits for, and `orch status` shows `<db>: restart pending since <time>, running <old>, installed <new>`.
+  While a restart is pending no job of any kind starts, a merge queue stops before its next row, and a refused ticket is logged as `dispatch: a ticket not started: restart-self pending ...` instead of `starting work again`.
+  The steps after `restart-self` run only in the restarted process, and a restart collected while other jobs still run (in the final drain, at idle, or with `max_parallel = 1`) runs before the loop waits again or exits.
+- A replan of a ticket without a change label, whose parent is an epic, can now make it wait for an open sibling under that epic.
+
+
 ## [0.69.0] - 2026-11-20
 
 ### Fixed

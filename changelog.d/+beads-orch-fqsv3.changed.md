@@ -1,1 +1,0 @@
-The architecture guide now states that every work attempt, a retry after needs-human included, first merges the current base into the ticket branch, and that a worktree with uncommitted tracked leftovers skips that merge.
