@@ -32,7 +32,7 @@ EOF
 ```
 `--answerer human` only for product, business, priority, outward-facing or security risk-acceptance questions; an environment-caused test failure or a test-only scope addition (a test-infrastructure file the ticket's tests need) is a question for `--answerer opus`. `--answerer system` if a contract or interface owned by another repo is affected.
 
-If `ask` prints an earlier answer instead of telling you to stop, continue with that answer and do not ask again.
+If `ask` prints an earlier answer instead of telling you to stop, continue with that answer and do not ask again. An answer starting with "withdrawn:" means the question was withdrawn unanswered: decide from the ticket and its contract if you can, otherwise ask again with the new context.
 
 If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 
