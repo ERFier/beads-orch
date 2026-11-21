@@ -197,8 +197,8 @@ def test_replan_limit_sends_needs_human(workspace):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: false",
+        "--metadata",
+        json.dumps({"test": "false"}),
         "-p",
         "1",
     )["id"]
@@ -223,8 +223,8 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -277,8 +277,8 @@ def test_approve_while_main_dirty_holds_ticket(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -319,8 +319,8 @@ def _ready_ticket_with_open_child(ws):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -574,8 +574,8 @@ def test_env_gate_failure_goes_to_needs_human(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: _orch_nonexistent_gate_command_xyz_",
+        "--metadata",
+        json.dumps({"test": "_orch_nonexistent_gate_command_xyz_"}),
         "-p",
         "1",
     )["id"]
@@ -603,8 +603,8 @@ def test_missing_venv_activation_reports_shells_message(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: . {missing} && true",
+        "--metadata",
+        json.dumps({"test": f". {missing} && true"}),
         "-p",
         "1",
     )["id"]
@@ -665,8 +665,8 @@ def test_missing_tool_program_does_not_crash_loop(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -708,8 +708,8 @@ def test_bash_env_error_on_second_gate_line_counts_as_code(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {gate}",
+        "--metadata",
+        json.dumps({"test": gate}),
         "-p",
         "1",
     )["id"]
@@ -735,8 +735,8 @@ def test_empty_gate_output_counts_as_code(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: false",
+        "--metadata",
+        json.dumps({"test": "false"}),
         "-p",
         "1",
     )["id"]
@@ -819,8 +819,8 @@ def test_red_gate_escalates_simple_to_complex(workspace):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: false",
+        "--metadata",
+        json.dumps({"test": "false"}),
         "-p",
         "1",
     )["id"]
@@ -852,8 +852,8 @@ def test_last_role_in_chain_sends_needs_human_keeping_role(workspace):
         "task",
         "-l",
         "role:dead-end-impl",
-        "-d",
-        "TEST: false",
+        "--metadata",
+        json.dumps({"test": "false"}),
         "-p",
         "1",
     )["id"]
@@ -880,8 +880,8 @@ def test_default_replan_limit_needs_human_after_one_replan(workspace):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: false",
+        "--metadata",
+        json.dumps({"test": "false"}),
         "-p",
         "1",
     )["id"]
@@ -918,8 +918,8 @@ def test_higher_replan_limit_allows_two_replans(workspace):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: false",
+        "--metadata",
+        json.dumps({"test": "false"}),
         "-p",
         "1",
     )["id"]
@@ -1179,7 +1179,9 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
         "-l",
         "role:impl-simple",
         "-d",
-        f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+        f"FAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -1191,8 +1193,8 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -1255,7 +1257,9 @@ def test_sigint_two_aborts_ticket_exits_130(workspace, tmp_path, monkeypatch, jo
             "-l",
             "role:impl-simple",
             "-d",
-            "TEST: true\nFAKE_SLEEP: 10",
+            "FAKE_SLEEP: 10",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-p",
             "0",
         )["id"]
@@ -1297,8 +1301,8 @@ def test_config_reload_merges_pending_ready_to_merge(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -1360,8 +1364,8 @@ def test_invalid_toml_logs_error_and_loop_continues(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -1395,7 +1399,9 @@ def test_review_rounds_after_replan_sends_needs_human(workspace):
         "-l",
         "role:impl-complex",
         "-d",
-        "TEST: true\nREVIEW: changes_requested",
+        "REVIEW: changes_requested",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -1453,8 +1459,8 @@ def test_interrupted_run_recovered_and_orphan_listed(workspace):
         "task",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -1613,7 +1619,7 @@ def _interrupted_ticket(ws):
     blocker = ws.bd("csaf-toolkit", "create", "Blocker", "-t", "task", "-d", "x", "-p", "2")["id"]
     t1 = ws.bd(
         "csaf-toolkit", "create", "Interrupted task", "-t", "task", "-l", "role:arch",
-        "-d", "TEST: true", "-p", "1",
+        "--metadata", json.dumps({"test": "true"}), "-p", "1",
     )["id"]  # fmt: skip
     ws.bd("csaf-toolkit", "dep", "add", t1, blocker)
     ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
@@ -1683,7 +1689,7 @@ def test_req591_interrupted_review_request_is_adopted_at_restart(
     ws = workspace()
     t1 = ws.bd(
         "csaf-toolkit", "create", "Add account deletion command", "-t", "task",
-        "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1",
+        "-l", "role:impl-simple", "--metadata", json.dumps({"test": "true"}), "-p", "1",
     )["id"]  # fmt: skip
     path = os.environ["PATH"]
     _kill_orch_after_bd(monkeypatch, tmp_path, kill_after)
@@ -1720,7 +1726,7 @@ def test_interrupted_review_request_with_unparsable_create_output_is_adopted(
     ws = workspace()
     t1 = ws.bd(
         "csaf-toolkit", "create", "Add feature", "-t", "task",
-        "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1",
+        "-l", "role:impl-simple", "--metadata", json.dumps({"test": "true"}), "-p", "1",
     )["id"]  # fmt: skip
     path = os.environ["PATH"]
     real = shutil.which("bd")
@@ -1770,7 +1776,7 @@ def test_recovery_closes_a_ticket_whose_branch_was_merged_before_the_crash(works
     for name, merge in (("merged", True), ("unmerged", False)):
         t = ws.bd(
             repo, "create", f"Crashed {name}", "-t", "task", "-l", "role:arch",
-            "-d", "TEST: true", "-p", "1",
+            "--metadata", json.dumps({"test": "true"}), "-p", "1",
         )["id"]  # fmt: skip
         ws.bd(repo, "update", t, "--status", "in_progress")
         tids[name] = t
@@ -1840,7 +1846,7 @@ def test_recovery_of_a_kill_with_two_jobs(workspace):
     t1 = _interrupted_ticket(ws)
     t2 = ws.bd(
         "csaf-toolkit", "create", "Second task", "-t", "task", "-l", "role:arch",
-        "-d", "TEST: true", "-p", "1",
+        "--metadata", json.dumps({"test": "true"}), "-p", "1",
     )["id"]  # fmt: skip
     ws.bd("csaf-toolkit", "dep", "add", t2, ws.bd("csaf-toolkit", "create", "B2", "-d", "x")["id"])
     ws.bd("csaf-toolkit", "update", t2, "--status", "in_progress")
@@ -1862,15 +1868,16 @@ def test_recovery_skips_hold_label_and_closed_tickets_and_orphan_list_ignores_ho
     """
     ws = workspace()
 
-    def make(title, desc, label="role:arch"):
+    def make(title, label="role:arch"):
         return ws.bd(
-            "csaf-toolkit", "create", title, "-t", "task", "-l", label, "-d", desc, "-p", "1"
-        )["id"]
+            "csaf-toolkit", "create", title, "-t", "task", "-l", label,
+            "--metadata", json.dumps({"test": "true"}), "-p", "1",
+        )["id"]  # fmt: skip
 
-    held = make("In-review task", "TEST: true")
+    held = make("In-review task")
     ws.bd("csaf-toolkit", "label", "add", held, "awaiting-review")
     ws.bd("csaf-toolkit", "update", held, "--status", "in_progress")
-    done = make("Already-done task", "TEST: true")
+    done = make("Already-done task")
     ws.bd("csaf-toolkit", "update", done, "--status", "closed")
 
     status = ws.orch("status")
@@ -1890,7 +1897,7 @@ def test_recovery_skips_hold_label_and_closed_tickets_and_orphan_list_ignores_ho
     assert "recovered interrupted run" not in out
 
 
-def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0"):
+def _create_doc_ticket(ws, title, test="true", role="role:arch", prio="0"):
     return ws.bd(
         "csaf-toolkit",
         "create",
@@ -1899,8 +1906,8 @@ def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0")
         "docs",
         "-l",
         role,
-        "-d",
-        desc,
+        "--metadata",
+        json.dumps({"test": test}),
         "-p",
         prio,
     )["id"]
@@ -1909,7 +1916,7 @@ def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0")
 def test_approve_during_run_keeps_both_state_changes(workspace):
     """REQ-8: `orch approve` merging A while `orch run` processes B loses neither result."""
     ws = workspace()
-    a = _create_doc_ticket(ws, "Update readme", "TEST: sleep 4")  # slow gate: approve outlasts run
+    a = _create_doc_ticket(ws, "Update readme", "sleep 4")  # slow gate: approve outlasts run
     ws.orch("run", "--max", "1")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[a]["labels"]
     b = ws.bd(
@@ -1921,7 +1928,9 @@ def test_approve_during_run_keeps_both_state_changes(workspace):
         "-l",
         "role:impl-simple",
         "-d",
-        "TEST: true\nFAKE_SLEEP: 1",
+        "FAKE_SLEEP: 1",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -2007,7 +2016,9 @@ def _hooked_ticket(ws, hook):
         "-l",
         "role:impl-simple",
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -2202,8 +2213,8 @@ def _fingerprint_ws(workspace, monkeypatch, mode):
             "task",
             "-l",
             "role:impl-simple",
-            "-d",
-            "TEST: true",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-p",
             prio,
         )["id"]
@@ -2272,7 +2283,9 @@ def _hook_ticket(ws, hook, role="impl-simple"):
         "-l",
         f"role:{role}",
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -2327,7 +2340,9 @@ def _guard_ticket(ws, tmp_path, body, role="impl-simple", first="implementer", t
         "-l",
         f"role:{role}",
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -2433,8 +2448,8 @@ def _readme_ticket(ws, test):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test}",
+        "--metadata",
+        json.dumps({"test": test}),
         "-p",
         "1",
     )["id"]
@@ -2490,7 +2505,7 @@ def _toolkit_head(ws):
 
 
 def _docs_ticket(ws, test_line):
-    description = f"TEST: {test_line}" if test_line else "x"
+    gate = ["--metadata", json.dumps({"test": test_line})] if test_line else ["-d", "x"]
     return ws.bd(
         "csaf-toolkit",
         "create",
@@ -2499,8 +2514,7 @@ def _docs_ticket(ws, test_line):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        description,
+        *gate,
         "-p",
         "1",
     )["id"]
@@ -2605,8 +2619,8 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f'TEST: test "$VIRTUAL_ENV" = {venv}',
+        "--metadata",
+        json.dumps({"test": f'test "$VIRTUAL_ENV" = {venv}'}),
         "-p",
         "1",
     )["id"]
@@ -2618,8 +2632,8 @@ def test_gate_setup_venv_and_absolute_gate_shell(workspace, tmp_path):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -2714,12 +2728,20 @@ def _parent_with_children(ws, n):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
     )["id"]
     for k in range(n):
         ws.bd(
-            "csaf-toolkit", "create", f"Kid {k}", "-t", "task", "--parent", tid, "-d", "TEST: true"
+            "csaf-toolkit",
+            "create",
+            f"Kid {k}",
+            "-t",
+            "task",
+            "--parent",
+            tid,
+            "--metadata",
+            json.dumps({"test": "true"}),
         )
     return tid
 
@@ -2732,7 +2754,17 @@ def test_hold_is_logged_once_per_descendant_set_across_passes(workspace, monkeyp
         assert order.next_ticket()[1] is None
     out = capsys.readouterr().out
     assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2") == 1
-    ws.bd("csaf-toolkit", "create", "Kid 3", "-t", "task", "--parent", tid, "-d", "TEST: true")
+    ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Kid 3",
+        "-t",
+        "task",
+        "--parent",
+        tid,
+        "--metadata",
+        json.dumps({"test": "true"}),
+    )
     assert order.next_ticket()[1] is None
     assert order.next_ticket()[1] is None
     out = capsys.readouterr().out
@@ -2880,15 +2912,15 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     late = ws.bd(repo, "create", "Late", "-t", "task", "--parent", epic, "-d", "x")["id"]
     assert late not in labelled()
 
-    def set_test_line(tid, line):  # the fake bd has no description update
+    def set_test_cmd(tid, cmd):  # the fake bd has no metadata update
         db = ws.root / repo / ".beads" / "db.json"
         data = json.loads(db.read_text(encoding="utf-8"))
-        data["i"][tid]["description"] = f"Spec tasks: 1.1\n{line}"
-        data["i"][tid].get("metadata", {}).pop("test", None)  # the planner's test_commands entry
+        data["i"][tid]["description"] = "Spec tasks: 1.1"
+        data["i"][tid].setdefault("metadata", {})["test"] = cmd  # replaces the planner's entry
         db.write_text(json.dumps(data), encoding="utf-8")
 
     broken = tickets["Implement spec task 1.1"]
-    set_test_line(broken, "TEST: false")
+    set_test_cmd(broken, "false")
     monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
     out = ""
     for _ in range(6):  # the broken ticket escalates to a replan, which splits it
@@ -2900,7 +2932,7 @@ def test_plan_integrity_end_to_end(workspace, monkeypatch):
     subs = sorted(i for i, x in ws.issues(repo).items() if x["title"].startswith("Sub "))
     assert len(subs) == 2 and set(subs) <= set(labelled())
     assert f"{broken}: held by open sub-tickets" in out
-    set_test_line(broken, "TEST: true")  # the split is what fixes it
+    set_test_cmd(broken, "true")  # the split is what fixes it
 
     starting = f"{broken} (csaf-toolkit): starting"
     ws.orch("approve", subs[0])
@@ -3029,7 +3061,7 @@ review_role = ""
 """
 
 
-def _ticket_for_role(ws, role, desc):
+def _ticket_for_role(ws, role, test):
     tid = ws.bd(
         "csaf-toolkit",
         "create",
@@ -3038,8 +3070,8 @@ def _ticket_for_role(ws, role, desc):
         "docs",
         "-l",
         f"role:{role}",
-        "-d",
-        desc,
+        "--metadata",
+        json.dumps({"test": test}),
         "-p",
         "0",
     )["id"]
@@ -3049,7 +3081,7 @@ def _ticket_for_role(ws, role, desc):
 
 def test_attempt_gate_records_last_gate_with_the_branch_head(workspace):
     ws = workspace()
-    tid = _ticket_for_role(ws, "arch", "TEST: true")
+    tid = _ticket_for_role(ws, "arch", "true")
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
     last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
     assert last["command"] == "true" and last["passed"] is True and last["rerun"] is False
@@ -3062,7 +3094,7 @@ def test_attempt_gate_records_last_gate_with_the_branch_head(workspace):
 
 def test_role_without_tests_records_an_empty_last_gate(workspace):
     ws = workspace(extra_roles=_NO_GATE_ROLE)
-    tid = _ticket_for_role(ws, "no-gate-role", "TEST: true")
+    tid = _ticket_for_role(ws, "no-gate-role", "true")
     last = _state_ticket(ws, "csaf-toolkit", tid)["last_gate"]
     assert last["command"] == "" and last["passed"] is True and last["rerun"] is False
 
@@ -3260,7 +3292,9 @@ def _rerun_ws(workspace, tmp_path, agent, *, plugin=None, body="", timeout=None)
 def _rerun_ticket(ws, hook, extra="", role="impl-simple"):
     return ws.bd(
         "csaf-toolkit", "create", "Rerun", "-t", "task", "-l", f"role:{role}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1",
+        f"FAKE_HOOK: {hook}\n{extra}",
+        "--metadata",
+        json.dumps({"test": "true"}), "-p", "1",
     )["id"]  # fmt: skip
 
 
@@ -3881,7 +3915,7 @@ def _pause_entry(delta=timedelta(hours=1), **kw):
 
 def _hold_ticket(ws, role, title):
     return ws.bd(
-        "csaf-toolkit", "create", title, "-t", "task", "-l", f"role:{role}", "-d", "TEST: true",
+        "csaf-toolkit", "create", title, "-t", "task", "-l", f"role:{role}", "--metadata", json.dumps({"test": "true"}),
         "-p", "1",
     )["id"]  # fmt: skip
 
@@ -4014,8 +4048,8 @@ def test_running_marker_with_live_pid_is_still_recovered(workspace):
         "task",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -4151,8 +4185,8 @@ def _work_ticket(ws, title, priority):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         str(priority),
     )["id"]
@@ -4220,8 +4254,8 @@ def _wip_workspace(workspace, limit=None, waiting=3):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
     )["id"]
     return ws, new
 
@@ -4251,11 +4285,11 @@ def test_req548_running_new_work_holds_the_next_new_ticket(workspace, monkeypatc
             ws.bd("csaf-toolkit", "close", t["id"])
     held = ws.bd(
         "csaf-toolkit", "create", "Held", "-t", "task", "-l", "role:impl-simple", "-p", "1",
-        "-d", f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+        "-d", f"FAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}", "--metadata", json.dumps({"test": "true"}),
     )["id"]  # fmt: skip
     later = ws.bd(
         "csaf-toolkit", "create", "Later", "-t", "task", "-l", "role:impl-simple", "-p", "2",
-        "-d", "TEST: true",
+        "--metadata", json.dumps({"test": "true"}),
     )["id"]  # fmt: skip
 
     p = _start_orch_bg(ws, "run")
@@ -4317,7 +4351,7 @@ def test_review_runs_while_new_work_held(workspace, monkeypatch):
 def _expedite_ticket(ws, title, priority, role="arch"):
     return ws.bd(
         "csaf-toolkit", "create", title, "-t", "docs", "-l", f"role:{role}",
-        "-d", "TEST: true", "-p", str(priority),
+        "--metadata", json.dumps({"test": "true"}), "-p", str(priority),
     )["id"]  # fmt: skip
 
 
@@ -4539,8 +4573,8 @@ def _arch_ticket(ws):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]
@@ -4605,11 +4639,11 @@ def test_answer_depends_on_makes_the_ticket_wait_until_the_blocker_merges(worksp
     ws = workspace()
     blocker = ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch,change:x",
-        "-d", "TEST: true", "-p", "0",
+        "--metadata", json.dumps({"test": "true"}), "-p", "0",
     )["id"]  # fmt: skip
     tid = ws.bd(
         "csaf-toolkit", "create", "Work", "-t", "task", "-l", "role:impl-simple,change:x",
-        "-d", "FAKE_ASK: opus\nTEST: true", "-p", "1",
+        "-d", "FAKE_ASK: opus", "--metadata", json.dumps({"test": "true"}), "-p", "1",
     )["id"]  # fmt: skip
     monkeypatch.setenv("FAKE_ANSWER_DEPENDS_ON", json.dumps([blocker]))
     for _ in range(4):
