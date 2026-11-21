@@ -71,6 +71,19 @@ integration_test_command = 'p() { [ -z "${ORCH_GATE_PHASES:-}" ] || printf "begi
 # saved ~30 s summed while the suite grew 44 %); a hand-run e2e->integration demotion pass replaces
 # them. Put back to 300 when that pass ends (supervisor handover).
 gate_target_s    = 3600
+# Trend trigger (follow-up beads-orch-lhp8e, user decision 2026-11-21): file gate debt when the
+# median full merge gate rises by more than 25 % over the window before it (median ~897 s today).
+gate_trend_pct   = 25
+# Debt detectors (follow-ups 6jogx, 0nppr, 8jig7; user decisions 2026-11-21):
+# size: tolerate today's excess (19 files, 11,018 lines), file only when it grows;
+# boundary: target 0, files one candidate for the 340 private cross-module names now;
+# paths: target 0, files one candidate for the 6 second paths now.
+size_budget          = "size-budget.toml"
+size_debt_target     = 11018
+boundary_budget      = "boundary-budget.toml"
+boundary_debt_target = 0
+path_registry        = "path-registry.toml"
+path_debt_target     = 0
 # Test budget per change (ADR-0029): file a test-debt candidate when a change adds more than
 # 30 s to the full merge gate or more than 5 tests in tests/e2e.
 test_budget_s    = 30
@@ -83,7 +96,10 @@ attempt_check_command = 'ruff check . && ruff format --check . && mypy'
 flaky_debt_threshold = 3
 # Scheduled bd gc (follow-up beads-orch-b1cc, 2026-11-06; ADR-0115): the store was 1.8 GiB.
 bd_gc = { every_h = 24 }
-attempt_test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "(unit or integration) and not serial" --dist worksteal && python -m pytest -q -m "(unit or integration) and serial"'
+# --orch-affected on both pytest calls (follow-up beads-orch-uzy72 item 1, user decision 2026-11-21):
+# baseline median of the last 20 attempt gates on the old command 362 s; after 20 new ones compare
+# in orch metrics and revert this edit if the median did not fall.
+attempt_test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "(unit or integration) and not serial" --dist worksteal --orch-affected && python -m pytest -q --orch-affected -m "(unit or integration) and serial"'
 # A failed gate is rerun once with only the failed tests; a pass is reported as flaky (ADR-0013).
 gate_rerun       = 'ruff check . && ruff format --check . && mypy && python -m pytest -q --lf --lfnf=none'
 adr_dir          = "docs/adr"
@@ -102,6 +118,12 @@ notes = "The dispatcher itself: a stdlib-only Python package. The running dispat
 # Docs-only ticket and change merges run lint, the unit tier, the doc readers of
 # tests/affected.py (READERS: tests/integration/test_extending.py) and the strict docs build
 # instead of the full suite (ADR-0061; beads-orch-n32x.17). src/** and tests/** have no rule.
+# Architecture review (follow-up beads-orch-oj84u, user decision 2026-11-21): after every 50
+# change merges into develop, and on each release and debt signal.
+[repos.beads-orch.architecture_review]
+every = 50
+on    = ["release", "debt"]
+
 [[repos.beads-orch.gate_rules]]
 name    = "docs"
 paths   = ["docs/**", "openspec/**", "changelog.d/**", "*.md"]
