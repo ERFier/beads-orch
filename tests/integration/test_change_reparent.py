@@ -8,7 +8,6 @@ A ticket its change cannot take is held: one question, needs-human, no worktree,
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 
 from tests.e2e.test_flow_change_integration import (
@@ -257,32 +256,13 @@ def test_ticket_with_old_epic_prefix_reparented_under_another_change_uses_that_c
     assert _rev(ws, "develop") == develop
 
 
-STALE_HOOK = """\
-import os, subprocess
-from beads_orch.app import gitops
-
-_real = gitops.do_merge
-
-
-def do_merge(db, tid, s, target=None, **k):
-    spec = os.environ.pop("ORCH_TEST_REPARENT", "")
-    if spec and spec.split(":")[0] == tid and target == "develop":
-        _, epic, beads = spec.split(":", 2)
-        env = os.environ | {"BEADS_DIR": beads}
-        subprocess.run(
-            ["bd", "update", tid, "--parent", epic], env=env, check=True, capture_output=True
-        )
-        open(os.environ["ORCH_TEST_REPARENT_MARK"], "w").close()
-    return _real(db, tid, s, target, **k)
-
-
-gitops.do_merge = do_merge
-"""
-
-
 def test_queued_merge_with_a_stale_develop_target_merges_into_the_integration_branch(
-    workspace, tmp_path, monkeypatch
+    workspace, monkeypatch
 ):
+    from beads_orch.app import gitops
+    from beads_orch.platform.config import C
+    from beads_orch.store.state import load_state
+
     ws = workspace()
     _configure(ws)
     _plan(ws)
@@ -296,18 +276,13 @@ def test_queued_merge_with_a_stale_develop_target_merges_into_the_integration_br
     else:
         raise AssertionError(f"{tid} never waited for its merge")
     branch = _branch_of(ws, tid)
-    ws.orch("approve", tid)  # the merge queue now holds target=develop for it
-    hook = tmp_path / "stale-hook"
-    hook.mkdir()
-    (hook / "sitecustomize.py").write_text(STALE_HOOK, encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", f"{hook}{os.pathsep}{os.environ['PYTHONPATH']}")
-    mark = tmp_path / "reparented"
-    monkeypatch.setenv("ORCH_TEST_REPARENT_MARK", str(mark))
-    beads = str(ws.root / REPO / ".beads")
-    # the ticket moves under the change after the queue took target=develop, before do_merge
-    monkeypatch.setenv("ORCH_TEST_REPARENT", f"{tid}:{change_epic(ws)}:{beads}")
-    _run_until_closed(ws, tid)
-    assert mark.exists()  # the reparent happened inside do_merge(target="develop")
+    # the ticket moves under the change after a merge was queued with target=develop
+    ws.bd(REPO, "update", tid, "--parent", change_epic(ws))
+    monkeypatch.setenv("BEADS_DIR", str(ws.root / REPO / ".beads"))
+    monkeypatch.chdir(ws.sys)
+    C.load(ws.sys / "orch.toml")
+    ok, why, kind = gitops.do_merge(REPO, tid, load_state(), "develop")  # the stale target
+    assert (ok, kind) == (True, ""), why
     _merge_of(ws, branch, BRANCH)
     assert tid in _state(ws)["specs"][KEY]["tickets"]
     assert f"Merge branch '{branch}'" not in _git(ws, "log", "--format=%s", "develop")
