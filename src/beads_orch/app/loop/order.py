@@ -226,6 +226,9 @@ def dispatchable(
         hold = HOLD_LABELS & set(labels(i))
         role = role_of(i)
         mine = role in C.roles and C.roles[role].get("level", "repo") == level_of(db)
+        # A question is answered by answer roles only; a work role never runs on it (uybjp.6).
+        if mine and "question" in labels(i) and C.roles[role].get("kind") == "work":
+            mine = False
         if status != "open" or hold:
             if skipped is not None and mine:
                 if hold:

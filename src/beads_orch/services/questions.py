@@ -499,7 +499,16 @@ class QuestionRouter:
         """
         if ticket is not None:
             tracker = self._trackers(ticket.db)
-            tracker.remove_label(ticket.id, f"role:{ticket.role}")
+            held = tracker.get(ticket.id)  # default check=True: tracker failures raise
+            if held is None:
+                raise RuntimeError(f"{ticket.id}: answer ticket not found, not escalated")
+            have = held.get("labels")
+            have = have if isinstance(have, list) else []
+            stale = {f"role:{ticket.role}"} | {
+                lb for lb in have if isinstance(lb, str) and lb.startswith("role:")
+            }
+            for label in sorted(stale):
+                tracker.remove_label(ticket.id, label, check=True)
             tracker.add_label(ticket.id, "answer:human")
         q = (
             self._questions.update(
