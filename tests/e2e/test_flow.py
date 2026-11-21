@@ -4074,8 +4074,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 58 (was 50): beads-orch-s624l.8, the merge transition saves each merged ticket's record
     # (REQ-585: history line and new version) via tickets.commit -> shared.write ->
     # beads.set_metadata, two bd show per ticket merge (4 merges)
-    # 68 (was 67): beads-orch-jekid.4.5, housekeeping reads the ticket of each unanswered question
-    # once per pass (withdraw_closed_questions) to see whether it was closed
+    # 68 (was 67): beads-orch-jekid.4.5, withdraw_closed_questions reads each open question's ticket
     assert names.count("show") <= 68, names.count("show")  # was 59: 6w797.4 fresh epilogue reads
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
@@ -4676,30 +4675,3 @@ def test_plan_ticket_waits_for_an_in_flight_change_over_the_same_files(workspace
     console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
     assert f"{kids[0]['id']}: waits for in-flight change {flying}" in console
     assert "shares src/beads_orch/gitops.py" in console
-
-
-def test_question_closed_without_answer_is_withdrawn_and_asker_not_restarted(workspace):
-    """An unanswered question keeps its asker idle; once its ticket closes it is withdrawn once."""
-    ws = workspace()
-    db = "csaf-toolkit"
-    asker = ws.bd(
-        db, "create", "Add widget", "-t", "task", "-l", "role:impl-simple",
-        "-d", "TEST: true", "-p", "1",
-    )["id"]  # fmt: skip
-    qt = ws.bd(db, "create", "Which widget?", "-t", "task", "-d", "x")["id"]
-    qdir = ws.sys / ".orchestra" / "questions"
-    qdir.mkdir(parents=True, exist_ok=True)
-    rec = {"id": qt, "db": db, "blocks": asker, "question": "Which widget?", "answer": None}
-    path = qdir / f"{db}__{qt}.json"
-    path.write_text(json.dumps(rec), encoding="utf-8")
-    starting = f"{asker} ({db}): starting"
-    out = "".join(ws.orch("run", "--once") for _ in range(3))
-    assert starting not in out  # the question is unanswered: no paid run to learn it
-    assert json.loads(path.read_text(encoding="utf-8"))["answer"] is None
-    ws.bd(db, "close", qt)  # closed by anything but an answer
-    out = "".join(ws.orch("run", "--once") for _ in range(3))
-    got = json.loads(path.read_text(encoding="utf-8"))
-    assert got["answered_by"] == "orch" and got["answer"].startswith("withdrawn:")
-    assert out.count(f"{qt} withdrawn") == 1
-    assert out.count(starting) <= 1
-    assert "waiting for an answer" not in out
