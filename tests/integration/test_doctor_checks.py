@@ -256,8 +256,16 @@ def test_req415_old_bd_fails_doctor_but_dispatches_with_local_state(
     before = {p: p.read_bytes() for p in ws.root.rglob("db.json")}
     # The old bd lists neither update metadata flag: one fail line per missing flag.
     assert [(x.status, x.message, x.hint) for x in _lines(ctx, "bd")] == [
-        ("fail", "bd lacks --set-metadata", "install bd 1.3.1 or later"),
-        ("fail", "bd lacks --unset-metadata", "install bd 1.3.1 or later"),
+        (
+            "fail",
+            "bd lacks --set-metadata; orch cannot set gate commands",
+            "install bd 1.3.1 or later",
+        ),
+        (
+            "fail",
+            "bd lacks --unset-metadata; orch cannot set gate commands",
+            "install bd 1.3.1 or later",
+        ),
     ]
     assert {p: p.read_bytes() for p in ws.root.rglob("db.json")} == before
     assert not (ws.sys / ".orchestra" / "state.json").exists()
@@ -290,13 +298,22 @@ def test_req420_current_bd(workspace):
     assert x.status == "ok"
 
 
-def test_req420_old_bd(workspace, monkeypatch):
+def test_req420_bd_without_metadata_fails(workspace, monkeypatch):
+    import sys
+
+    from beads_orch.platform.util import sh
+
     ws, ctx = _ctx(workspace)
     monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
     lines = _lines(ctx, "bd")
     assert {x.status for x in lines} == {"fail"}
-    assert "bd lacks --set-metadata" in [x.message for x in lines]
+    assert "bd lacks --set-metadata; orch cannot set gate commands" in [x.message for x in lines]
     assert {x.hint for x in lines} == {"install bd 1.3.1 or later"}
+    result = sh(
+        [sys.executable, "-m", "beads_orch", "doctor", "--only", "bd"], cwd=ws.sys, check=False
+    )
+    assert result.returncode == 1
+    assert "fail" in result.stdout and "orch cannot set gate commands" in result.stdout
 
 
 def test_bd_predates_dolt(workspace, tmp_path, monkeypatch):
