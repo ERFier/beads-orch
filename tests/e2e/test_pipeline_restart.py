@@ -905,7 +905,7 @@ def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
     pass; each command touches its own marker and waits for the peer's (a bounded loop, so a
     refused start ends the run instead of hanging). The readings plugin (7.5 of 10 cores) runs
     in the orch subprocess; with the gate estimate 7.5 + 3.1 > 9 would park the later start, so
-    the exit 0 of both commands also shows that the load readings and the running start were really there.
+    the handshake (peer-seen) also shows that the readings and a running start were there.
     """
     _env(monkeypatch, tmp_path)
     machine = tmp_path / "machine.toml"
@@ -921,8 +921,9 @@ def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
     for n, repo in enumerate(repos):
         mine, peer = tmp_path / f"mark-{n}", tmp_path / f"mark-{1 - n}"
         cmd = (
-            f"touch {mine}; for i in $(seq 200); do [ -e {peer} ] && exit 0;"
-            " sleep 0.1; done; exit 1"
+            f"touch {mine}; echo installed; for i in $(seq 200);"
+            f" do [ -e {peer} ] && echo peer-seen && exit 0; sleep 0.1; done;"
+            " echo peer-missing; exit 1"
         )
         toml.write_text(
             toml.read_text(encoding="utf-8")
@@ -948,6 +949,12 @@ def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
 
     out = _orch(ws, "run", "--once")
 
+    logs = "".join(
+        f.read_text(encoding="utf-8")
+        for f in sorted((ws.sys / ".orchestra" / "logs").glob("pipeline-*-command-setup-*.log"))
+    )  # a command's output goes to its log file, never to the console
+    assert logs.count("peer-seen") == 2 and logs.count("installed") == 2, logs
+    assert "peer-missing" not in logs, logs
     assert " waits: " not in out and "estimate from gate runs" not in out, out
     steps = [(j["repo"], j["step"], j["outcome"]) for j in _journal(ws)]
     for r in repos:
