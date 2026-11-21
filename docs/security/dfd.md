@@ -1,5 +1,7 @@
 # Data flow diagrams
 
+**Gate command source (ADR-0181, beads-orch-tis1u.2).** F26 and every flow that carries a ticket's gate command carry its Beads metadata key `test` only; a description line starting with `TEST:` is ordinary ticket text (REQ-31 (g)). Diagram labels and descriptions below are updated; a remaining mention of a `TEST:` line is history from before ADR-0181.
+
 ## Data flow diagram — test-fake binaries
 
 This refines this repo's part of the system DFD for the one flow this threat touches: how the committed native fake `bd` is built, stored, verified and executed. All data here is test-only, non-sensitive (**TLP:CLEAR**); the property that matters is **integrity** of executable code crossing into the test trust boundary, not confidentiality.
@@ -115,7 +117,7 @@ Trust-boundary crossings that matter: F2/F17 (orch → agent: what the agent lea
 
 ### Data flow of a gate run
 
-`Config.load` (P8) reads and validates the gate keys from `orch.toml` (D7) at every command start and on every `reload_if_changed`. At start of `orch run` and `orch approve`, preflight (P7) resolves `gate_shell[0]` and probes it. For each gate, `run_gate` (P5) selects the command (attempt gate: the ticket's `TEST:` line from Beads (D2), else `test_command`; merge gate: `test_command`, else the `TEST:` line), composes the script with `gate_setup`, creates the status file (D9) with `mkstemp` in the system temp directory, and starts the gate shell (P6) as `[*gate_shell, script]` in the worktree (D8). After P6 ends, P5 reads D9 only on a non-zero exit, removes it, classifies, and writes the verdict and cause into the ticket and its history (D2, D4; existing flows F16/F17 carry the cause into the next prompt).
+`Config.load` (P8) reads and validates the gate keys from `orch.toml` (D7) at every command start and on every `reload_if_changed`. At start of `orch run` and `orch approve`, preflight (P7) resolves `gate_shell[0]` and probes it. For each gate, `run_gate` (P5) selects the command (attempt gate: the ticket's gate command, its metadata `test` from Beads (D2), else `test_command`; merge gate: `test_command`, else the gate command), composes the script with `gate_setup`, creates the status file (D9) with `mkstemp` in the system temp directory, and starts the gate shell (P6) as `[*gate_shell, script]` in the worktree (D8). After P6 ends, P5 reads D9 only on a non-zero exit, removes it, classifies, and writes the verdict and cause into the ticket and its history (D2, D4; existing flows F16/F17 carry the cause into the next prompt).
 
 ```mermaid
 flowchart LR
@@ -137,7 +139,7 @@ flowchart LR
     P6["P6 gate shell process: setup + command + descendants"]
     D8[("D8 worktree: code and tests under test")]
   end
-  D2[("D2 Beads DB: ticket TEST: line")]
+  D2[("D2 Beads DB: ticket gate command (metadata test)")]
 
   OP -->|"F21 edits gate keys · CLEAR"| D7
   E3 -->|"F22 merged change to orch.toml · reviewed"| D7
@@ -145,7 +147,7 @@ flowchart LR
   P8 -->|"F24 C.gate_shell, gate_setup, test_command"| P5
   P8 -->|"F24 C.gate_shell"| P7
   P7 -->|"F25 [resolved, *gate_shell[1:], 'test -f .orch-preflight'] in temp dir"| P6
-  D2 -->|"F26 first TEST: line · untrusted · single line"| P5
+  D2 -->|"F26 gate command (metadata test) · untrusted"| P5
   P5 -->|"F27 mkstemp, close fd · CLEAR"| D9
   P5 -->|"F28 argv [*gate_shell, script], env + ORCH_GATE_STATUS (operator env · AMBER), cwd = worktree, no shell=True"| P6
   P6 <-->|"F29 runs worktree code · untrusted code"| D8
@@ -156,7 +158,7 @@ flowchart LR
   P5 -->|"F33 history entry"| D4
 ```
 
-Trust-boundary crossings that matter: F26 (untrusted ticket text becomes the gate command, accepted), F28 (operator config and ticket text combined into one shell script), F30/F32 (an operator-created file that the untrusted gate can change is read back into a control decision), F31 (untrusted output into the classifier), F22 (reviewed repo content changes operator config while the dispatcher runs). All data is TLP:CLEAR except F28's inherited environment (TLP:AMBER, operator credentials the gate needs; exposure to the `TEST:` line is part of the accepted risk).
+Trust-boundary crossings that matter: F26 (untrusted ticket text becomes the gate command, accepted), F28 (operator config and ticket text combined into one shell script), F30/F32 (an operator-created file that the untrusted gate can change is read back into a control decision), F31 (untrusted output into the classifier), F22 (reviewed repo content changes operator config while the dispatcher runs). All data is TLP:CLEAR except F28's inherited environment (TLP:AMBER, operator credentials the gate needs; exposure to the gate command is part of the accepted risk, R-221).
 
 ## Plan-integrity trust surfaces (ADR-0012)
 
@@ -226,7 +228,7 @@ Trust-boundary crossings that matter: F36/F39 (agent-chosen ids become `bd` argu
 
 ### Data flow of gate reuse, rerun and flaky notes
 
-`run_gate` (P5) selects the command (attempt: `TEST:` line, else `attempt_test_command`, else `test_command`; merge unchanged). With the ticket's state, the reuse check (P12) computes the tree id of the worktree (D8) and the fingerprint, and compares both with `st["gate_ok"]` (D4). On a match it logs the skip and returns "passed" without starting the gate shell (P6). Otherwise P6 runs the first gate. After a `code` failure that is neither a timeout nor a setup failure, the rerun step (P13) starts P6 once more with `gate_script(gate_setup, gate_rerun)` and a fresh status file (D9). The rerun's test runner reads what the first run (or the agent) left in ignored files (D11). On a rerun pass, the flaky recorder (P14) logs, emits `gate_flaky` to plugin handlers (E4) and appends a note to the flaky-tests ticket in Beads (D2). After a green run without rerun P5 writes `gate_ok`; at every attempt outcome it writes `last_gate` (D4). When the review run starts, `process_review` (P15) renders `$GATE_RESULT` from `last_gate` into the reviewer's prompt (E5).
+`run_gate` (P5) selects the command (attempt: the gate command (metadata `test`), else `attempt_test_command`, else `test_command`; merge unchanged). With the ticket's state, the reuse check (P12) computes the tree id of the worktree (D8) and the fingerprint, and compares both with `st["gate_ok"]` (D4). On a match it logs the skip and returns "passed" without starting the gate shell (P6). Otherwise P6 runs the first gate. After a `code` failure that is neither a timeout nor a setup failure, the rerun step (P13) starts P6 once more with `gate_script(gate_setup, gate_rerun)` and a fresh status file (D9). The rerun's test runner reads what the first run (or the agent) left in ignored files (D11). On a rerun pass, the flaky recorder (P14) logs, emits `gate_flaky` to plugin handlers (E4) and appends a note to the flaky-tests ticket in Beads (D2). After a green run without rerun P5 writes `gate_ok`; at every attempt outcome it writes `last_gate` (D4). When the review run starts, `process_review` (P15) renders `$GATE_RESULT` from `last_gate` into the reviewer's prompt (E5).
 
 ```mermaid
 flowchart LR
@@ -252,10 +254,10 @@ flowchart LR
     E1[/"E1 Implementer agent (and leftover processes)"/]
     E5[/"E5 Reviewer / security-review agent"/]
   end
-  D2[("D2 Beads DB: TEST: line, flaky-tests ticket")]
+  D2[("D2 Beads DB: gate command (metadata test), flaky-tests ticket")]
 
   D7 -->|"F48 gate keys (validated str / bool)"| P5
-  D2 -->|"F26 TEST: line · untrusted"| P5
+  D2 -->|"F26 gate command (metadata test) · untrusted"| P5
   P5 -->|"F49 command, setup, gate_shell"| P12
   D8 -->|"F50 git add -A + git write-tree -> tree id · git-computed"| P12
   D4 -->|"F51 gate_ok record · orch-written"| P12
@@ -283,7 +285,7 @@ Trust-boundary crossings that matter: F50 → F52 (git's view of agent-written f
 
 ### Data flow of an attempt gate with a check
 
-`Config.load` (P8) validates `attempt_check_command` with the other gate keys (F510). At an attempt gate `run_gate` (P5) reads the check through `attempt_check(db)` (F511) and the attempt command through `test_cmd` (the `TEST:` line from Beads, F26). It composes the script from setup, check and command, creates the status file when setup or check is set (F27), and starts the gate shell (P6, F512). P6 runs the setup block, the check block (which runs `ruff`/`mypy` from the gate PATH, F515, against the worktree, F29, using `.mypy_cache/`, F516) and then the command. A failing guard writes its word into the status file (F513). P5 reads it on a non-zero exit (F514), classifies, and writes the verdict, the composed command text and the failure text into `last_gate`, the journal, the history and the ticket (F517, F518). The reuse check (P12) fingerprints the composed text. The rerun step (P13) never follows a check failure (F519). `orch doctor --gate` (P54) probes the first program of the key in a temporary directory (F520). The type-checker configuration lives in the worktree (F521) and reaches the base branch only through review.
+`Config.load` (P8) validates `attempt_check_command` with the other gate keys (F510). At an attempt gate `run_gate` (P5) reads the check through `attempt_check(db)` (F511) and the attempt command through `test_cmd` (the ticket's metadata `test` from Beads, F26). It composes the script from setup, check and command, creates the status file when setup or check is set (F27), and starts the gate shell (P6, F512). P6 runs the setup block, the check block (which runs `ruff`/`mypy` from the gate PATH, F515, against the worktree, F29, using `.mypy_cache/`, F516) and then the command. A failing guard writes its word into the status file (F513). P5 reads it on a non-zero exit (F514), classifies, and writes the verdict, the composed command text and the failure text into `last_gate`, the journal, the history and the ticket (F517, F518). The reuse check (P12) fingerprints the composed text. The rerun step (P13) never follows a check failure (F519). `orch doctor --gate` (P54) probes the first program of the key in a temporary directory (F520). The type-checker configuration lives in the worktree (F521) and reaches the base branch only through review.
 
 ```mermaid
 flowchart LR
@@ -309,11 +311,11 @@ flowchart LR
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Implementer agent"/]
   end
-  D2[("D2 Beads DB: TEST: line, ticket history")]
+  D2[("D2 Beads DB: gate command (metadata test), ticket history")]
 
   D7 -->|"F510 attempt_check_command: str, else ConfigError / keep old · CLEAR"| P8
   P8 -->|"F511 C.repos[db] attempt_check_command · attempt gates only"| P5
-  D2 -->|"F26 TEST: line · untrusted"| P5
+  D2 -->|"F26 gate command (metadata test) · untrusted"| P5
   P5 -->|"F512 argv [*gate_shell, gate_script(setup, command, check)], ORCH_GATE_STATUS when setup or check · no shell=True"| P6
   P6 -->|"F513 guards write 'setup' / 'check'; any gate process may write anything · untrusted"| D9
   D9 -->|"F514 read on non-zero exit only, exact word, then unlink · untrusted"| P5
@@ -780,7 +782,7 @@ flowchart LR
   E7 <-->|"F178 plugin transcript()/usage(): Path / dict or an exception · contained"| P44
   P44 -->|"F179 checked Path or None; clean_usage dict (6 keys, ints ≥ 0, ≤ 10 models ≤ 100 chars) · CLEAR"| P43
   P1 -->|"F180 ids, role, kind, tool, times, exit, class, status word, log path · AMBER (paths)"| P43
-  P45 -->|"F181 stage, command ≤ 2000 chars (TEST: line, agent-influenced), times, outcome, flaky · AMBER"| P43
+  P45 -->|"F181 stage, command ≤ 2000 chars (gate command, agent-influenced), times, outcome, flaky · AMBER"| P43
   P45 -->|"F182 console: gate started / passed in n s"| E2
   P43 -->|"F183 one ASCII JSON line under state.lock, O_APPEND, one os.write · never raises"| D23
   D23 -->|"F184 read: skip rules, fields re-checked"| P46
@@ -902,7 +904,7 @@ Trust-boundary crossings that matter:
 
 - **F203, F204, F206 (program output → orch's process).** Only an exit code, a bounded version match, a fixed word or a JSON shape crosses. Nothing is printed, stored or passed on (REQ-120).
 - **F199 (plugin code → the registry) and F213 (registry → `orch run`).** Exceptions and malformed results become `fail` lines. Plugin checks never run in preflight, and preflight fails closed (REQ-118, REQ-119).
-- **F207 (configuration → the gate shell).** Only commands from `orch.toml`, only their first program, quoted, in a temporary directory, never a ticket's `TEST:` line (REQ-121).
+- **F207 (configuration → the gate shell).** Only commands from `orch.toml`, only their first program, quoted, in a temporary directory, never a ticket's gate command (REQ-121).
 - **F210/F211 (constant → agent tool → orch).** No untrusted text goes into the prompt, and no answer text comes out (REQ-122).
 - **F219–F225 (agent-influenced ids → the operator's interactive shell).** Values are filtered, printed literally, never evaluated and escaped by argcomplete (REQ-124, REQ-125).
 - **F218 (an agent worktree's `orch.toml` → the completers).** No plugin load, no gate shell, no tool, only `bd list` (REQ-125 (a), (e)).
@@ -1177,11 +1179,11 @@ flowchart LR
   P81 -->|"F315 release() before exec; reacquire on failed exec"| D38
   P81 -->|"F316 exec sys.executable -m beads_orch argv[1:], same env"| D5
   D2 -->|"F317 batch candidates: title, description, notes · untrusted · AMBER"| P82
-  P82 -->|"F318 bd create Propose batch, role:propose + branch:docs, TEST: validate_command, JSON data block"| D2
+  P82 -->|"F318 bd create Propose batch, role:propose + branch:docs, metadata test = validate_command, JSON data block"| D2
   P82 -->|"F319 human_approval = approve-proposal; proposed record"| D4
   D2 -->|"F320 proposal ticket dispatched (stage 3) to proposer.md · AMBER to the provider"| E1
   E1 -->|"F321 writes the change folder, commits on its branch"| D22
-  D22 -->|"F322 attempt gate (TEST:), review, merge gate"| P33
+  D22 -->|"F322 attempt gate (metadata test), review, merge gate"| P33
   E2 -->|"F323 orch approve tid (forced hold)"| P33
   P83 -->|"F324 bd create Plan ticket; notes_append Planned in folder · argv"| D2
   P78 <-->|"F325 bd create hold ticket needs-human + human-task, cleaned tail; human: ticket; follow-up ticket (quoted section, related link)"| D2
@@ -1194,7 +1196,7 @@ flowchart LR
 Trust-boundary crossings that matter:
 
 - **F303 → F304 (orch values → operator command → shell).** Only the four placeholders, with values from orch's state, re-checked against fixed character rules at render time, and rendered without attribute, index or format-spec access (REQ-150). The gate shell is the only shell (REQ-151).
-- **F317 → F318 → F320 (untrusted candidate text → the proposer).** Escaped JSON data under orch's own `TEST:` line, which no JSON line can imitate (REQ-155).
+- **F317 → F318 → F320 (untrusted candidate text → the proposer).** Escaped JSON data below orch's own text; the gate command is the ticket's metadata `test`, written by orch with read-back (REQ-155, REQ-150 (g), as amended by ADR-0181; before ADR-0181 orch's own `TEST:` line, which no JSON line could imitate).
 - **F321 → F322 → F323 (proposer output → the base).** Only through the attempt gate, the review, the merge gate and, by default, `orch approve`. Paths outside the change folder hold the merge (REQ-156).
 - **F310 → F312 → F313 → F314 (release → git refs).** Only the configured release branch and the base, by compare-and-swap, from tips orch recorded. Only a new annotated tag. No push. The release commit touches only the changelog (REQ-153). (amended by ADR-0050) The merge back of a moved base also touches only changelog output: the diff of the merged result against the base commit it merged may only delete fragments and change the changelog file, else orch resets its release branch and holds (REQ-285, REQ-153 (j)).
 - **F315 → F316 (restart).** A fixed `argv` and the process's own environment (REQ-154).
@@ -1275,7 +1277,7 @@ flowchart LR
 
 Trust-boundary crossings that matter:
 
-- **F333 → F335 (operator text → the planner's provider).** One line per listed role, built only from configuration and the defaults, substituted once (REQ-162). A description can hold no line break, so it cannot start a heading, a fence or a `TEST:` line (REQ-161).
+- **F333 → F335 (operator text → the planner's provider).** One line per listed role, built only from configuration and the defaults, substituted once (REQ-162). A description can hold no line break, so it cannot start a heading or a fence (REQ-161; a `TEST:` line is plain text since ADR-0181).
 - **F337 → F338 (state → the review tool).** Only names that pass a membership test; the result is always a tool of the role's list (REQ-164).
 - **F341 → F343 → F344 → F346 (reviewer result → the merge commit).** The result only decides approve or not; the tool name comes from orch's choice and the trailer text from `orch.toml`; line breaks are refused twice (REQ-161, REQ-166).
 - **F342 (orch → Beads).** One fixed-format line from configuration values, as an argument list (REQ-165).
@@ -1289,7 +1291,7 @@ Data classes: role names, descriptions, tool names, families, models and `coauth
 
 The operator (E2) edits the four keys in `orch.toml` (D7, F351). Config load and reload (P98) validate them (F352). A failing reload keeps the previous configuration and logs it (D32, F353).
 
-At a ticket merge, `do_merge` and the scope choice (P92) read the change record, the merge target and the `gate_ok` record from state (D4, F354). The ticket's `TEST:` line (D2, F355) is read only as today's fallback for an empty command. P92 hands `run_gate` (P5) the scope, the scope's command, `changed_base = refs/heads/<target>` and the scope's fingerprint (F356). The change merge and `release_gate` always hand over `full`.
+At a ticket merge, `do_merge` and the scope choice (P92) read the change record, the merge target and the `gate_ok` record from state (D4, F354). The ticket's gate command (metadata `test`, D2, F355) is read only as today's fallback for an empty command. P92 hands `run_gate` (P5) the scope, the scope's command, `changed_base = refs/heads/<target>` and the scope's fingerprint (F356). The change merge and `release_gate` always hand over `full`.
 
 P5 calls `gate_files` (P93). P93 runs `git diff` as an argument list in the gate's worktree (E9, F357), which reads the target ref and the merged tree (D18/D19, D22, F358). It gets the NUL-separated names back (F359) and writes them, `*` or nothing into a `mkstemp` file (D40, F360). It also creates the report directory (D41, F361). P5 starts the gate shell (P6) with `[*gate_shell, script]` and the gate variables (F362). P6 runs worktree code (D8, F363), may read D40 (F364; this repo's selector P97 does), and may write JUnit XML into D41 (F365). Its exit status and output return to P5 (F366) and alone decide the verdict.
 
@@ -1336,7 +1338,7 @@ flowchart LR
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI: the gate-debt role's agent; any agent with bd"/]
-    D2[("D2 Beads DB: tickets, TEST: lines, gate-debt tickets")]
+    D2[("D2 Beads DB: tickets, gate commands (metadata test), gate-debt tickets")]
   end
 
   E2 -->|"F351 edits the four keys · CLEAR"| D7
@@ -1344,7 +1346,7 @@ flowchart LR
   P98 -->|"F353 reload failed: previous config kept"| D32
   P98 -->|"F352 validated keys"| P92
   D4 -->|"F354 change record, merge target, gate_ok (orch-written)"| P92
-  D2 -->|"F355 first TEST: line, only when the scope's command and test_command are empty · untrusted"| P92
+  D2 -->|"F355 gate command (metadata test), only when the scope's command and test_command are empty · untrusted"| P92
   P92 -->|"F356 scope, command, changed_base refs/heads/target, fingerprint(scope)"| P5
   P5 -->|"F357 gate_files(path, scope, changed, changed_base, report)"| P93
   P93 -->|"F357 git diff --name-only -z --no-renames --no-ext-diff base...HEAD -- · argv"| E9
@@ -1390,7 +1392,7 @@ Trust-boundary crossings that matter:
 - **F358 → F359 → F360 → F364 (agent-written tree → the gate).** Agent-chosen names cross into orch as git output and leave only as file bytes. The command string and every argv stay orch's or the operator's (REQ-170).
 - **F365 → F367 → F368 → F370 (gate code → the journal).** Agent-written files are parsed by orch with limits. Only bounded, cleaned, finite values reach the journal (REQ-171, REQ-172).
 - **F374 → F375/F376 (journal → terminal and spreadsheet).** Agent-influenced strings are printed through `one_line` and written through `_csv_cell` (REQ-173).
-- **F378 → F381 → F383 (journal → Beads → an agent prompt).** Agent-written test names go into a ticket that another agent reads and whose `TEST:` line orch would run. Escaped JSON keeps them out of the gate command (REQ-174). The prompt-injection part is accepted (R-135).
+- **F378 → F381 → F383 (journal → Beads → an agent prompt).** Agent-written test names go into a ticket that another agent reads. Before ADR-0181 a `TEST:` line in it would have run; since ADR-0181 only metadata `test` is a gate command, and orch never writes it on this ticket (REQ-174 as amended, REQ-31 (g)). Escaped JSON keeps the names out of headings and fences. The prompt-injection part is accepted (R-135).
 - **F366 (gate → verdict).** Unchanged: exit status only. The report never feeds it (REQ-172 (a)).
 
 Data classes: changed path names, test names, file names and durations are project data, TLP:AMBER in a private workspace and TLP:CLEAR in this public repo. They stay local (D23, D25, D40, D41) except in the debt ticket (D2), which reaches the Beads sync remote and the debt agent's provider like any ticket text (F381, F383). The gate environment is TLP:AMBER as before (F362). The new variables only name files.
@@ -1481,7 +1483,7 @@ flowchart LR
 
 Trust-boundary crossings that matter:
 
-- **F392 → F393 → F397/F398 (journal → Beads → an agent prompt).** Agent-written test names and groups go into a ticket that the rank agent and possibly a proposer read, and whose `TEST:` line orch would run if it were ever dispatched. Escaped JSON keeps them out of any line start, and the missing role keeps it from being dispatched (REQ-177). The prompt-injection part is accepted (R-139).
+- **F392 → F393 → F397/F398 (journal → Beads → an agent prompt).** Agent-written test names and groups go into a ticket that the rank agent and possibly a proposer read (before ADR-0181 a `TEST:` line in it would have run if it were ever dispatched; since ADR-0181 no description line is a gate command and orch writes no metadata `test` on it). Escaped JSON keeps them out of any line start, and the missing role keeps it from being dispatched (REQ-177). The prompt-injection part is accepted (R-139).
 - **D4 key `k` → F397 (agent-chosen folder name → title and text).** Only `[A-Za-z0-9._-]` of the folder name, cut to 60, crosses (REQ-177 (b)).
 - **F396 (Beads → the filing decision).** Any agent decides whether an open `test-debt` ticket exists. That can only redirect the data into a note, never change a gate or a merge (REQ-178; R-139).
 - **F390 (the budget check → the merge).** The merge's outcome never depends on the check (REQ-179).
@@ -1648,7 +1650,7 @@ flowchart LR
     E1[/"E1 Agent CLI and every descendant (any agent with bd)"/]
     P2["P2 beads_orch.app.cli.agent result (depends_on type check)"]
     P125["P125 cli.cmd_ask deferral (runs in the agent's process via orch-agent ask)"]
-    D2[("D2 Beads DB: TEST:/Files: text, titles, blocks dependencies, labels, close reasons")]
+    D2[("D2 Beads DB: gate commands (metadata test), Files: text, titles, blocks dependencies, labels, close reasons")]
     D3[(".orch-result.json = D3: status, summary, depends_on")]
   end
 
@@ -1668,7 +1670,7 @@ flowchart LR
   D19 -->|"F453"| P120
   D2 -->|"F454 open members of change:v, bd ready order, dependency rows"| P121
   P121 --> P120
-  P120 <-->|"F452 failing ids, changed paths, candidates (TEST:, Files: text) → fix id or None"| P119
+  P120 <-->|"F452 failing ids, changed paths, candidates (gate command, Files: text) → fix id or None"| P119
   P120 -->|"F455 dep add tid fix --type blocks · argv; label ready-to-merge"| D2
   P120 -->|"F456 Held behind fix: merge gate failed in files"| D4
   P120 -->|"F456"| D32
@@ -1676,7 +1678,7 @@ flowchart LR
   P122 -->|"F458 merge waits (blocked by ids), once per set"| D32
   P122 -->|"F459 only unblocked units reach do_merge"| P107
   P107 --> P32
-  D2 -->|"F460 other open members: id, title, TEST:, Files:"| P123
+  D2 -->|"F460 other open members: id, title, gate command, Files:"| P123
   D39 -->|"F460 replanner.md"| P123
   P123 -->|"F460 ## Open tickets of this change · one_line, ≤ 20 lines · AMBER to the provider"| E1
   E1 -->|"F461 orch-agent result {depends_on: [...]}"| P2
@@ -1700,13 +1702,13 @@ flowchart LR
 Trust-boundary crossings that matter:
 
 - **D22 → F444 → P118 → F446/F447 (agent branch → ticket close and branch deletion).** An agent-written tree decides a close. It is only compared with the tree of an orch-built ref, after a passed attempt gate. The close deletes only the ticket's own branch (**REQ-101** (g), (h)); the lazy close is **R-149**.
-- **D2 → F454 → P119/P120 → F455 (other tickets' text → a dependency).** Agent-written `TEST:`/`Files:` text and failing ids are only compared; the chosen id reaches `bd` as one list argument (**REQ-95** (h)–(j)). A false hold costs delay (**R-150**).
+- **D2 → F454 → P119/P120 → F455 (other tickets' text → a dependency).** Agent-written gate commands (metadata `test`) and `Files:` text and failing ids are only compared; the chosen id reaches `bd` as one list argument (**REQ-95** (h)–(j)). A false hold costs delay (**R-150**).
 - **D2 → F457 → P122 (agent-writable dependencies → the merge pass).** A dependency can only delay a merge; the unit merges later through the unchanged path (**REQ-106** (g), (h), **R-151**).
 - **D3 → F462 → P124 → F463 (agent output → Beads).** `depends_on` is checked before any `bd` write and only makes the replanned ticket wait (**REQ-38** (f)–(h), **R-152**).
 - **D2 → F460 → E1 (other tickets' text → a replan prompt).** Display data, labelled, cleaned and cut (**REQ-38** (i)); prompt injection through ticket text is the existing class ("Main threats": "Prompt injection via memories or ticket text").
 - **E1 → F465 → P125 → D4/D13 (agent process → orch state).** `cmd_ask` reads `state.json` and writes only the question file (**REQ-14** (e)). Steered routing is **R-153**.
 
-Data classes: tree and commit ids, branch names, test ids, path names, ticket ids and titles, `TEST:`/`Files:` lines and question counts: TLP:CLEAR in this public repo, TLP:AMBER in a private workspace. F460 sends ticket titles and lines of other tickets of the same change to the agent's provider, which already receives the ticket's own text (AMBER, the existing prompt flow). F468 and F472 carry the existing `New question for you` notification. No flow adds secrets.
+Data classes: tree and commit ids, branch names, test ids, path names, ticket ids and titles, gate commands and `Files:` lines and question counts: TLP:CLEAR in this public repo, TLP:AMBER in a private workspace. F460 sends ticket titles and lines of other tickets of the same change to the agent's provider, which already receives the ticket's own text (AMBER, the existing prompt flow). F468 and F472 carry the existing `New question for you` notification. No flow adds secrets.
 
 ## Secret-reference surfaces (ADR-0035)
 
@@ -1720,7 +1722,7 @@ The resolver (P129) reads exactly one variable from orch's environment (D44, F49
 
 At start, `loop.run` (P134) asks `source` for each reference (F496) and logs one line per unresolved one (D32, F497). `orch doctor` (P133) does the same (F498) and prints `ok`/`fail`/`warn` lines (E2, F499), except in an agent run against the same `orch.toml`.
 
-Every child process starts through `util.sh` (P131). It copies orch's environment (D44, F500), applies `scrub_env` for agents and `extra_env`, removes `child_env_drop`, applies `unset`, and starts the agent (E1, F501), the gate shell with `gate_setup`, `TEST:` lines and `command:` steps (P6, F502), or `bd`, `git` and tool probes (E9, F503). A login gate shell and an agent's own shell re-read the operator's startup files (D45, F504). An agent process with the operator's uid can read orch's environment through `/proc` (D6, F505) and call the keyring itself (D43, F506). A direct `orch secret` against its own workspace is refused (P117, F507). Output of agents and steps reaches run logs and, cut and redacted, hold tickets as today (D24, D2, F509). No flow from P129 or P130 reaches D2, D4, D23 or D39.
+Every child process starts through `util.sh` (P131). It copies orch's environment (D44, F500), applies `scrub_env` for agents and `extra_env`, removes `child_env_drop`, applies `unset`, and starts the agent (E1, F501), the gate shell with `gate_setup`, gate commands (metadata `test`) and `command:` steps (P6, F502), or `bd`, `git` and tool probes (E9, F503). A login gate shell and an agent's own shell re-read the operator's startup files (D45, F504). An agent process with the operator's uid can read orch's environment through `/proc` (D6, F505) and call the keyring itself (D43, F506). A direct `orch secret` against its own workspace is refused (P117, F507). Output of agents and steps reaches run logs and, cut and redacted, hold tickets as today (D24, D2, F509). No flow from P129 or P130 reaches D2, D4, D23 or D39.
 
 ```mermaid
 flowchart LR
@@ -1753,7 +1755,7 @@ flowchart LR
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI and every descendant (operator uid)"/]
-    P6["P6 gate shell process: gate_setup, TEST: line, command: steps"]
+    P6["P6 gate shell process: gate_setup, gate command, command: steps"]
     D2[("D2 Beads DB: hold tickets with redacted output tails")]
   end
 
@@ -1854,7 +1856,7 @@ flowchart LR
     P131["P131 util.sh group=True: Popen, then os.setpriority(PRIO_PGRP, pid, nice)"]
     LOOP["loop.run hold points: next_ticket held, _merge_pending_ready skipped, pipeline.tick no step start"]
   end
-  subgraph GZ["Gate / agent process groups (run the TEST: line and agent tools with the operator's rights)"]
+  subgraph GZ["Gate / agent process groups (run the gate command and agent tools with the operator's rights)"]
     P6["P6 gate shell: gate_setup + command, env ORCH_GATE_WORKERS"]
     E1[/"E1 Coding agent (A1), same uid"/]
   end
@@ -1879,7 +1881,7 @@ Data classes: the schedule (working hours, time zone, skip dates) and the file p
 
 Four properties matter:
 
-- **Nothing in the file is run, opened as a path or shown to an agent.** The file holds names, times, kinds from fixed sets and integers; every value is checked before use; `ORCH_GATE_WORKERS` is an integer orch formats itself; `nice` only lowers the priority. The `TEST:` line stays the only command taken from a ticket (ADR-0045 Invariants).
+- **Nothing in the file is run, opened as a path or shown to an agent.** The file holds names, times, kinds from fixed sets and integers; every value is checked before use; `ORCH_GATE_WORKERS` is an integer orch formats itself; `nice` only lowers the priority. The ticket's gate command (metadata `test`, ADR-0181) stays the only command taken from a ticket (ADR-0045 Invariants).
 - **A hold only skips a pass.** A held kind delays ticket starts, merges or pipeline steps; it never merges, never skips an approval, never moves a branch and writes no state (ADR-0030 and ADR-0019 invariants unchanged).
 - **The reuse fingerprint does not change.** `ORCH_GATE_WORKERS` reaches the gate only through the environment, like the temp dirs of ADR-0042, so a gate that passed with 12 workers is not repeated with 2, and the variable cannot make a failing tree count as passed.
 - **A broken file never stops a running loop.** On reload the last valid settings stay; at `orch run` start exit 2 is intended, like a `ConfigError` of `orch.toml`.
@@ -1943,7 +1945,7 @@ Data classes: limits, counts, job ids, ticket ids, tool and role names, the read
 
 Three properties matter:
 
-- **No agent output reaches admission.** Estimates come from `peak_rss_mb` and `cpu_s`, which orch measures and rounds itself; no result-file field, ticket text or agent log line is read by P142. The `TEST:` line stays the only command taken from a ticket; the new readings are file reads and `os` calls, no new subprocess and no `shell=True`.
+- **No agent output reaches admission.** Estimates come from `peak_rss_mb` and `cpu_s`, which orch measures and rounds itself; no result-file field, ticket text or agent log line is read by P142. The ticket's gate command (metadata `test`, ADR-0181) stays the only command taken from a ticket; the new readings are file reads and `os` calls, no new subprocess and no `shell=True`.
 - **Branches still move only through `merge_into`.** The per-`(repo, branch)` lock only orders orch's own threads; the compare-and-swap still rejects a moved target, and approval and the merge gate still come before the move (ADR-0019, ADR-0026 unchanged).
 - **The serial default stays.** Without a settings file or with `max_parallel = 1` only slot 0 exists and one job runs at a time, in today's order.
 
