@@ -513,6 +513,7 @@ def sync_specs(s):
     crepo = change_repo(s)
     for repo in sorted({u.ref.db for u in crepo.changes()}):
         gitops.finish_closed_replans(repo, s, partial(_closed, repo))
+        gitops.reconcile_members(repo, s)
     for ref in [u.ref for u in crepo.changes()]:
         unit = crepo.get(ref.db, ref.key)  # as it is now: an earlier folder may have written it
         if unit is None or unit.done or not unit.tickets or isinstance(unit, MiniChangeRecord):
