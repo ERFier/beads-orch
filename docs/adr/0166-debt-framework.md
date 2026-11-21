@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-09 · Candidate `beads-orch-ypmp` (coverage: partial) · Ticket `beads-orch-xdbhf.3` · Spec `openspec/changes/debt-framework` · Capability `debt-framework` (ADDED REQ-712 to REQ-721); `gate-debt` (MODIFIED REQ-537 and the unnumbered requirements "A gate target is configured per repo", "orch files one ticket when the gate exceeds its target", "The debt check never stops the loop", "The debt ticket carries the data and the pruning rules"); `flaky-debt` (MODIFIED REQ-558, REQ-560) · Amends [ADR-0028](0028-gate-scope-and-test-debt.md) (gate-debt output becomes a P1 candidate; `gate_debt_role` is accepted and ignored, `orch doctor` warns) · Builds on [ADR-0029](0029-test-budget.md) and [ADR-0034](0034-test-budget-measurement.md) (test budget, test debt), [ADR-0113](0113-flaky-debt.md) (flaky debt), [ADR-0119](0119-target-architecture.md) (layers, strangler rule), [ADR-0122](0122-events-outbox.md) (outbox and subscriber registry), [ADR-0129](0129-event-reactions.md) (`app/reactions.py`) and [ADR-0095](0095-mechanism-guide.md) (feature and guide page)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0176](0176-gate-debt-trend.md) (D1).
+
 ## Context
 
 **Three debt checks, three code paths.** orch has three separate checks that each measure one kind of debt and each file their own ticket:
@@ -25,6 +27,8 @@ The gate-debt check has filed 13 times since 2026-10-20. All three use `ensure_t
 **Candidate and coverage.** This is the framework part of `beads-orch-ypmp` plus the migration of the three existing checks. Its remaining part (the proposal's `Coverage:` line): new detectors (duplicate code paths for one operation, module boundary violations and private cross-module names, oversized modules and functions, near-duplicate function bodies), the invariant registry of "operation X always goes through Y", a scheduled trigger for code-based detectors, routing findings that need a human decision to the needs-human digest, the found/fixed/saved/incident metrics beyond filings, and packaging the framework for repos outside orch; each detector is its own part of at most M.
 
 Goals: one registry and one filing path; the three checks as its detectors; gate debt and test debt as P1 candidates with target, diagnosis and scope; flaky debt unchanged for the user; one state section; a journal line and a metrics view per filing.
+
+*Amendment 2026-11-13:* [ADR-0176](0176-gate-debt-trend.md) amends Decision 1: the `gate-debt` and `test-budget` features are registered by `app/debt.py`, and the journal helpers it calls are public.
 
 *Amendment 2026-11-12:* `path-debt` ([ADR-0173](0173-path-debt.md)) is a detector of this framework: the invariant registry of single code paths and a `pass` detector that files one P1 candidate.
 

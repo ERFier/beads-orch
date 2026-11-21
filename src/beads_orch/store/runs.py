@@ -185,7 +185,8 @@ def _proposal_of(v: object) -> ProposalRecord | None:
 
 def _restart_of(v: object) -> RestartMark | None:
     if isinstance(v, dict) and _is_int(v.get("from_pid")) and isinstance(v.get("at"), str):
-        return RestartMark(v["from_pid"], v["at"])
+        version = v.get("version")
+        return RestartMark(v["from_pid"], v["at"], version if isinstance(version, str) else "")
     return None
 
 
@@ -523,7 +524,15 @@ def stored(r: RunRecord) -> dict[str, Any]:
         release=thaw(r.release) if r.release is not None else None,
         nothing_released=r.nothing_released,
         installed=r.installed,
-        restart={"from_pid": restart.from_pid, "at": restart.at} if restart else None,
+        restart=(
+            {
+                "from_pid": restart.from_pid,
+                "at": restart.at,
+                **({"version": restart.version} if restart.version else {}),
+            }
+            if restart
+            else None
+        ),
         paused=r.is_paused,
         proposed=[
             {

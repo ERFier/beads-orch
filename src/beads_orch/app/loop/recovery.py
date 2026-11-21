@@ -230,6 +230,20 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
     return release
 
 
+def recover_restarts(s, restarts, stopping=lambda: False) -> None:
+    """Recover collected restarts that were not executed because the exec of another returned.
+
+    On a stop each is cancelled (`restart-self` stays current); otherwise each goes back to
+    `restart-self` with the failure hold, so no pending flag or restart mark outlives them.
+    """
+    for restart in restarts:
+        if stopping():
+            pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
+        else:
+            ex = OSError("another restart failed to exec first")
+            pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
+
+
 def _progress_mark(db: str, tid: str, i: dict, s: dict) -> str:
     """What a handler can change on a ticket: status, labels and orch's entry (attempts, ...)."""
     rec = ticket_repo(s).get(db, tid)
