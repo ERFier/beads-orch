@@ -70,8 +70,8 @@ lines = 1009
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4676
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (the flow test asserts the member dependency and log line; the test stays in this file)"
+lines = 4678
+reason = "ratchet start (debt-size-detector); reduce via size-debt candidate; raised by beads-orch-0bpgk.5 (flow test asserts); raised by beads-orch-jekid.4.5 (bd show count comment, test stays here)"
 
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1651
