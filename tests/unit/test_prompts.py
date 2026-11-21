@@ -212,6 +212,14 @@ def test_first_lines_and_spec_headings_are_unchanged(prompt):
         assert HEADINGS[prompt.name] in raw
 
 
+@pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
+def test_prompts_speak_of_the_gate_command_not_a_test_line(prompt):
+    raw = _raw(prompt)
+    assert "`TEST:` line" not in raw and "`TEST:` command" not in raw
+    assert "gate prefix" not in raw
+    assert "TEST: " not in raw
+
+
 def test_the_answerer_result_carries_status_done(tmp_path):
     rendered = _render_in_process(tmp_path, "answerer.md")
     assert '{"status": "done",' in rendered
@@ -234,7 +242,7 @@ def test_prompts_free_text_on_stdin(tmp_path, prompt):
         if not m:
             continue
         if line.startswith(
-            "- If the ticket, a finding or the `TEST:` command needs a tool or package "
+            "- If the ticket, a finding or the gate command needs a tool or package "
         ):
             continue
         calls += 1
@@ -489,7 +497,7 @@ def test_req218_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missin
     raw = _raw(next(p for p in PROMPTS if p.name == name))
     missing_tool_rules = (
         "- Never install into or change packages, venvs or tools outside your worktree.\n"
-        "- If the ticket, a finding or the `TEST:` command needs a tool or package your "
+        "- If the ticket, a finding or the gate command needs a tool or package your "
         "environment lacks, or a test fails because of the environment rather than your "
         "change, ask the answerer (`orch-agent ask --blocks x-1 --answerer opus`) and stop. "
         "Installing packages, creating a virtual environment or downloading from a "
@@ -507,10 +515,10 @@ def test_req218_worker_and_tester_run_only_their_ticket_tests_and_ask_for_missin
     assert raw.splitlines()[0] == FIRST_LINES[name]
     if name == "worker.md":
         assert (
-            "If the ticket has no `TEST:` line, run no test suite, only the checks the ticket names."
+            "If the ticket has no gate command, run no test suite, only the checks the ticket names."
             in rendered
         )
-        assert "run the command from the `TEST:` line yourself" not in rendered
+        assert "`TEST:` line" not in rendered and "`TEST:` command" not in rendered
 
 
 @pytest.mark.parametrize("name", ["worker.md", "tester.md"])
