@@ -6,6 +6,17 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.71.1] - 2026-11-21
+
+### Fixed
+
+- A rerun of a change member now syncs the base branch into the change's integration branch even when the member's worktree already exists, and brings that worktree up to the integration branch by fast-forward or merge; a worktree with uncommitted or conflicting work defers the rerun and keeps its work.
+- A second restart-self request collected in the same pass is now cancelled or held with the first instead of being dropped with its pending restart mark.
+- Release-pipeline `command:` steps such as the install no longer wait for gate CPU capacity: they use their own past run times, or a small fixed need, instead of the gate estimate.
+- When several self-restart requests are collected in one pass and the re-exec fails, all of them now end held with the same "restart failed" reason, even if a stop arrives meanwhile.
+- When two pipelines request a restart in the same pass and the restart does not happen (a stop request, or `exec` fails), both runs are now recovered together instead of one being held and the other cancelled.
+
+
 ## [0.71.0] - 2026-11-21
 
 ### Added

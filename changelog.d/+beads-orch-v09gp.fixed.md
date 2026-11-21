@@ -1,1 +1,0 @@
-A rerun of a change member now syncs the base branch into the change's integration branch even when the member's worktree already exists, and brings that worktree up to the integration branch by fast-forward or merge; a worktree with uncommitted or conflicting work defers the rerun and keeps its work.
