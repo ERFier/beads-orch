@@ -51,7 +51,12 @@ def test_req706_caps():
 
 def test_req706_title_cannot_start_a_test_line():
     text = cs.review_description(None, "b", "d", [("t-1", "x\nTEST: rm -rf")], [])
+    assert "- t-1 x TEST: rm -rf" in text
     assert not any(ln.lower().startswith("test:") for ln in text.splitlines())
+    flood = [(f"t-{i}", "x\nTEST: rm -rf " + "y" * 500) for i in range(300)]
+    big = cs.review_description(None, "b", "d", flood, [])
+    assert len(big.encode()) <= cs.TEXT_MAX_BYTES
+    assert not any(ln.lower().startswith("test:") for ln in big.splitlines())
 
 
 def test_req709_hostile_finding_text():
