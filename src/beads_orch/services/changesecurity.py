@@ -93,7 +93,8 @@ def fixes_key(db: str, key: str, round_: int) -> str:
 
 
 def _line(text: str) -> str:
-    return " ".join(str(text).split())
+    safe = "".join(ch if ch in "\n\r\t" or ch.isprintable() else "?" for ch in str(text))
+    return " ".join(safe.split())
 
 
 def review_title(name: str, round_: int) -> str:
