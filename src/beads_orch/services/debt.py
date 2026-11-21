@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import statistics
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,8 +20,6 @@ from typing import Any, Literal, get_args
 
 Trigger = Literal["pass", "change-merge"]
 Output = Literal["candidate", "ticket"]
-
-_TEST_LINE = re.compile(r"^\s*test:", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -75,15 +72,6 @@ def candidate_text(
     The fixed parts are the detector's own; `data` is the journal evidence and is written as
     escaped JSON inside one fence, so no journal value can start a line of instructions.
     """
-    for label, value in (
-        ("detector", detector),
-        ("target", target_line),
-        ("diagnosis", diagnosis),
-        ("scope", scope),
-        ("intro", intro),
-    ):
-        if any(_TEST_LINE.match(line) for line in value.splitlines()):
-            raise ValueError(f"{label} must not contain a line starting with TEST:")
     for label, value in (("detector", detector), ("target", target_line), ("intro", intro)):
         if "\n" in value or "\r" in value:
             raise ValueError(f"{label} must be a single line")
