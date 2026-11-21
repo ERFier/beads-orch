@@ -827,7 +827,9 @@ def _restart_self(ctx: StepContext) -> Outcome:
                 log(f"pipeline {db}: notification failed: {type(ex).__name__}")
             return Outcome("done", "already running the new process")
     _step_event(db, rec, ctx.step, "restart", ctx.now, datetime.now(UTC), None, ctx.kind)
-    rec = _advance_run(rec, db, ctx.now, ctx.kind).restart_requested(os.getpid(), iso(ctx.now))
+    rec = _advance_run(rec, db, ctx.now, ctx.kind).restart_requested(
+        os.getpid(), iso(ctx.now), __version__
+    )
     ctx.record = rec
     return RESTART
 

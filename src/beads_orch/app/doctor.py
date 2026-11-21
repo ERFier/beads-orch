@@ -29,8 +29,10 @@ from ..adapters import gate as gate_adapter
 from ..adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
 from ..adapters.beads import bd as beads
 from ..adapters.beads import tracker
+from ..adapters.git import vcs
 from ..adapters.git.ops import _tree_file, tree_file
 from ..adapters.strategies import Strategy
+from ..core.text import one_line
 from ..platform import agent_env, confkeys, journal, secrets
 from ..platform.config import (
     TIERS,
@@ -1436,6 +1438,42 @@ def _first_program(command: str) -> str | None:
     return tokens[0]
 
 
+def _probe_programs(
+    db: str,
+    cwd: str,
+    progs: list[str],
+    rule_labels: dict[str, list[str]],
+    timeout: int,
+    parts: list[tuple[str, str, str]],
+    found: list[str],
+) -> None:
+    """Probe each program in `cwd`, a detached checkout of the base branch (beads-orch-5i2t6)."""
+    for prog in progs:
+        out: list[str] = []
+        rc, setup_failed = gate_adapter.probe_gate(
+            db, cwd, f"command -v {shlex.quote(prog)} >/dev/null", timeout, out
+        )
+        if setup_failed:
+            tail = " | ".join([ln.strip() for ln in "".join(out).splitlines() if ln.strip()][-5:])
+            message = f"gate_setup failed (exit {rc})"
+            if tail:
+                shown = tail if len(tail) <= 200 else "..." + tail[-197:]
+                message += f": {one_line(shown, 200)}"
+            parts.append(("fail", message, f"gate_setup ran in {cwd}"))
+            return
+        if rc is None:
+            parts.append(("fail", "gate probe timed out", ""))
+            return
+        if rc != 0:
+            hint = f"install {prog} into the environment that gate_setup activates"
+            message = f"{prog} not found after gate_setup"
+            if prog in rule_labels:
+                message += f" ({', '.join(rule_labels[prog])})"
+            parts.append(("fail", message, hint))
+        else:
+            found.append(prog)
+
+
 def _gate(ctx: Context) -> list[Result]:
     db = _item(ctx)
     repo = _cfg(ctx).repos[db]
@@ -1478,25 +1516,14 @@ def _gate(ctx: Context) -> list[Result]:
         _cfg(ctx).general.get("timeout_s", confkeys.default("general.timeout_s")), GATE_TIMEOUT_MAX
     )
     found: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="orch-doctor-gate-", ignore_cleanup_errors=True) as tmp:
-        for prog in progs:
-            rc, setup_failed = gate_adapter.probe_gate(
-                db, tmp, f"command -v {shlex.quote(prog)} >/dev/null", timeout
-            )
-            if setup_failed:
-                parts.append(("fail", f"gate_setup failed (exit {rc})", ""))
-                break
-            if rc is None:
-                parts.append(("fail", "gate probe timed out", ""))
-                break
-            if rc != 0:
-                hint = f"install {prog} into the environment that gate_setup activates"
-                message = f"{prog} not found after gate_setup"
-                if prog in rule_labels:
-                    message += f" ({', '.join(rule_labels[prog])})"
-                parts.append(("fail", message, hint))
-            else:
-                found.append(prog)
+    base = base_of(db)
+    try:
+        with vcs(db).detached(base, unique=True) as tmp:
+            _probe_programs(db, str(tmp), progs, rule_labels, timeout, parts, found)
+    except (OSError, subprocess.SubprocessError) as e:
+        parts.append(
+            ("fail", f"cannot check out {base} for the gate probe: {one_line(str(e), 200)}", "")
+        )
     if found:
         parts.append(("ok", f"{', '.join(found)} found", ""))
     worst = max((p[0] for p in parts), key=_RANK.__getitem__)
