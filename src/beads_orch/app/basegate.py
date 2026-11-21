@@ -11,6 +11,7 @@ Decisions 3 and 4). It moves no branch and holds no merge; every error is logged
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Collection
 from pathlib import Path
 
@@ -264,6 +265,9 @@ def file_bug(db: str, base: str, commit: str, out: str, since: list[str]) -> str
     return str(new)
 
 
+_OBJECT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+
 def _head(path: Path) -> str:
     return git("rev-parse", "HEAD", cwd=str(path)).stdout.strip()
 
@@ -323,7 +327,9 @@ def _run_one(state: dict, db: str) -> None:
     since_ids = list(e["since"])
     last = _read_last(state, db)
     since = last.get("commit")  # the baseline stays whatever the last gate's outcome was
-    since = since if isinstance(since, str) and since else None
+    if isinstance(since, str) and since and not _OBJECT_ID.fullmatch(since):
+        log(f"base gate {db}: stored baseline commit is not an object id, running a full gate")
+    since = since if isinstance(since, str) and _OBJECT_ID.fullmatch(since) else None
     if not gates.test_cmd({}, db, merge=True):
         log(f"base gate {db}: no test_command, skipped")
         return
