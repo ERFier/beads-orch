@@ -182,7 +182,7 @@ def test_entry_keeps_valid_fields_and_drops_wrong_types(env):
         "hold": {"ticket": "--all", "step": "a", "index": 0, "since": "t", "reason": "r"},
         "proposal": {"ticket": "p-1", "change": "c", "folder": "f", "candidates": ["x"]},
         "release": {"version": "1"},
-        "restart": {"from_pid": 3, "at": "t"},
+        "restart": {"from_pid": 3, "at": "t", "version": "0.67.0"},
         "installed": True,
         "paused": "yes",
         "proposed": [{"change": "c", "candidates": []}, "bad"],
@@ -195,7 +195,8 @@ def test_entry_keeps_valid_fields_and_drops_wrong_types(env):
     assert e["seen"] == ["a", "b"] and e["queue"] == ["q"] and e["change"] is None
     assert e["message"] == "x" and e["ticket"] == "t-1" and e["hold"]["ticket"] is None
     assert e["proposal"]["ticket"] == "p-1" and e["release"] == {"version": "1"}
-    assert e["restart"] == {"from_pid": 3, "at": "t"} and e["installed"] is True
+    assert e["restart"] == {"from_pid": 3, "at": "t", "version": "0.67.0"}
+    assert e["installed"] is True
     assert e["paused"] is False and len(e["proposed"]) == 1
     assert e["data"] == {"a": {"k": 1}} and e["state"] == "waiting" and e["index"] == 2
 
@@ -1371,6 +1372,51 @@ def test_req160_e_one_run_with_all_five_outcomes_has_five_journal_and_log_lines(
     assert s["pipeline"]["sys"]["restart"]["from_pid"]
     pipeline.note_start(s)
     assert any("pipeline sys: restarted (pid " in m for m in env.logs)
+
+
+def test_restart_mark_keeps_the_running_version_and_status_names_both(env):
+    mark = {"from_pid": 3, "at": "2026-11-13T15:21:58Z", "version": "0.66.0"}
+    s = running(steps=["a", "restart-self"], index=1, restart=mark)
+    [(kind, db, got)] = pipeline.restart_pending(s)
+    assert (kind, db, got.version) == (pipeline.CHANGE, "sys", "0.66.0")
+    assert pipeline.restart_pending_text(db, got, "0.67.0") == (
+        "sys: restart pending since 2026-11-13T15:21:58Z, running 0.66.0, installed 0.67.0"
+    )
+    assert pipeline.restart_pending(running(steps=["a"])) == []
+
+
+def test_restart_mark_version_round_trips_and_is_omitted_when_empty(env):
+    mark = {"from_pid": 3, "at": "t", "version": "0.66.0"}
+    rec = runs({"pipeline": {"sys": {"v": 1, "restart": mark}}}).run("pipeline", "sys")
+    assert stored(rec)["restart"] == mark
+    old = runs({"pipeline": {"sys": {"v": 1, "restart": {"from_pid": 3, "at": "t"}}}}).run(
+        "pipeline", "sys"
+    )
+    assert old.restart.version == "" and stored(old)["restart"] == {"from_pid": 3, "at": "t"}
+
+
+def test_restart_pending_text_says_unknown_for_an_empty_version():
+    mark = pipeline.RestartMark(3, "2026-11-13T15:21:58Z")
+    assert pipeline.restart_pending_text("sys", mark, "0.67.0") == (
+        "sys: restart pending since 2026-11-13T15:21:58Z, running unknown, installed 0.67.0"
+    )
+
+
+def test_status_prints_the_pending_restart_line(env, monkeypatch, tmp_path, capsys):
+    from beads_orch import __version__
+    from beads_orch.app.cli import status
+
+    from .test_status_listing import _status_env
+
+    mark = {"from_pid": 3, "at": "2026-11-13T15:21:58Z", "version": "0.66.0"}
+    s = running(steps=["a", "restart-self"], index=1, restart=mark)
+    monkeypatch.setattr(status.C, "data", tmp_path, raising=False)
+    _status_env(monkeypatch, s)
+    status.cmd_status(None)
+    assert (
+        f"sys: restart pending since 2026-11-13T15:21:58Z, running 0.66.0, installed {__version__}"
+        in capsys.readouterr().out
+    )
 
 
 @pytest.mark.req("REQ-243")

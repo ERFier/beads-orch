@@ -1,1 +1,0 @@
-An opt-in per-repo key `gate_trend_pct` files the gate-debt candidate when the median full merge gate rises more than that percentage over the previous window, and the candidate's data carries the trend.
