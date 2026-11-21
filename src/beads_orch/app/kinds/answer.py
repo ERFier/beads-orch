@@ -9,6 +9,7 @@ from typing import Any
 
 from ...adapters.beads.bd import (
     claimed,
+    comment_add,
     issue,
 )
 from ...core.text import clean_text, one_line
@@ -128,14 +129,13 @@ def _answer_stop(q: QuestionRecord, res: dict | None, s) -> None:
     cause, tid, qdb = str(q.stop), q.blocks, q.db
     router = _questions()
     if not res or res.get("escalate"):
-        # The full triage text goes to the needs-human note and the answer record (the options
-        # for the human are in it); only the one-line log is cut.
+        # The full triage text goes to the needs-human comment on the held ticket and to the
+        # answer record (the options for the human are in it); only the one-line log is cut.
         raw = (res or {}).get("reason") or (res or {}).get("answer") or ""
         reason = " ".join(clean_text(raw).split()) or "answer run failed"
         cut, why = one_line(reason, 200), STOP_WHY[cause]
         needs_human(qdb, tid, f"{why}; triage: {reason}", log_why=f"{why}; triage: {cut}")
-        repo = ticket_repo(s)
-        repo.put(repo.ticket(qdb, tid).noted(f"Needs human: {why}; triage: {reason}"))
+        comment_add(qdb, tid, f"Needs human: {why}; triage: {reason}")
         router.answer(q, f"escalated to the human: {reason}", "orch")
         log(f"{q.id}: triage escalated to the human: {cut}")
         return
