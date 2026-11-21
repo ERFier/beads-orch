@@ -78,10 +78,8 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     tests = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Test account")]
     assert kids and tests and all(i.startswith(epic + ".") and i != plan for i in tests)
     assert ws.issues(DB)[plan]["status"] == "closed"
-    # the planner's test_commands entry was written (by the TEST: line fallback, since the fake
-    # bd types the value `true` as a boolean like real bd)
-    assert _meta(ws, tests[0]) is None
-    assert ws.issues(DB)[tests[0]]["description"].startswith("TEST: true")
+    # the planner's test_commands entry was written as metadata (a string reads back as a string)
+    assert _meta(ws, tests[0]) == "test -d ."
 
 
 def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):

@@ -141,6 +141,11 @@ def test_full_flow_from_system_plan_to_merged_work(workspace):
         reviewed = rid.rsplit(".", 1)[0]
         assert toolkit[rid]["status"] == toolkit[reviewed]["status"] == "closed"
 
+    # the planned implementation ticket's gate command is metadata `test`; its description
+    # `TEST:` line is ignored (ADR-0181)
+    planned = next(x for x in toolkit.values() if x["title"] == "Add account deletion command")
+    assert planned["metadata"]["test"] == "test -f delete.py"
+
     subjects = log(ws, "csaf-toolkit", "log", "--no-merges", "--format=%s", "develop").splitlines()
     # commits made within the same second have no stable order, so compare as a set
     assert set(subjects) >= {
@@ -4100,11 +4105,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 44 (was 40): beads-orch-x6g9, every merge now runs in the merge queue job, which reads the
     # ticket once more (`bd show`) before it merges
     # 45 (was 44): beads-orch-3cs4.7, cmd_backlog reads the ticket to repair a missing link
-    # 47 (was 45): ADR-0107, the core size is estimated before the claim, so the ticket context
-    # of a run is read once more (work and review)
-    # 48 (was 47): beads-orch-0zsd, the fake bd types --set-metadata values like real bd, so the
-    # fake planner's gate command `true` falls back to a TEST: line (one more bd show)
-    # 50 (was 48): beads-orch-f4b5, a plan run reads each sub-ticket it created for inherited labels
+    # 47 (was 45): ADR-0107, the core size is estimated before the claim (context read again)
+    # 50 (was 47): beads-orch-f4b5, a plan run reads each sub-ticket it created for inherited labels
     # 58 (was 50): beads-orch-s624l.8, the merge transition saves each merged ticket's record
     # (REQ-585: history line and new version) via tickets.commit -> shared.write ->
     # beads.set_metadata, two bd show per ticket merge (4 merges)
@@ -4121,8 +4123,6 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 299 (was 297): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
     # 305 (was 299): beads-orch-3cs4.8, the remaining orch-created tickets look up their key first
     # 334 (was 305): ADR-0107, the core size is estimated before the claim (ticket context built once more)
-    # 337 (was 334): beads-orch-0zsd, the same TEST: line fallback of the fake planner's gate
-    # command `true` (its extra bd calls, one show among them)
     # 346 (was 337): beads-orch-f4b5, a plan run lists the tickets before it and reads each
     # sub-ticket it created for inherited labels
     assert len(names) <= 346, len(names)
