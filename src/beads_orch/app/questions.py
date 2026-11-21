@@ -45,6 +45,7 @@ class LegacyQuestionEffects:
             root_of(under) if under else None,
             create=beads.bd_create,
             closed_ok=closed_ok,
+            inherit_labels=False,
         )
 
     def key_part(self, text: str) -> str:
