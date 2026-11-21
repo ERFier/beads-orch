@@ -1,0 +1,123 @@
+"""A ticket its change cannot take is held once: one question, needs-human, no worktree/merge."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch.app import gitops
+from beads_orch.app import merge as app_merge
+from beads_orch.app import questions as app_questions
+from beads_orch.platform.config import C
+
+KEY = "db:openspec/changes/x"
+
+
+class Env:
+    def __init__(self, rows: dict[str, dict]) -> None:
+        self.rows = rows
+        self.asked: list = []
+        self.held: list = []
+        self.merged: list = []
+
+
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.setattr(C, "repos", {"db": {"base_branch": "develop"}}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    e = Env({})
+
+    def issue(db, tid):
+        return e.rows.get(tid)
+
+    def ask(request, blocked):
+        e.asked.append(request)
+        return ""
+
+    def needs_human(db, tid, why, title=None):
+        e.held.append(tid)
+        e.rows[tid] = {**e.rows[tid], "labels": [*e.rows[tid].get("labels", []), "needs-human"]}
+
+    monkeypatch.setattr(gitops, "issue", issue)
+    monkeypatch.setattr(gitops, "needs_human", needs_human)
+    monkeypatch.setattr(app_questions, "router", lambda: SimpleNamespace(ask=ask))
+    monkeypatch.setattr(
+        gitops,
+        "question_repo",
+        lambda: SimpleNamespace(questions=lambda db, tid: [q for q in e.asked if q.blocks == tid]),
+    )
+    monkeypatch.setattr(gitops, "ensure_integration", lambda *a, **k: True)
+    monkeypatch.setattr(
+        app_merge, "merge_ticket", lambda *a, **k: e.merged.append(a) or (True, "", "")
+    )
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "movable", lambda *a: True)
+    monkeypatch.setattr(
+        gitops,
+        "_worktree_of",
+        lambda *a, **k: pytest.fail("worktree started for a held ticket"),
+    )
+    return e
+
+
+def state(**rec) -> dict:
+    base = {"integration": True, "epic": "db-1", "tickets": {}}
+    return {"specs": {KEY: {**base, **rec}}}
+
+
+def row(tid="db-5", parent="db-1", **kw) -> dict:
+    return {"id": tid, "parent": parent, "labels": [], **kw}
+
+
+def test_reparented_ticket_of_finished_change_asks_once(env):
+    s = state(done=True)
+    i = row()
+    env.rows.update({"db-5": i, "db-1": {"id": "db-1", "parent": None}})
+    for _ in range(3):
+        assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is not None
+        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
+    assert len(env.asked) == 1
+    assert env.asked[0].answerer == "human"
+    assert env.asked[0].question.startswith("db-5 cannot join its change: ")
+    assert env.held == ["db-5"]
+
+
+def test_recorded_member_of_blocked_change_is_held_with_question(env):
+    s = state(blocked="why", tickets={"db-5": []})
+    env.rows.update({"db-5": row(), "db-1": {"id": "db-1", "parent": None}})
+    assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is not None
+    assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
+    assert len(env.asked) == 1
+    assert env.held == ["db-5"]
+
+
+def test_resolution_ticket_of_blocked_change_is_not_held(env):
+    s = state(blocked="why", tickets={"db-5": []}, conflict_ticket="db-5")
+    env.rows.update({"db-5": row(), "db-1": {"id": "db-1", "parent": None}})
+    assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is None
+    assert env.asked == [] and env.held == []
+
+
+def test_do_merge_with_explicit_target_refuses_held_member(env):
+    s = state(blocked="why", tickets={"db-5": []})
+    env.rows.update({"db-5": row(), "db-1": {"id": "db-1", "parent": None}})
+    ok, why, kind = gitops.do_merge("db", "db-5", s, "feature/x")
+    assert (ok, kind) == (False, "change")
+    assert why.startswith("db-5 is held: ")
+    assert env.merged == []
+
+
+def test_cyclic_parent_chain_is_held_once(env):
+    s = state()
+    env.rows.update(
+        {
+            "db-5": row(parent="db-6"),
+            "db-6": row(tid="db-6", parent="db-5"),
+        }
+    )
+    for _ in range(2):
+        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
+    assert len(env.asked) == 1
+    assert env.held == ["db-5"]

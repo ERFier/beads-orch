@@ -680,6 +680,12 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     i = issue(db, tid)
     ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     ce = change_epic(db, tid, s)
+    if (
+        ce is None and isinstance(i, dict) and i.get("id")
+    ):  # before any target is used: a held ticket never merges
+        problem = adopt_member(db, i, s, hold=True)[1]
+        if problem is not None:
+            return False, f"{tid} is held: {problem}", "change"
     if ce is not None:
         target = base_of(db)
     elif target is None:
@@ -1627,17 +1633,35 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
     return k
 
 
-def held_change(db: str, tid: str, s: dict) -> ChangeUnit | None:
-    """The record when `tid` is a member of a change in conflict or blocked."""
+def _resolution_exempt(db: str, tid: str, s: dict, found: ChangeUnit | None) -> bool:
+    """True for the resolution ticket of `found`, its review and a question blocking it."""
+    ct = _ticket_of(found) if found is not None else None
+    if not ct:
+        return False
+    rv = ticket_repo(s).review(db, tid) if tid != ct else None
+    if tid == ct or (rv is not None and rv.review_of == ct):
+        return True  # the resolution ticket and its review pass the hold (ADR-0038)
+    return any(q.id == tid for q in question_repo().questions(db, ct))  # its blocking question
+
+
+def held_change(db: str, tid: str, s: dict, row: dict | None = None) -> ChangeUnit | None:
+    """The record when `tid` is a member of a change in conflict or blocked, or when its change
+    cannot take it (adopt_member: one question, needs-human); the resolution ticket, its review
+    and a question blocking it are never held (ADR-0038)."""
+    if row is None and any(r.integration for r in change_repo(s).changes(db)):
+        try:
+            row = issue(db, tid)
+        except Exception:  # noqa: BLE001 - bd down: the recorded membership alone decides
+            row = None
+    if isinstance(row, dict) and (row.get("parent") or labels(row)):
+        rec, problem = adopt_member(db, row, s, hold=True)
+        if problem is not None and rec is not None:
+            return rec
     found = change_of(db, tid, s, held=True)
     if found is None or not (_conflict_of(found) or found.blocked):
         return None
-    ct = _ticket_of(found)
-    rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
-    if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
-        return None  # the resolution ticket and its review pass the hold (ADR-0038)
-    if ct and any(q.id == tid for q in question_repo().questions(db, ct)):
-        return None  # a question that blocks the resolution ticket must run, or both wait
+    if _resolution_exempt(db, tid, s, found):
+        return None
     return found
 
 
@@ -1701,6 +1725,52 @@ def _target_change(
     return None, None
 
 
+def _hold_member(db: str, i: dict, why: str) -> None:
+    """File one question and set needs-human for a ticket its change cannot take. A replayed
+    pass finds both and does nothing; only ids and fixed text go into the question."""
+    tid = i["id"]
+    text = f"{tid} cannot join its change: {why}. Which branch should it be based on?"
+    if not any(q.question == text for q in question_repo().questions(db, tid)):
+        from ..services.questions import AskRequest
+        from . import questions as app_questions
+
+        blocked = issue(db, tid)
+        try:
+            app_questions.router().ask(
+                AskRequest(
+                    db=db,
+                    blocks=tid,
+                    question=text,
+                    context="The ticket is under a change epic or carries its change label.",
+                    options={
+                        "A": "base it on the base branch by hand, outside the change",
+                        "B": "fix the change or the ticket's parent, then retry",
+                    },
+                    suggest="B",
+                    answerer="human",
+                ),
+                blocked if isinstance(blocked, dict) else i,
+            )
+        except Exception as e:  # noqa: BLE001 - the hold below still stops the ticket
+            log(f"{tid}: question about its change membership not filed ({type(e).__name__})")
+    live = issue(db, tid)
+    if "needs-human" not in labels(live if isinstance(live, dict) else i):
+        needs_human(db, tid, f"{tid} cannot join its change: {why}")
+
+
+def _held_problem(
+    db: str, i: dict, s: dict, hold: bool, rec: ChangeUnit | None, why: str
+) -> tuple[ChangeUnit | None, str | None]:
+    """The (record, problem) of a ticket its change cannot take; with `hold` the hold is set,
+    except for the resolution ticket of the change, its review and a question blocking it."""
+    if hold:
+        recorded = change_of(db, i["id"], s, held=True)
+        if _resolution_exempt(db, i["id"], s, rec or recorded):
+            return recorded, None
+        _hold_member(db, i, why)
+    return rec, why
+
+
 def adopt_member(
     db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True
 ) -> tuple[ChangeUnit | None, str | None]:
@@ -1710,21 +1780,28 @@ def adopt_member(
     id prefix or descendant match. An open, unblocked target other than today's record takes the
     ticket into its `tickets` and the old record drops it. Returns (record, problem): `problem`
     names why the change cannot take the ticket (finished, blocked, unresolvable chain); nothing
-    changes then. `hold` is accepted and ignored here. `by_label` false ignores the label."""
+    changes then. With `hold` a problem files one question and sets needs-human (_hold_member)
+    unless the ticket is the resolution ticket of that change, its review or a question blocking
+    it. `by_label` false ignores the label."""
     tid = i["id"]
     if i.get("parent") is None and not labels(i):
         return change_of(db, tid, s), None
     recorded = change_of(db, tid, s, held=True)
     rec, problem = _target_change(db, i, s, by_label=by_label)
     if rec is None:
-        return (None, problem) if problem else (recorded, None)
-    if rec.done:
-        return rec, f"change {rec.epic or rec.key} is finished"
+        if problem is None:
+            return recorded, None
+        return _held_problem(db, i, s, hold, None, problem)
+    if rec.done and not (
+        tid in rec.tickets
+        or (rec.epic and (root_of(tid) == rec.epic or tid.startswith(rec.epic + ".")))
+    ):  # a member of an ended record by id stays a plain ticket (REQ-106)
+        return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is finished")
+    if rec.blocked:
+        return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is blocked")
     same = recorded is not None and recorded.key == rec.key
     if same:
         return recorded, None
-    if rec.blocked:
-        return rec, f"change {rec.epic or rec.key} is blocked"
     if recorded is not None:
         _apply(
             s,
@@ -1767,6 +1844,8 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     """
     tid = i["id"]
     ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
+    if adopt_member(db, i, s, hold=True)[1] is not None:
+        return None  # the change cannot take it: held for a human, no worktree, no agent
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)

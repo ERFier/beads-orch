@@ -30,8 +30,8 @@ lines = 2285
 reason = "ratchet start 2141; +55 REQ-736; +54 REQ-742; x7qd5.6 gate_trend_pct; beads-orch-5i2t6 +27 detached-checkout gate probe; it shares doctor.py private helpers and a split needs a new module plus boundary entries; reduce via the size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2260
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-cx32s.4: change-membership adoption (adopt_member, reconcile_members) belongs with change_of and cannot move in this fix; reduce through the size-debt candidate"
+lines = 2339
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-cx32s.4 and beads-orch-cx32s.5: change-membership adoption and its hold (adopt_member, _hold_member, held_change) belong with change_of and cannot move in this fix; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1031
