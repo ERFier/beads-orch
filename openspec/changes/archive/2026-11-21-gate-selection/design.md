@@ -8,7 +8,7 @@ ADR-0028 gives every gate one of three scopes from orch's own merge target: `att
 
 This repo's selector (`tests/affected.py`, `--orch-affected`) narrows only when `ORCH_GATE_SCOPE` is exactly `integration` (REQ-175 (e)). It keeps all unit tests, changed test files, the readers of changed documentation paths, CLI-driving tests when the CLI closure changed, and every integration or e2e module that directly imports a changed module. `orch.toml` of this repo: `integration_test_command` uses `--orch-affected`; `attempt_test_command` runs all unit and integration tests.
 
-The layer map (ADR-0119, ADR-0168 Decision 2) is a gate test: `tests/unit/test_import_boundaries.py` and `tests/unit/test_layer_membership.py`. The user decided on 2026-11-01 (notes of `beads-orch-1lgy`) a split into components with contracts; its module names predate ADR-0168. Contract tests exist for three ports: `tests/unit/test_contract_gate.py`, `test_contract_tracker.py`, `test_contract_vcs.py`.
+The layer map (ADR-0119, ADR-0168 Decision 2) is a gate test: `tests/unit/test_import_boundaries.py` and `tests/unit/test_layer_membership.py`. The user decided on 2026-11-01 (notes of `beads-orch-1lgy`) a split into components with contracts; its module names predate ADR-0168. Contract tests exist for three ports: `tests/integration/test_contract_gate.py`, `test_contract_tracker.py`, `test_contract_vcs.py`.
 
 Goals: let a repo gate standalone merges into the base branch with a narrower command, with a periodic full gate on the base branch behind it; give the repo's selector the changed paths of attempt gates; give this repo components with contract modules, checked in the gate, and a selector that turns a contract change into the full suite.
 

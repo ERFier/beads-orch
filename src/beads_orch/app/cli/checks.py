@@ -112,9 +112,15 @@ def cmd_gate_run(a):
             else:
                 keep.append(n)
         runs = [keep] if keep else []
+    target = None
+    if a.stage == "attempt" and ticket:
+        try:
+            target = gitops.ticket_base(db, item, load_state())
+        except (OSError, KeyError, ValueError):
+            target = "unresolved ticket base"  # not a ref name: the file holds `*`
     with contextlib.ExitStack() as stack:
         where = path if path is not None else stack.enter_context(_replay_worktree(rp, ref))
-        done = gates.replay_gate(db, item, where, a.stage, runs, ticket=ticket)
+        done = gates.replay_gate(db, item, where, a.stage, runs, ticket=ticket, target=target)
     if done is None:
         print(f"gate run: no gate command for stage {a.stage} in {db}", file=sys.stderr)
         return 2

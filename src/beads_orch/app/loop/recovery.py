@@ -205,11 +205,16 @@ def _acquire_lock(path):
     return _release
 
 
-def _exec_restart(s, restart, release, stopping=lambda: False):
-    """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
+def _exec_restart(s, restart, release, stopping=lambda: False, rest=()):
+    """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed.
+
+    `rest` are the restart requests collected in the same pass. When the exec returns without
+    replacing the process, they share the outcome of the first: all are cancelled after a stop,
+    all go back to `restart-self` with the same failure hold after an exec failure.
+    """
     argv = restart.argv
     if stopping():
-        pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
+        recover_restarts(s, [restart, *rest], lambda: True)
         return release
     log(f"{restart.kind.prefix} {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
@@ -225,22 +230,23 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
         os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
     except OSError as ex:
         release = _acquire_lock(C.data / "orch.lock")
-        pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
+        recover_restarts(s, [restart, *rest], failure=ex)
         return release
     return release
 
 
-def recover_restarts(s, restarts, stopping=lambda: False) -> None:
-    """Recover collected restarts that were not executed because the exec of another returned.
+def recover_restarts(s, restarts, stopping=lambda: False, failure: OSError | None = None) -> None:
+    """Recover collected restarts whose exec did not replace the process.
 
     On a stop each is cancelled (`restart-self` stays current); otherwise each goes back to
-    `restart-self` with the failure hold, so no pending flag or restart mark outlives them.
+    `restart-self` with the failure hold (`failure`, or a note that another restart failed), so
+    no pending flag or restart mark outlives them.
     """
     for restart in restarts:
         if stopping():
             pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
         else:
-            ex = OSError("another restart failed to exec first")
+            ex = failure or OSError("another restart failed to exec first")
             pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
 
 

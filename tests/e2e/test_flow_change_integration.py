@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
+from pathlib import Path
+
+import pytest
 
 from tests.e2e.test_openspec import CHANGE, add_change
 
@@ -32,10 +36,19 @@ RESOLVER = '[roles.merge-resolve]\nlevel = "repo"\nkind = "work"\ntool = "fake"\
 RESOLVER += 'prompt = "merge-resolver.md"\nreview_role = "review"\n'
 
 
-def _configure(ws, *, integration=True, approval=True, gate="true", resolver=False):
+def _configure(
+    ws,
+    *,
+    integration=True,
+    approval=True,
+    gate="true",
+    resolver=False,
+    record_checkout: Path | None = None,
+):
     """integration_branches on, and the fake agent wrapped to save each prompt it receives.
     With resolver, a resolver role (reviewed by the fake code reviewer) is the repo's
-    integration_conflict_role."""
+    integration_conflict_role. With record_checkout, each agent start appends the agent's cwd
+    and whether landed.txt exists there to that file."""
     path = ws.sys / "orch.toml"
     text = path.read_text(encoding="utf-8")
     key = "integration_branches = true\n" if integration else ""
@@ -50,7 +63,13 @@ def _configure(ws, *, integration=True, approval=True, gate="true", resolver=Fal
     )
     prompts = ws.root / "prompts"
     prompts.mkdir(exist_ok=True)
-    script = f'printf %s "$1" > "{prompts}/$$.txt"; exec agent -p "$1"'
+    record = ""
+    if record_checkout is not None:
+        record = (
+            'printf \'%s %s\\n\' "$PWD" "$(test -f landed.txt && echo yes || echo no)" '
+            f">> {shlex.quote(str(record_checkout))}; "
+        )
+    script = f'printf %s "$1" > "{prompts}/$$.txt"; {record}exec agent -p "$1"'
     for tool in ("fake", "qwen"):
         text = text.replace(
             f'[tools.{tool}]\ncmd = ["agent", "-p", "{{prompt}}"]',
@@ -572,3 +591,39 @@ def test_base_conflict_at_the_archive_files_the_merge_resolve_unit_and_waits(
     assert not _contains_develop(ws)
     assert "-add-json-export/proposal.md" not in _git(ws, "ls-tree", "-r", "--name-only", BRANCH)
     assert _rev(ws, BRANCH) == branch
+
+
+def test_rerun_of_a_member_with_a_kept_worktree_gets_the_moved_base(workspace, tmp_path):
+    """beads-orch-v09gp: a member whose gate failed keeps its worktree; when the base moved
+    before the rerun, the dispatcher syncs it into the integration branch and the agent's
+    checkout starts from it."""
+    ok = tmp_path / "gate-ok"
+    record = tmp_path / "checkouts.txt"
+    ws = workspace()
+    _configure(ws, gate=f"test -f {ok}", record_checkout=record)
+    _plan(ws)
+    member = "csaf-toolkit-001.2"
+    failed = ""
+    for _ in range(6):  # until the merge gate failed; the rerun starts in the same pass
+        failed = ws.orch("run", "--once", "--max", "1")
+        if "Reproduce with" in failed:
+            break
+    assert f"{member} (csaf-toolkit): starting" not in failed.split("Reproduce with")[0]
+    _land_on_develop(ws, "landed.txt")
+    assert not _contains_develop(ws)
+    assert [p for p in ws.root.parent.rglob(member) if (p / ".git").exists()]
+    start = f"{member} (csaf-toolkit): starting"
+    seen = False
+    for _ in range(6):  # the rerun of the member, whose worktree still exists
+        if start in ws.orch("run", "--once", "--max", "1"):
+            seen = True
+            break
+    if not seen:
+        pytest.fail("the member rerun was never dispatched")
+    assert _contains_develop(ws)
+    assert _git(ws, "show", f"{BRANCH}:landed.txt") == "landed"
+    lines = [
+        x for x in record.read_text(encoding="utf-8").splitlines() if x.split()[0].endswith(member)
+    ]
+    assert lines
+    assert lines[-1].endswith(" yes"), lines

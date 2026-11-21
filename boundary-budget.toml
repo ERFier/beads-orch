@@ -61,6 +61,12 @@ names = ["_read_state_doc", "_rewrite_state"]
 reason = "recorded at ratchet start (debt-boundary-detector); reduce through the boundary-debt candidate"
 
 [[allow]]
+module = "beads_orch.app.basegate"
+owner = "beads_orch.services.gate"
+names = ["_ID_OK"]
+reason = "_ID_OK added by beads-orch-bdpnz.28 (REQ-95 (k): the base-gate bug filters counted ticket ids with the gate id pattern, not a copy of the regex)"
+
+[[allow]]
 module = "beads_orch.app.candidates"
 owner = "beads_orch.core.candidates"
 names = ["_BATCH_LABEL", "_Done", "_Failed", "_Skip", "_affects_of", "_blocked_by", "_bug_diff", "_capped", "_cut_value", "_files_of", "_footer", "_int_or_none", "_json", "_mark_index", "_pin_index", "_short_part", "_short_previous", "_short_rows", "_size", "_state", "_state_line", "_str_or_none", "_text"]

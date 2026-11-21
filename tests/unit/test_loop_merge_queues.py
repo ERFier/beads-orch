@@ -254,6 +254,7 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
         gitops, "sync_integration", lambda db, rec, s: synced.append(rec.key) or ("ok", "")
     )
     monkeypatch.setattr(gitops, "worktree", lambda *a, **k: (Path("/wt"), "feature/m"))
+    monkeypatch.setattr(gitops, "update_checkout", lambda path, ref: "")
     monkeypatch.setattr(
         gitops, "change_epic", lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x")
     )
@@ -267,9 +268,9 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
         keys = gitops.merge_keys("db", "epic", "develop", s)
         with pool.claim(keys, wait=False) as got:
             assert got
-            assert gitops.ticket_worktree("db", {"id": "m-1"}, s) == (Path("/wt"), "feature/m")
+            assert gitops.ticket_worktree("db", {"id": "m-1"}, s) is None  # deferred
             assert synced == []  # waited: the merge owns target_key(db, integration branch)
-        gitops.ticket_worktree("db", {"id": "m-1"}, s)
+        assert gitops.ticket_worktree("db", {"id": "m-1"}, s) == (Path("/wt"), "feature/m")
         assert synced == ["db:specs/x"]  # the key is free again
     finally:
         pool.uninstall_pool()

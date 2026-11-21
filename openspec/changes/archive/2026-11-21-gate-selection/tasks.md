@@ -36,11 +36,11 @@ Task 2.2 depends on 2.1. Task 2.3 depends on 2.1 and 2.2. Task 3.2 depends on 3.
 
 - [ ] 2.2 The contract marker (REQ-747).
   - `pyproject.toml`: register `contract(name): tests one side of the contract of component <name>` in `markers`.
-  - Mark `tests/unit/test_contract_gate.py`, `tests/unit/test_contract_tracker.py` and `tests/unit/test_contract_vcs.py` with `pytestmark = pytest.mark.contract("<component>")`, using the components of `ports.gate_runner`, `ports.tracker` and `ports.vcs` in `tests/components.py`; add the marker to other modules only where they test a contract module through a fake.
+  - Mark `tests/integration/test_contract_gate.py`, `tests/integration/test_contract_tracker.py` and `tests/integration/test_contract_vcs.py` with `pytestmark = pytest.mark.contract("<component>")`, using the components of `ports.gate_runner`, `ports.tracker` and `ports.vcs` in `tests/components.py`; add the marker to other modules only where they test a contract module through a fake.
   - A unit test in `tests/unit/test_component_boundaries.py` reads every `contract` marker of the collected test modules by `ast` and fails for a name not in `COMPONENTS`, naming the module (`test_req747_…`).
-  - Files: `pyproject.toml`, `tests/unit/test_contract_gate.py`, `tests/unit/test_contract_tracker.py`, `tests/unit/test_contract_vcs.py`, `tests/unit/test_component_boundaries.py`.
+  - Files: `pyproject.toml`, `tests/integration/test_contract_gate.py`, `tests/integration/test_contract_tracker.py`, `tests/integration/test_contract_vcs.py`, `tests/unit/test_component_boundaries.py`.
   - Verify (unit): both scenarios of REQ-747; the three contract modules still pass unchanged otherwise.
-  - Gate: `python -m pytest -q tests/unit/test_component_boundaries.py tests/unit/test_contract_gate.py tests/unit/test_contract_tracker.py tests/unit/test_contract_vcs.py`
+  - Gate: `python -m pytest -q tests/unit/test_component_boundaries.py tests/integration/test_contract_gate.py tests/integration/test_contract_tracker.py tests/integration/test_contract_vcs.py`
 
 - [ ] 2.3 Selection by component and scope (MODIFIED test-harness requirement, REQ-175 (e)).
   - `tests/affected.py`: `selection` narrows for `ORCH_GATE_SCOPE` in `attempt`, `integration`, `standalone`, else None; `select_affected` per design Decision 8: everything for a contract module, `tests/components.py` or a source module in no component; otherwise today's set plus the integration and e2e importers of any module of the changed components; return the components' names too (or a second function) so that `tests/conftest.py` keeps every item carrying a matching `contract` marker. All existing rules (documentation readers, CLI closure, deleted files, suspicious paths, parse failures kept) stay.

@@ -281,6 +281,7 @@ def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
         'integration_test_command = "true"\n'
         'fix_command = "true"\nflaky_debt_threshold = 3\n'
+        'standalone_test_command = "true"\n'
         'size_budget = ".orch/size-budget.toml"\n'
         'boundary_budget = ".orch/boundary-budget.toml"\n'
         'path_registry = ".orch/path-registry.toml"\n'

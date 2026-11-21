@@ -93,6 +93,7 @@ def test_gate_runner_maps_the_legacy_gate(monkeypatch, gate, want):
     out = TicketGate({}, "db", "t-1", {}, "main").run(req)
     assert isinstance(out, GateOutcome)
     assert (out.passed, out.failure, out.why) == want and out.seconds >= 0
+    assert seen.pop("facts") == {}
     assert seen == {
         "db": "db",
         "tid": "t-1",

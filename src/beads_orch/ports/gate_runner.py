@@ -27,6 +27,7 @@ class GateOutcome:
     seconds: float
     failure: str | None = None
     why: str = ""  # the gate's message on failure
+    full: bool = False  # the pass covers the repo's full command, unnarrowed
 
 
 class GateRunner(Protocol):

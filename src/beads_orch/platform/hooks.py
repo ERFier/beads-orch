@@ -87,6 +87,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.app.debt",
     "beads_orch.app.sizedebt",
     "beads_orch.app.reqs",
+    "beads_orch.app.basegate",
     "beads_orch.app.boundarydebt",
     "beads_orch.app.pathdebt",
     "beads_orch.app.reviewreq",

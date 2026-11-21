@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,7 @@ from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
     REPO,
+    _git,
     _plan,
     _state,
     _titled,
@@ -187,3 +189,181 @@ def test_over_budget_change_files_one_undispatched_test_debt_candidate(workspace
     row = next(x for x in out.splitlines() if "added_e2e" in x)
     assert "added_s" in row
     assert FOLDER in out and "+4" in out
+
+
+@pytest.mark.req("REQ-169")
+def test_member_attempt_gate_gets_changed_paths_against_the_integration_branch(workspace):
+    """A member ticket's attempt gate: scope attempt, ORCH_GATE_CHANGED lists what the member
+    changed against feature/<change> (not the base-only commit), no report dir, file removed.
+    Member tickets carry their own gate command, so a gate_shell wrapper records the env."""
+    ws = workspace()
+    marks = ws.root / "attempt-marks"
+    marks.mkdir()
+    wrapper = ws.root / "gate-shell.sh"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        'if [ "$ORCH_GATE_SCOPE" = attempt ] && [ -n "$ORCH_GATE_CHANGED" ]; then\n'
+        f'  n=$(ls "{marks}" | wc -l); d="{marks}/$((n + 1))"; mkdir "$d"\n'
+        '  printf %s "$ORCH_GATE_CHANGED" > "$d/path"\n'
+        '  cat "$ORCH_GATE_CHANGED" > "$d/contents"\n'
+        '  if [ -n "${ORCH_GATE_REPORT+x}" ]; then echo set > "$d/report"; fi\n'
+        '  echo ok > "$d/done"\n'
+        # after the first member's gate the base branch gains a commit no member touched
+        f'  if [ "$n" = 0 ]; then cd "{ws.root / REPO}" && echo b > base-only.py && '
+        "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git add base-only.py && "
+        "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t -c user.email=t@t "
+        'commit -qm "Base-only commit" || echo fail > "$d/commit-failed"; cd - >/dev/null; fi\n'
+        "fi\n"
+        'exec bash "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    text = text.replace(
+        old,
+        "require_approval = false\nintegration_branches = true\n"
+        'test_command = "true"\nadr_dir = "docs/adr"',
+        1,
+    )
+    text = text.replace("[general]\n", f'[general]\ngate_shell = ["{wrapper}", "-lc"]\n', 1)
+    path.write_text(text, encoding="utf-8")
+    add_change(ws)
+    ws.orch("plan", "--repo", REPO, "--change", FOLDER)
+    for _ in range(40):
+        ws.orch("run", "--once")
+        if (marks / "2" / "done").exists():
+            break
+    assert (marks / "1" / "done").exists() and (marks / "2" / "done").exists()
+    assert not (marks / "1" / "commit-failed").exists()
+    assert "base-only.py" in _git(ws, "ls-tree", "--name-only", "develop")
+    # the second member ran on feature/<change> holding the first member's work, after develop
+    # diverged: a diff against develop would add base-only.py and the first member's paths
+    run = marks / "2"
+    listed = (run / "contents").read_bytes().decode().split("\0")[:-1]  # NUL-separated
+    members = _titled(ws, "Implement spec task").values()
+    member_files = {x["title"].split()[-1] + ".py" for x in members}
+    # exactly the member's own paths from the fake agent, never the base-only commit's file
+    assert "base-only.py" not in listed
+    # only this member's own paths (the fake agent's file and its change marker), not the
+    # earlier member's files that a base-branch diff would add
+    assert len(listed) == 2 and len(set(listed) & member_files) == 1, listed
+    assert all(x in member_files or x.startswith("fake-change-") for x in listed), listed
+    assert not (run / "report").exists()
+    assert not Path((run / "path").read_text(encoding="utf-8")).exists()
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_ticket_merge_into_base_runs_the_standalone_command(workspace):
+    ws = workspace()
+    runs = ws.root / "gate-runs"
+    runs.mkdir()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    standalone = f'echo "$ORCH_GATE_SCOPE" >> "{runs}/standalone"'
+    text = text.replace(
+        old,
+        'require_approval = false\ntest_command = "true"\n'
+        f"standalone_test_command = {json.dumps(standalone)}\n"
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+    plain = ws.bd(
+        REPO, "create", "Plain task", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+    )["id"]
+    for _ in range(12):
+        ws.orch("run", "--once")
+        if ws.issues(REPO)[plain]["status"] == "closed":
+            break
+    assert ws.issues(REPO)[plain]["status"] == "closed"
+    merges = [g for g in _gates(ws) if g["ticket"] == plain]
+    assert [g["scope"] for g in merges] == ["standalone"]
+    assert (runs / "standalone").read_text(encoding="utf-8").split() == ["standalone"]
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_loop_runs_the_base_gate_after_a_standalone_merge_and_merges_go_on(workspace):
+    ws = workspace()
+    runs = ws.root / "gate-runs"
+    runs.mkdir()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    # the full command is slow: merges of later passes must not wait for the base gate
+    full = f'echo "$ORCH_GATE_SCOPE" >> "{runs}/full"; sleep 1'
+    standalone = f'echo "$ORCH_GATE_SCOPE" >> "{runs}/standalone"'
+    text = text.replace(
+        old,
+        "require_approval = false\n"
+        f"test_command = {json.dumps(full)}\n"
+        f"standalone_test_command = {json.dumps(standalone)}\nbase_gate_every = 2\n"
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+    ids = [
+        ws.bd(
+            REPO, "create", f"Plain {n}", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        )["id"]
+        for n in range(3)
+    ]
+    for _ in range(40):
+        ws.orch("run", "--once")
+        if all(ws.issues(REPO)[i]["status"] == "closed" for i in ids) and (runs / "full").exists():
+            break
+    assert all(ws.issues(REPO)[i]["status"] == "closed" for i in ids)
+    lines = journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
+    base = [x for x in lines if x.get("type") == "gate" and x.get("stage") == "base"]
+    assert base and {(x["ticket"], x["scope"]) for x in base} == {(f"base:{REPO}", "full")}
+    assert set((runs / "full").read_text(encoding="utf-8").split()) == {"full"}
+    merged = [g for g in _gates(ws) if g["ticket"] in ids]
+    assert {g["scope"] for g in merged} == {"standalone"} and len(merged) == 3
+    assert _state(ws)["base_gate"][REPO]["last"]["passed"] is True
+
+
+@pytest.mark.req("REQ-749")
+def test_req749_docs_only_ticket_merge_by_a_base_rule_counts_one_more_and_never_resets(workspace):
+    ws = workspace()
+    runs = ws.root / "gate-runs"
+    runs.mkdir()
+    path = ws.sys / "orch.toml"
+    text = path.read_text(encoding="utf-8")
+    old = 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"'
+    assert old in text
+    docs = f'echo docs >> "{runs}/docs"'
+    text = text.replace(
+        old,
+        "require_approval = false\n"
+        f'test_command = "echo full >> \\"{runs}/full\\""\n'
+        'standalone_test_command = "true"\n'
+        'adr_dir = "docs/adr"',
+        1,
+    )
+    text += (
+        f'\n[[repos.{REPO}.gate_rules]]\nname = "docs"\npaths = ["README"]\n'
+        f'stages = ["base"]\ncommand = {json.dumps(docs)}\n'
+    )
+    path.write_text(text, encoding="utf-8")
+
+    def merge(title, desc):
+        tid = ws.bd(REPO, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", desc)["id"]
+        for _ in range(12):
+            ws.orch("run", "--once")
+            if ws.issues(REPO)[tid]["status"] == "closed":
+                return tid
+        raise AssertionError(f"{title} not merged")
+
+    first = [merge(f"Plain {n}", "TEST: true") for n in range(2)]
+    assert _state(ws)["base_gate"][REPO]["count"] == 2
+    docs_id = merge("Update readme", "TEST: true\nFAKE_NO_CHANGE")
+    assert (runs / "docs").read_text(encoding="utf-8").split() == ["docs"]  # the rule's command
+    assert not (runs / "full").exists()
+    entry = _state(ws)["base_gate"][REPO]
+    # a rule-chosen standalone merge is a counted standalone merge: +1, never a reset
+    assert entry["count"] == 3 and entry["since"] == [*first, docs_id]

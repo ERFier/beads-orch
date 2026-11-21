@@ -16,7 +16,7 @@ from ..adapters import gatebackends
 from ..core.admission import Readings as CoreReadings
 from ..core.admission import ResourceLimits, ResourceNeed
 from ..platform import hooks, journal, util
-from ..platform.estimates import Estimates
+from ..platform.estimates import COMMAND_DEFAULT_CORES, COMMAND_DEFAULT_MB, COMMAND_STAGE, Estimates
 
 if TYPE_CHECKING:
     from ..platform import schedule
@@ -857,6 +857,8 @@ def pool_need(
             act.nice or 0,
         )
     mem, cores, source = _estimates.estimate(work, db, tool, profile)
+    if gate and tool == "" and work == COMMAND_STAGE and (mem is None or cores is None):
+        mem, cores = COMMAND_DEFAULT_MB, COMMAND_DEFAULT_CORES
     return Need(
         work=work,
         repo=db,

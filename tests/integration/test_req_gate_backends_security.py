@@ -142,7 +142,9 @@ def test_req386_shell_only_repo_is_unchanged(repo, cfg, fake, monkeypatch, tmp_p
     st: dict = {}
     assert gates.run_gate("db", _issue("true"), str(repo), st=st)[0] is True
     rec = st["gate_ok"]
-    assert rec["fingerprint"] == gate_policy.fingerprint(gitops.C.gate_shell, "true", "true")
+    assert rec["fingerprint"] == gate_policy.fingerprint(
+        gitops.C.gate_shell, "true", "true", "attempt"
+    )
     assert "extra" not in rec
     cfg["gate_setup"] = ""
     # failing gate: the finding text is the historic wording
