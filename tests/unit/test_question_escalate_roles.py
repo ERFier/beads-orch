@@ -1,9 +1,10 @@
 """Escalating a question drops every role label of its answer ticket, or fails loudly.
 
 `QuestionRouter.escalate(..., ticket=...)` must remove each `role:*` label of the answer ticket
-before it adds `answer:human` and reopens the ticket. When the ticket cannot be read or a label
-cannot be removed, the error propagates and nothing else changes: the ticket keeps its labels
-and status, the question record is not escalated and nobody is notified.
+before it adds `answer:human` and reopens the ticket. When the ticket cannot be read or is not
+found, or a label cannot be removed, the error propagates before the question is escalated, the
+ticket is reopened or anybody is notified. Role labels removed before a failing removal may
+already be gone (removals run one at a time, in sorted order), so a retry finishes the job.
 """
 
 from __future__ import annotations
@@ -55,15 +56,15 @@ def test_question_escalation_fails_when_the_ticket_cannot_be_read(monkeypatch):
     _assert_untouched(env, rec, labels, before)
 
 
-def test_question_escalation_fails_when_the_ticket_is_missing():
+def test_question_escalation_fails_when_the_ticket_is_missing(monkeypatch):
     env = Env("impl-complex")
     rec = _answer_ticket_with_roles(env)
+    labels = list(env.labels(rec.id))
     before = env.store.get(REPO, rec.id)
-    env.repo.issues.pop(rec.id)  # the tracker returns an empty result for the answer ticket
+    monkeypatch.setattr(env.repo, "get", lambda issue_id, *, check=True: None)  # not found
     with pytest.raises(RuntimeError, match="not escalated"):
         env.router.escalate(rec, "needs a human", ticket=AnswerTicket(REPO, rec.id, "answer-opus"))
-    assert env.effects.notified == []
-    assert env.store.get(REPO, rec.id) == before
+    _assert_untouched(env, rec, labels, before)
 
 
 def test_question_escalation_fails_when_a_role_label_cannot_be_removed(monkeypatch):
