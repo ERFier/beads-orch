@@ -92,6 +92,7 @@ from .recovery import (
     _interrupted_tickets,
     _orphaned_in_progress,
     _progress_mark,
+    _recover_restarts,
     _recover_review,
     _unchanged,
 )
@@ -477,9 +478,9 @@ def run(once=False, max_tickets=None):
                         if restarts:
                             drain()  # an exec would end the other jobs
                             release = _exec_restart(
-                                s, restarts.pop(0), release, lambda: stop_requested[0]
+                                s, restarts[0], release, lambda: stop_requested[0], restarts[1:]
                             )
-                            restarts.clear()
+                            restarts.clear()  # every request was recovered by the call above
                     collect(0)  # judge jobs that ended since the last pass against fresh rows
                     ready_by_db = read_ready()
                     notify_human_tasks(s, ready_by_db)
@@ -601,6 +602,9 @@ def run(once=False, max_tickets=None):
                             break
                         idle_wait(C.general.get("poll_s", 30))
             drain()
+            if restarts:  # a stop came before the restart: no exec, keep restart-self current
+                _recover_restarts(s, restarts)
+                restarts.clear()
             if jobs.failed:
                 failed_exit = True
         except KeyboardInterrupt:
@@ -609,6 +613,8 @@ def run(once=False, max_tickets=None):
             abort_registered()
             jobs.stop(JOIN_S)
             s = load_state()
+            _recover_restarts(s, restarts)
+            restarts.clear()
             for job in running:
                 if job.kind == "ticket" and job.db and job.tid:
                     set_status(job.db, job.tid, "open")
