@@ -74,8 +74,8 @@ lines = 4676
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (the flow test asserts the member dependency and log line; the test stays in this file)"
 
 [files."tests/integration/test_pipeline_release.py"]
-lines = 1768
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-wo9pm.9: the two-concurrent-restarts test needs the release-pipeline fixtures of this module and cannot move in this change; reduce through the size-debt candidate"
+lines = 1651
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."tests/unit/test_pipeline_state.py"]
 lines = 1627
