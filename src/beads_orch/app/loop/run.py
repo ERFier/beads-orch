@@ -309,8 +309,8 @@ def run(once=False, max_tickets=None):
             if restarts:
                 first, rest = restarts[0], restarts[1:]
                 restarts.clear()
-                # on return (stop or failure) every other collected restart shares the outcome
-                release = _exec_restart(s, first, release, lambda: stop_requested[0], rest)
+                # the exec returned (stop or failure): `rest` shares its outcome (wo9pm.4)
+                release = _exec_restart(s, first, release, lambda: stop_requested[0], rest=rest)
 
         serial_waiting = [False]
 
