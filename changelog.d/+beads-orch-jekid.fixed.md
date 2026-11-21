@@ -1,0 +1,1 @@
+A ticket that waited on a question no longer restarts its agent every minute when the question's own ticket was closed without an answer (for example merged as code): orch now withdraws such a question and logs it once.

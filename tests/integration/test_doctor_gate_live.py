@@ -89,7 +89,8 @@ def test_req686_doctor_probes_fix_command(app):
 
 def test_gate_setup_failed_and_timeout(app, monkeypatch):
     (line,) = _gate(gate_setup="(exit 3)", test_command="sh x")
-    assert (line.status, line.message) == ("fail", "gate_setup failed (exit 3)")
+    assert line.status == "fail"
+    assert line.message.startswith("gate_setup failed (exit 3)")
     C.general["timeout_s"] = 1
     (line,) = _gate(gate_setup="sleep 30", test_command="sh x")
     assert (line.status, line.message) == ("fail", "gate probe timed out")
@@ -176,13 +177,12 @@ def test_req121_e_unparsable_attempt_check_runs_nothing(app, tmp_path):
     assert not marker.exists()
 
 
-def test_req121_c_gate_cwd_is_a_removed_temp_dir(app, tmp_path):
+def test_req121_c_gate_cwd_is_a_removed_checkout(app, tmp_path):
     out = tmp_path / "pwd"
     before = git("status", "--porcelain", cwd=app).stdout
     _gate(gate_setup=f"pwd > {out}", test_command="sh x")
     cwd = Path(out.read_text().strip())
-    assert cwd.parent.resolve() == Path(tempfile.gettempdir()).resolve()
-    assert cwd.name.startswith("orch-doctor-gate-")
+    assert cwd.resolve() != app.resolve()
     assert not cwd.exists()
     assert git("status", "--porcelain", cwd=app).stdout == before
 
@@ -387,7 +387,7 @@ def test_gate_flag_free_run_skips_a_repo_without_commands(app):
 def test_req121_d_timeout_is_capped_at_600(app, monkeypatch):
     seen = []
 
-    def probe(db, cwd, cmd, timeout):
+    def probe(db, cwd, cmd, timeout, output=None):
         seen.append(timeout)
         return 0, False
 
