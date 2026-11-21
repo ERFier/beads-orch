@@ -118,13 +118,67 @@ def test_release_gate_empty_file_and_scope_full(env, tmp_path):
     assert not os.path.exists((out / "path").read_text().strip())
 
 
+def attempt_gate(env, base="refs/heads/develop", **kw):
+    return gates.run_gate("db", {"id": "t1"}, str(env), changed_base=base, **kw)
+
+
 @pytest.mark.req("REQ-170")
-def test_attempt_gate_scope_only(env, tmp_path):
+def test_attempt_gate_gets_changed_paths_without_report(env, tmp_path):
+    g(env, "branch", "feature/x", "develop")
+    (env / "$(touch pwned).py").unlink()
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "only a")
     out = setup_cmd(env, tmp_path)
-    assert gates.run_gate("db", {"id": "t1"}, str(env))[0]
+    C.repos["db"]["test_command"] = (
+        COPY.format(d=out) + f"; env | grep -c ORCH_GATE_REPORT > {out}/report; true"
+    )
+    assert attempt_gate(env, "refs/heads/feature/x")[0]
     assert (out / "scope").read_text().strip() == "attempt"
-    assert (out / "path").read_text().strip() == ""
-    assert not (out / "changed").exists()
+    assert (out / "changed").read_bytes() == b"a.py\0"
+    assert (out / "report").read_text().strip() == "0"
+    assert not os.path.exists((out / "path").read_text().strip())
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_file_removed_after_failure(env, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    C.repos["db"]["test_command"] = COPY.format(d=out) + "; exit 1"
+    assert not attempt_gate(env)[0]
+    assert (out / "changed").exists()
+    assert not os.path.exists((out / "path").read_text().strip())
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_missing_target_or_none_writes_star(env, tmp_path):
+    out = setup_cmd(env, tmp_path)
+    for base in ("refs/heads/missing", None):
+        assert attempt_gate(env, base)[0]
+        assert (out / "changed").read_bytes() == b"*\0"
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_diffs_two_trees_merge_gate_from_merge_base(env, tmp_path):
+    g(env, "checkout", "-q", "develop")
+    g(env, "checkout", "-q", "-b", "feature/x")
+    (env / "src").mkdir()
+    (env / "src" / "b.py").write_text("b\n")
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "target moved")
+    g(env, "checkout", "-q", "feature/t")
+    out = setup_cmd(env, tmp_path)
+    assert attempt_gate(env, "refs/heads/feature/x")[0]
+    assert sorted((out / "changed").read_bytes().decode().split("\0")[:-1]) == [
+        "$(touch pwned).py",
+        "a.py",
+        "src/b.py",
+    ]
+    assert merge_gate(env, "refs/heads/feature/x")[0]
+    assert sorted((out / "changed").read_bytes().decode().split("\0")[:-1]) == [
+        "$(touch pwned).py",
+        "a.py",
+    ]
+    assert not (env / "pwned").exists()
 
 
 @pytest.mark.req("REQ-170")
@@ -271,6 +325,7 @@ def test_req170_a_diff_argv_is_the_fixed_list(env, tmp_path, monkeypatch):
             "-z",
             "--no-renames",
             "--no-ext-diff",
+            "--end-of-options",
             "refs/heads/develop...HEAD",
             "--",
         ]
@@ -332,11 +387,11 @@ def test_req170_e_gate_shell_argv_same_with_and_without_file(env, tmp_path, monk
         return real(c, *a, **k)
 
     monkeypatch.setattr(util, "sh", spy)
-    assert gates.run_gate("db", {"id": "t1"}, str(env))[0]  # attempt: no file
+    assert attempt_gate(env)[0]  # attempt: with file too
     assert merge_gate(env)[0]  # merge: with file
     (a, ea), (m, em) = calls
     assert a == m == [*C.gate_shell, cmd]
-    assert "ORCH_GATE_CHANGED" not in (ea or {}) and "ORCH_GATE_CHANGED" in em
+    assert "ORCH_GATE_CHANGED" in ea and "ORCH_GATE_CHANGED" in em
     for name in ("pwned", "a.py"):
         assert not any(name in part for part in m)
 
@@ -375,3 +430,105 @@ def test_req692_computed_paths_reach_the_data_file(env, tmp_path):
     C.repos["db"]["gate_rules"] = [rule]
     assert merge_gate(env)[0]
     assert (out / "changed").read_bytes() == b"$(touch pwned).py\0a.py\0"
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_replay_file_uses_the_ticket_target(env, tmp_path):
+    # feature/x holds a.py; the worktree (feature/t) adds b.py on top of it
+    g(env, "branch", "feature/x", "feature/t")
+    (env / "b.py").write_text("b\n")
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "more")
+    out = setup_cmd(env, tmp_path)
+    seen = []
+    for target in ("develop", "feature/x", "missing"):
+        replays = gates.replay_gate("db", {"id": "t1"}, env, "attempt", [["shell"]], target=target)
+        assert replays is not None
+        assert (out / "scope").read_text().strip() == "attempt"
+        seen.append((out / "changed").read_bytes())
+        assert not os.path.exists((out / "path").read_text().strip())
+    assert seen == [b"$(touch pwned).py\0a.py\0b.py\0", b"b.py\0", b"*\0"]
+    assert not (env / "pwned").exists()
+
+
+@pytest.mark.req("REQ-170")
+def test_integration_replay_keeps_the_base_branch_with_a_target(env, tmp_path):
+    g(env, "branch", "feature/x", "feature/t")
+    (env / "b.py").write_text("b\n")
+    g(env, "add", "-A")
+    g(env, "commit", "-qm", "more")
+    out = setup_cmd(env, tmp_path, base_branch="develop")
+    assert gates.replay_gate(
+        "db", {"id": "t1"}, env, "integration", [["shell"]], target="feature/x"
+    )
+    assert (out / "scope").read_text().strip() == "integration"
+    assert sorted((out / "changed").read_bytes().decode().split("\0")[:-1]) == [
+        "$(touch pwned).py",
+        "a.py",
+        "b.py",
+    ]
+    assert not (env / "pwned").exists()
+
+
+INTEGRATION_BRANCH = "feature/$(touch${IFS}pwned);`touch${IFS}pwned`&|>x"
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_hostile_integration_branch_never_reaches_a_command(
+    env, tmp_path, monkeypatch
+):
+    g(env, "branch", INTEGRATION_BRANCH, "develop")
+    out = setup_cmd(env, tmp_path, base_branch="develop")
+    gate_calls, diffs = [], []
+    real = util.sh
+
+    def spy(c, *a, **k):
+        if list(c[: len(C.gate_shell)]) == list(C.gate_shell):
+            gate_calls.append(list(c))
+        return real(c, *a, **k)
+
+    real_adapter = gate_adapter.sh
+
+    def spy_adapter(c, *a, **k):
+        if list(c[:2]) == ["git", "diff"]:
+            diffs.append(list(c))
+        return real_adapter(c, *a, **k)
+
+    monkeypatch.setattr(util, "sh", spy)
+    monkeypatch.setattr(gate_adapter, "sh", spy_adapter)
+    replays = gates.replay_gate(
+        "db", {"id": "t1"}, env, "attempt", [["shell"]], target=INTEGRATION_BRANCH
+    )
+    assert replays is not None
+    assert gate_calls == [[*C.gate_shell, C.repos["db"]["test_command"]]]
+    assert len(diffs) == 1 and any(INTEGRATION_BRANCH in p for p in diffs[0])  # one argument
+    assert all("touch" not in p for p in diffs[0] if INTEGRATION_BRANCH not in p)
+    changed = (out / "changed").read_bytes()
+    assert changed and b"touch" not in changed.replace(b"$(touch pwned).py", b"")
+    assert not list(tmp_path.glob("**/pwned")) and not (env / "pwned").exists()
+    assert not os.path.exists((out / "path").read_text().strip())
+
+
+@pytest.mark.req("REQ-170")
+def test_attempt_gate_file_is_outside_the_worktree_and_removed_when_the_gate_raises(
+    env, tmp_path, monkeypatch
+):
+    made = []
+    real = gate_adapter.gate_files
+
+    def spy(*a, **k):
+        f = real(*a, **k)
+        p = Path(f.changed)
+        made.append((p, p.exists(), env.resolve() not in p.resolve().parents))
+        return f
+
+    def raising(*a, **k):
+        raise RuntimeError("shell gone")
+
+    monkeypatch.setattr(gate_adapter, "gate_files", spy)
+    monkeypatch.setattr(gate_adapter, "stage_run", raising)
+    setup_cmd(env, tmp_path)
+    with pytest.raises(RuntimeError):
+        attempt_gate(env)
+    [(p, existed, outside)] = made
+    assert existed and outside and not p.exists() and list(C.tmp_root.iterdir()) == []

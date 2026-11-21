@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 
 import pytest
@@ -73,3 +75,33 @@ def test_one_line_equals_flow_one_line(text):
 
 def test_id_pattern_equals_gatebackends():
     assert gate_policy._ID_OK.pattern == gatebackends._ID_OK.pattern
+
+
+def test_req748_standalone_scope_plan_and_fingerprint():
+    plan = gate_policy.plan(_inputs(scope="standalone", rules=[]), lambda: ())
+    assert (plan.stage, plan.scope) == ("base", "standalone")
+    args = (["bash", "-lc"], "s", "pytest")
+    full, alone = (gate_policy.fingerprint(*args, scope=s) for s in ("full", "standalone"))
+    assert full != alone  # same command: a standalone pass is never reused by a full gate
+    assert full == gate_policy.fingerprint(*args)
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_standalone_and_integration_records_are_never_reused_across_scopes():
+    args = (["bash", "-lc"], "s", "pytest")
+    fps = {
+        s: gate_policy.fingerprint(*args, scope=s) for s in ("full", "integration", "standalone")
+    }
+    assert len(set(fps.values())) == 3  # a gate_ok of one scope never matches another
+
+
+@pytest.mark.req("REQ-169")
+def test_req169_d_only_a_full_scope_keeps_the_plain_fingerprint():
+    shell, setup, command = ["bash", "-lc"], "s", "pytest"
+    plain = hashlib.sha256(json.dumps([*shell, setup, command]).encode()).hexdigest()
+    assert gate_policy.fingerprint(shell, setup, command) == plain
+    assert gate_policy.fingerprint(shell, setup, command, "full") == plain
+    for scope in ("attempt", "integration", "standalone"):
+        suffixed = hashlib.sha256(json.dumps([*shell, setup, command, scope]).encode()).hexdigest()
+        assert gate_policy.fingerprint(shell, setup, command, scope) == suffixed
+    assert gate_policy.fingerprint(shell, setup, command, "attempt") != plain

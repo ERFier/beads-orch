@@ -40,7 +40,7 @@ from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
 from ..store.state import load_state, save_state
 from ..store.tickets import tickets
-from . import changeflow, gitops, pool, ticketflow
+from . import basegate, changeflow, gitops, pool, ticketflow
 from . import decisions as app_decisions
 from . import events as app_events
 from . import gate as gates
@@ -71,13 +71,18 @@ def _ticket_spec(
         kind = MergeKind.MINI_CHANGE
     if resolution and member:
         kind = MergeKind.RESOLUTION
+    gate_scope = "integration" if member else "full"
+    if kind is MergeKind.TICKET_INTO_BASE and not resolution:  # REQ-748: resolutions stay full
+        standalone = getattr(C, "repos", {}).get(db, {}).get("standalone_test_command")
+        if isinstance(standalone, str) and standalone.strip():
+            gate_scope = "standalone"
     return MergeSpec(
         kind=kind,
         db=db,
         source=branch,
         target=target,
         checkout=checkout,
-        gate_scope="integration" if member else "full",
+        gate_scope=gate_scope,
         sync="none" if kind is MergeKind.RESOLUTION else "base",
         approval=ApprovalPolicy(frozenset({decided}) if decided is not None else None, approved),
         conflict=ConflictHandling(),
@@ -484,6 +489,7 @@ def _service(
     issue: dict,
     target: str,
     effects: GitMergeEffects | None = None,
+    gate: Any = None,
     *,
     review: bool = True,
 ) -> MergeService:
@@ -491,7 +497,7 @@ def _service(
     repo = tickets(s)
     return MergeService(
         gitops.vcs(db),
-        gates.TicketGate(s, db, tid, issue, target),
+        gate or gates.TicketGate(s, db, tid, issue, target),
         _GitopsTracker(db, issue),
         _SafeTickets(repo),  # type: ignore[arg-type]
         effects or GitMergeEffects(s, db, tid, issue),
@@ -504,6 +510,44 @@ def _service(
         if review
         else (lambda t: ()),
     )
+
+
+class _TestedGate:
+    """Wrap a gate runner; note the commit a full, unnarrowed passed gate tested (REQ-749 a)."""
+
+    def __init__(self, inner: Any, db: str) -> None:
+        self.inner, self.db = inner, db
+        self.tested: str | None = None
+
+    def run(self, request: Any) -> Any:
+        out = self.inner.run(request)
+        if out.passed and getattr(out, "full", False):
+            try:
+                self.tested = gitops.vcs(self.db).head(at=request.checkout)
+            except Exception as e:  # noqa: BLE001 - the reset never stops a merge
+                gitops.log(f"{self.db}: tested commit not read: {type(e).__name__}: {e}")
+        return out
+
+
+def _reset_base_gate(db: str, tid: str, tested: str | None) -> None:
+    """A passed full gate resets the count by the commit it tested. Never raises."""
+    if not tested:
+        return
+    try:
+        basegate.reset_covered_saved(db, tested)
+    except Exception as e:  # noqa: BLE001 - the reset never stops the loop
+        gitops.log(f"{tid}: base gate count not reset: {type(e).__name__}: {e}")
+
+
+def _note_base_gate(spec: MergeSpec, tid: str, result: MergeResult) -> None:
+    """Count a standalone merge with the base head it left. Never raises: the merge is done."""
+    if not result.ok or spec.gate_scope != "standalone":
+        return
+    try:
+        head = gitops.vcs(spec.db).head(f"refs/heads/{spec.target}")
+        basegate.count_saved(spec.db, tid, head)
+    except Exception as e:  # noqa: BLE001 - the count never stops the loop
+        gitops.log(f"{tid}: base gate count not saved: {type(e).__name__}: {e}")
 
 
 def merge_ticket(
@@ -524,7 +568,12 @@ def merge_ticket(
     effects.preflown = True  # `check` does not repeat them
     spec = ticket_spec(db, tid, s, target, decided=decided, approved=approved)
     unit = UnitRef(UnitKind.TICKET, db, tid)
-    return _service(db, tid, s, i, target, effects).merge(unit, spec).as_tuple()
+    tested = _TestedGate(gates.TicketGate(s, db, tid, i, target), db)
+    result = _service(db, tid, s, i, target, effects, gate=tested).merge(unit, spec)
+    _note_base_gate(spec, tid, result)
+    if result.ok and spec.gate_scope == "full":
+        _reset_base_gate(db, tid, tested.tested)
+    return result.as_tuple()
 
 
 def merge_change(
@@ -541,7 +590,11 @@ def merge_change(
     unit = UnitRef(UnitKind.TICKET, db, tid)
     # a change merge carries no review trailer: its epic's review_tool is not the reviewer of
     # the merged tickets (REQ-166 (e), ADR-0027 D6)
-    return _service(db, tid, s, i, base, review=False).merge(unit, spec).as_tuple()
+    tested = _TestedGate(gates.TicketGate(s, db, tid, i, base), db)
+    result = _service(db, tid, s, i, base, gate=tested, review=False).merge(unit, spec)
+    if result.ok:
+        _reset_base_gate(db, tid, tested.tested)
+    return result.as_tuple()
 
 
 @changeflow.effect("change", "tickets>change-merge:done")
