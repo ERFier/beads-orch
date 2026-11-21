@@ -141,11 +141,16 @@ def test_sync_merges_clean(repo):
     assert is_ancestor(repo)
 
 
-def test_sync_dirty_worktree_does_nothing(repo):
+@pytest.mark.parametrize("leave_conflict", [False, True])
+def test_sync_dirty_worktree_does_nothing(repo, leave_conflict):
+    # ADR-0018 Decision 1: leftovers of an earlier attempt skip the merge, as on a retry
     advance_develop(repo, "b.txt", "b\n")
     (repo / "README.md").write_text("dirty\n")
-    assert ops.sync_with_base("db", str(repo)) is True
+    head = g(repo, "rev-parse", "HEAD").stdout
+    assert ops.sync_with_base("db", str(repo), leave_conflict=leave_conflict) is True
     assert not is_ancestor(repo)
+    assert g(repo, "rev-parse", "HEAD").stdout == head
+    assert (repo / "README.md").read_text() == "dirty\n"
 
 
 def test_unmerged_paths_failure(tmp_path):
@@ -1068,6 +1073,30 @@ def test_sync_with_base_keyword_merges_integration_branch(repo):
     assert ops.sync_with_base("db", str(repo), base="feature/int") is True
     assert is_ancestor(repo, "feature/int")
     assert not is_ancestor(repo, "develop")
+
+
+def _retry_worktree(repo, tmp_path, monkeypatch):
+    """A ticket worktree made by GitVcs.worktree, as dispatch makes it."""
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    vcs = adapters_git.GitVcs("db")
+    path = tmp_path / "wt" / "t-1"
+    assert vcs.worktree(path, "feature/t-1", "develop") == path
+    return vcs, path
+
+
+def test_retry_on_clean_branch_starts_on_new_base(repo, tmp_path, monkeypatch):
+    vcs, path = _retry_worktree(repo, tmp_path, monkeypatch)
+    commit(path, "w.txt", "w\n", "work")
+    advance_develop(repo, "moved.txt", "m\n")
+    new_base = g(repo, "rev-parse", "develop").stdout.strip()
+    # the retry reuses the path; reuse alone does not bring in the new base
+    assert vcs.worktree(path, "feature/t-1", "develop") == path
+    assert g(path, "merge-base", "--is-ancestor", new_base, "HEAD").returncode != 0
+    # dispatch then merges the current base, as on every work attempt
+    assert ops.sync_with_base("db", str(path), base="develop", leave_conflict=True) is True
+    assert g(path, "merge-base", "--is-ancestor", new_base, "HEAD").returncode == 0
+    assert (path / "moved.txt").exists() and (path / "w.txt").exists()
 
 
 def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypatch):

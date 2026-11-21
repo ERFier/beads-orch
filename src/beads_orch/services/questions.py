@@ -499,7 +499,16 @@ class QuestionRouter:
         """
         if ticket is not None:
             tracker = self._trackers(ticket.db)
-            tracker.remove_label(ticket.id, f"role:{ticket.role}")
+            held = tracker.get(ticket.id)  # default check=True: tracker failures raise
+            if held is None:
+                raise RuntimeError(f"{ticket.id}: answer ticket not found, not escalated")
+            have = held.get("labels")
+            have = have if isinstance(have, list) else []
+            stale = {f"role:{ticket.role}"} | {
+                lb for lb in have if isinstance(lb, str) and lb.startswith("role:")
+            }
+            for label in sorted(stale):
+                tracker.remove_label(ticket.id, label, check=True)
             tracker.add_label(ticket.id, "answer:human")
         q = (
             self._questions.update(
@@ -531,6 +540,55 @@ class QuestionRouter:
         `AlreadyAnswered` and nothing is written.
         """
         return self._record(question, text, by, note, general, release=False, once=once)
+
+    def withdraw(self, question: QuestionRecord, why: str) -> QuestionRecord:
+        """Answer, as orch, a question whose own ticket was closed without an answer.
+
+        The question ticket is already closed; only the record and a system mirror are settled,
+        so the asking ticket stops waiting. A concurrent real answer is kept untouched. The
+        record is withdrawn first; a failing mirror close raises, and the caller calls this
+        again with the stored record (answered by orch, mirror still open) to retry it.
+        """
+        text = f"withdrawn: {why}"
+        at = self._now()
+        mine = [False]
+
+        def change(cur: QuestionRecord | None) -> QuestionRecord:
+            if cur is not None and cur.answer:
+                return cur
+            mine[0] = True
+            return (cur or question).answered(text, "orch", at, False)
+
+        q = self._questions.update(question.db, question.id, change) or question
+        if q.answered_by != "orch" or not (q.answer or "").startswith("withdrawn:"):
+            return q
+        if mine[0]:
+            self._effects.log(f"{q.id} withdrawn: {why}")
+        if q.extra.get("mirror_settled"):
+            return q
+        if q.mirror is not None:
+            m = self._trackers(q.mirror.db).get(q.mirror.id)
+            if m is None:  # not retrievable: neither closed nor confirmed closed, retry later
+                raise LookupError("system mirror not found")
+            if m.get("status") != "closed":
+                self._trackers(q.mirror.db).close(q.mirror.id, f"Withdrawn: {why}"[:200])
+        # settled (also without a mirror): later passes skip this record without a lookup
+        mirror = q.mirror
+
+        def settle(cur: QuestionRecord | None) -> QuestionRecord | None:
+            # re-read under the store lock: never build the record from the earlier snapshot
+            if (
+                cur is None
+                or cur.answered_by != "orch"
+                or not (cur.answer or "").startswith("withdrawn:")
+                or cur.mirror != mirror
+                or cur.extra.get("mirror_settled")
+            ):
+                return None
+            return cur.evolve(extra={**cur.extra, "mirror_settled": True})
+
+        self._questions.update(q.db, q.id, settle)
+        return self._questions.get(q.db, q.id) or q
 
     def _record(
         self,
