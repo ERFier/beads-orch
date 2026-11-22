@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ..core import text
+from ..core.admission import rule_work
 from ..core.failures import classify_gate
 from ..platform import confkeys, journal
 from ..platform.config import C
@@ -259,6 +260,9 @@ gate_readings = threading.local()  # (peak_rss_mb, cpu_s, phases) of this thread
 gate_profile = threading.local()  # (gate_workers, nice, cpus) of this thread's last stage_run
 
 
+gate_admission = threading.local()  # (work, mem_mb, cores) the admission of the last gate used
+
+
 gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
 
 
@@ -276,6 +280,13 @@ def take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
     """When the last `stage_run` of this thread's process started (after admission), once."""
     got = getattr(gate_started, "value", None) or default
     gate_started.value = None
+    return got
+
+
+def take_admission() -> tuple[str, float | None, float | None] | None:
+    """The admission key and estimate of the last gate of this thread, cleared by the read."""
+    got = getattr(gate_admission, "value", None)
+    gate_admission.value = None
     return got
 
 
@@ -461,6 +472,7 @@ class GateRun(NamedTuple):
     hang: dict | None = None  # {"idle_s", "after_s"} of a hung gate (REQ-540); outcome "timeout"
     idle_max_s: int | None = None  # longest stretch below the CPU threshold (local gates)
     flaky_tests: tuple[str, ...] = ()  # the first run's test ids; set only on a rerun (REQ-561)
+    admission: tuple[str, float | None, float | None] | None = None  # work, MB, cores admitted at
 
 
 gate_hung_seen = threading.local()  # (idle_s, after_s) | None of the last backend run
@@ -495,6 +507,7 @@ def gate_request(
     tree: str = "",
     files: GateFiles | None = None,
     resources: bool = True,
+    rules: tuple[str, ...] = (),
 ) -> Request:
     """The `Request` of one gate stage for the backends (ADR-0079); shared by every gate path."""
     act = None
@@ -527,6 +540,7 @@ def gate_request(
         ),
         run_dir="",
         options={},
+        rules=rules,
     )
 
 
@@ -546,6 +560,7 @@ def execute(
     changed: tuple[str, ...] | None = None,
     tree: str = "",
     info: dict[str, str] | None = None,
+    rules: tuple[str, ...] | None = None,
 ) -> tuple[bool, str, str, tuple[str, list[str]] | None]:
     """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
 
@@ -572,6 +587,7 @@ def execute(
             changed=changed,
             tree=tree,
             files=files,
+            rules=tuple(rules or ()),
         )
         done = run_stage(db, bstage, request, report, ticket=ticket, rerun=rerun, shown=cmd)
         if info is not None:
@@ -609,7 +625,7 @@ def execute(
             timeout,
             env=env,
             check=check,
-            stage="rerun" if rerun else stage,
+            stage="rerun" if rerun else rule_work(stage, rules, cmd),
             ticket=ticket,
         )
         if info is not None:
@@ -618,6 +634,7 @@ def execute(
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s, phases = take_readings()
         gate_workers, nice, cpus = take_profile()
+        admitted = take_admission()
         idle_max_s, hung = take_hang()
         hangs.append(hung)
         kind = "code"
@@ -648,6 +665,7 @@ def execute(
                         hang=hang_dict(hung) if outcome == "timeout" else None,
                         idle_max_s=idle_max_s,
                         flaky_tests=tuple(first_ids) if rerun else (),
+                        admission=admitted,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result

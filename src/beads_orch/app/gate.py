@@ -261,6 +261,9 @@ def journal_run(
         hang=run.hang,
         idle_max_s=run.idle_max_s,
         flaky_tests=run.flaky_tests,
+        admission=run.admission[0] if run.admission else None,
+        est_mem_mb=run.admission[1] if run.admission else None,
+        est_cores=run.admission[2] if run.admission else None,
     )
 
 
@@ -395,6 +398,7 @@ def run_gate(
                 changed=stage_changed(),
                 tree=tree or "",
                 info=info,
+                rules=rule_names,
             )
         finally:
             gate_adapter.remove_gate_files(files)

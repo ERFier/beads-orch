@@ -6,6 +6,7 @@ Types only (ADR-0119, ADR-0138). The rules live in `services.admission`. `Resour
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -41,6 +42,26 @@ CLASS_OF: Mapping[UnitKind, AdmissionClass] = MappingProxyType(
         UnitKind.PROPOSAL: AdmissionClass.CHANGE_START,
     }
 )
+
+
+#: Marks the admission work of a gate whose command gate rules chose: `merge:rule:docs`.
+RULE_MARK = ":rule:"
+
+
+def rule_work(stage: str, rules: tuple[str, ...] | None, command: str = "") -> str:
+    """The admission work of a gate run: `<stage>:rule:<digest>` for an attempt or merge gate
+    that gate rules narrowed, else the stage itself. The digest is bounded and covers every rule
+    name and the complete effective command, so a changed command or another rule selection
+    never inherits the history of the old one (beads-orch-sm5bo)."""
+    if rules and stage in ("attempt", "merge"):
+        raw = "\0".join((*rules, command)).encode("utf-8", "replace")
+        return f"{stage}{RULE_MARK}{hashlib.sha256(raw).hexdigest()[:16]}"
+    return stage
+
+
+def is_rule_work(work: str) -> bool:
+    """Whether `work` is the admission work of a rule-chosen gate."""
+    return RULE_MARK in work
 
 
 @dataclass(frozen=True)
@@ -97,6 +118,7 @@ class ResourceNeed:
     rss_mb: float | None = None
     expedited: bool = False  # the unit is marked by `orch expedite` (its gate goes first)
     ticket: str = ""  # the ticket a gate start belongs to ("" when unknown)
+    light: bool = False  # a rule-chosen gate with small own history: takes no `max_gates` slot
 
 
 @dataclass(frozen=True)

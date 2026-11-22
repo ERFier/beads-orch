@@ -322,7 +322,12 @@ class AdmissionManager:
         if release_waits and start.gate and not is_release_gate(start):
             return RELEASE_HOLD
         r = readings
-        if start.gate and sum(s.gate for s in running) >= limits.max_gates:
+        # a light gate (small own history under gate rules) takes no `max_gates` slot
+        if (
+            start.gate
+            and not start.light
+            and sum(s.gate and not s.light for s in running) >= limits.max_gates
+        ):
             return f"max_gates {limits.max_gates} reached"
         if not start.gate and start.tool_limit is not None:
             count = sum(not s.gate and s.tool == start.tool for s in running)
