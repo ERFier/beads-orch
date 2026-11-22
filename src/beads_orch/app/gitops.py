@@ -2025,6 +2025,40 @@ def sync_integration(db: str, rec: ChangeUnit, s: dict) -> tuple[str, list[str]]
             log(f"{k}: temporary worktree {path} not removed: {e}")
 
 
+_WT_LOGGED: dict[Path, str] = {}
+
+
+def _update_member_worktrees(db: str, rec: ChangeUnit, s: dict, branch: str) -> None:
+    """Update the idle, clean member worktrees of `rec` from its integration branch.
+
+    Members are `rec.tickets` and every worktree directory `change_of` assigns to the change. A
+    busy member (claimed key, running job or running review holding its key) is skipped; a failed
+    update is retried each pass and logged once per reason (beads-orch-t0ato)."""
+    jobs = pool.running_jobs()
+    root = wt_path(db, "x").parent
+    names = set(rec.tickets)
+    if root.is_dir():
+        names |= {
+            p.name
+            for p in root.iterdir()
+            if p.is_dir() and (cr := change_of(db, p.name, s)) is not None and cr.key == rec.key
+        }
+    for tid in sorted(names):
+        path = wt_path(db, tid)
+        key = pool.ticket_key(db, tid)
+        if not path.is_dir() or any(j.tid == tid or key in j.keys for j in jobs):
+            continue
+        with pool.claim({key}, wait=False) as ok:
+            if not ok:
+                continue
+            why = update_checkout(path, f"refs/heads/{branch}")
+        if not why:
+            _WT_LOGGED.pop(path, None)
+        elif _WT_LOGGED.get(path) != why:
+            _WT_LOGGED[path] = why
+            log(f"{tid}: worktree {path} not updated from {branch} ({why}); its work is kept")
+
+
 def sync_open_changes(s: dict) -> None:
     """Sync the base into every open integration branch of each repo (ADR-0019 amendment).
 
@@ -2044,21 +2078,27 @@ def sync_open_changes(s: dict) -> None:
         ).returncode:
             continue
         base_ref = f"refs/heads/{base_of(db)}"
-        if (
-            git(
-                "merge-base", "--is-ancestor", base_ref, f"refs/heads/{name}", cwd=rp, check=False
-            ).returncode
-            == 0
-        ):
-            continue
         try:
-            with pool.claim({pool.target_key(db, name)}, wait=False) as ok:
-                if not ok:
-                    continue  # merging; retried on the next pass
-                state = sync_integration(db, rec, s)[0]
-            if state == "merged":
-                sha = git("rev-parse", "--short", base_ref, cwd=rp).stdout.strip()
-                log(f"{rec.key}: synced {base_of(db)} {sha}")
+            contained = (
+                git(
+                    "merge-base",
+                    "--is-ancestor",
+                    base_ref,
+                    f"refs/heads/{name}",
+                    cwd=rp,
+                    check=False,
+                ).returncode
+                == 0
+            )
+            if not contained:
+                with pool.claim({pool.target_key(db, name)}, wait=False) as ok:
+                    if ok:
+                        state = sync_integration(db, rec, s)[0]
+                        if state == "merged":
+                            sha = git("rev-parse", "--short", base_ref, cwd=rp).stdout.strip()
+                            log(f"{rec.key}: synced {base_of(db)} {sha}")
+                        rec = _current(s, rec)
+            _update_member_worktrees(db, rec, s, name)
         except Exception as e:  # noqa: BLE001
             log(f"{rec.key}: base sync failed: {type(e).__name__}: {one_line(str(e), 200)}")
 
