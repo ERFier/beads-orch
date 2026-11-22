@@ -164,6 +164,12 @@ def _slug(heading: str) -> str:
     return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", heading.strip().lower()))
 
 
+def _sections(text: str) -> dict[str, str]:
+    """Level-2 sections of a Markdown file: heading text -> body."""
+    parts = re.split(r"^## (.+)$", text, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
 def test_threat_model_split_scenarios():
     root = Path(__file__).resolve().parents[2]
     security = root / "docs/security"
@@ -173,12 +179,31 @@ def test_threat_model_split_scenarios():
         assert f"]({name})" in model
     assert not re.search(r"^\| \*\*(REQ|R)-\d+\*\*", model, re.M)
     assert "```mermaid" not in model and "~~~mermaid" not in model
-    # Link to a moved diagram: every dfd.md anchor resolves to a heading of dfd.md.
-    dfd = (security / "dfd.md").read_text(encoding="utf-8")
-    anchors = {_slug(h) for h in re.findall(r"^#+ (.+)$", dfd, re.M)}
-    linked = re.findall(r"\]\(dfd\.md#([^)]+)\)", model)
-    assert linked
-    assert [a for a in linked if a not in anchors] == []
+    # The scope and the trust boundaries stay in the model.
+    model_sections = _sections(model)
+    assert {"Scope and risk acceptance", "Trust boundaries"} <= set(model_sections)
+    # Link to a moved diagram: each dfd.md section with a diagram is linked from the model
+    # section of the same surface, and the target section has a Mermaid diagram.
+    dfd_sections = _sections((security / "dfd.md").read_text(encoding="utf-8"))
+    diagrams = {_slug(h): body for h, body in dfd_sections.items() if "```mermaid" in body}
+    assert len(diagrams) >= 30
+    linked: dict[str, set[str]] = {}
+    for heading, body in model_sections.items():
+        for anchor in re.findall(r"\]\(dfd\.md#([^)]+)\)", body):
+            linked.setdefault(anchor, set()).add(heading)
+    assert set(diagrams) <= set(linked)
+    assert set(linked) <= set(diagrams)
+    # Model sections that name their surface differently from the dfd.md heading.
+    renamed = {
+        "needs-human-triage-surfaces-adr-0048": "Question-triage surfaces (ADR-0037)",
+        "gate-selection-surfaces-adr-0175": "Gate-selection assessment (ADR-0175)",
+        "review-requests-surfaces-adr-0090": "Review-requests trust surfaces (ADR-0090)",
+        "container-engine-surfaces-adr-0083": "Trust boundaries",
+        "data-flow-diagram--test-fake-binaries": "Trust boundaries",
+    }
+    for anchor, headings in linked.items():
+        expected = renamed.get(anchor) or next(h for h in dfd_sections if _slug(h) == anchor)
+        assert headings == {expected}, (anchor, headings)
     # Docs site: the Architecture navigation lists the four model pages.
     index = (root / "docs/index.md").read_text(encoding="utf-8")
     architecture = index.split(":caption: Architecture", 1)[1].split("```", 1)[0]
