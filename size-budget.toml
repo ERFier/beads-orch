@@ -14,8 +14,8 @@ lines = 1019
 reason = "added by beads-orch-5n7ai: blocks_chain and BlocksGraphIncomplete are the cycle check beside blocks_ids/depends_transitively in this adapter (every bd call goes through it); cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/agents.py"]
-lines = 1056
-reason = "recorded at ratchet start; beads-orch-npu8o.10 added the $SECURITY_REQS rendering beside the repo values passed to the template in render_parts; it cannot move out in this change; reduce through the size-debt candidate"
+lines = 1057
+reason = "recorded at ratchet start; beads-orch-npu8o.10 added the $SECURITY_REQS rendering beside the repo values passed to the template in render_parts; beads-orch-tis1u.20 raised the entry by one line, the merge of develop with the replan branch both touching render_parts, which cannot move out in this merge; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/candidates.py"]
 lines = 2572
