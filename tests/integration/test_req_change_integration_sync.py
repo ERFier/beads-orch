@@ -684,3 +684,48 @@ def test_req105_unit_base_merge_runs_no_repo_hook_and_no_rerere(world):
     for args in merges:
         assert args[:4] == ("-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false")
     assert not marker.exists()
+
+
+# ------------------------------------------- beads-orch-t0ato: the base move syncs open changes
+
+
+def _contains(w, branch="feature/x"):
+    return (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", branch], cwd=w.repo
+        ).returncode
+        == 0
+    )
+
+
+def test_sync_integration_follows_the_base_before_any_member_runs(world, monkeypatch):
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    logs: list[str] = []
+    monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
+    advance_base(world)
+    assert not _contains(world)
+    gitops.sync_open_changes(world.state)
+    assert _contains(world)
+    sha = g(world.repo, "rev-parse", "--short", "develop")
+    assert logs == [f"db:openspec/changes/x: synced develop {sha}"]
+    gitops.sync_open_changes(world.state)  # nothing left to sync, nothing logged again
+    assert len(logs) == 1
+
+
+def test_sync_integration_retries_a_branch_with_a_running_merge_on_a_later_pass(world, monkeypatch):
+    from beads_orch.app import pool
+
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    advance_base(world)
+    p = pool.Pool()
+    pool.install_pool(p)
+    try:
+        tip = g(world.repo, "rev-parse", "feature/x")
+        with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
+            assert owned
+            gitops.sync_open_changes(world.state)
+            assert g(world.repo, "rev-parse", "feature/x") == tip
+        gitops.sync_open_changes(world.state)
+        assert _contains(world)
+    finally:
+        pool.uninstall_pool()
