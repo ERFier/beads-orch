@@ -30,12 +30,12 @@ lines = 2305
 reason = "ratchet start 2141; REQ-736, REQ-742, gate_trend_pct, detached-checkout probe; beads-orch-tis1u.11 +11 gate wording; gate-selection probe merged from develop (beads-orch-tis1u.19); shares private helpers, cannot move; size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2170
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-c3pex.4 (3 lines: ticket_worktree returns the worktree on an update_checkout conflict, the code cannot move in this fix); reduce through the size-debt candidate"
+lines = 2175
+reason = "recorded at ratchet start (debt-size-detector); +4 beads-orch-8xg3x.4 is_member must sit above change_of; +3 beads-orch-c3pex.4 ticket_worktree returns the worktree on an update_checkout conflict, cannot move in this fix; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
-lines = 1031
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1034
+reason = "recorded at ratchet start (debt-size-detector); +3 beads-orch-8xg3x.4 _change_review_due uses gitops.is_member and stays in this file; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/review.py"]
 lines = 1040

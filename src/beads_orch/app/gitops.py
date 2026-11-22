@@ -1456,6 +1456,17 @@ def _is_replan(rec: ChangeUnit) -> bool:
     return isinstance(rec, MiniChangeRecord) or getattr(rec, "format", None) == "replan"
 
 
+def is_member(rec: ChangeUnit, tid: str) -> bool:
+    """True when `tid` is a recorded ticket of `rec`, below its epic, or a sub-ticket of a member
+    (a replan creates `<member>.N`; a replanned bug-batch member keeps its id, ADR-0097 D7)."""
+    epic = rec.epic
+    members = rec.tickets
+    if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
+        return True
+    parts = tid.split(".")
+    return any(".".join(parts[:i]) in members for i in range(1, len(parts)))
+
+
 def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | None:
     """The open integration record that `tid` belongs to, else None.
 
@@ -1465,13 +1476,7 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | No
             continue
         if rec.done or (rec.blocked and not held):
             continue
-        epic = rec.epic
-        members = rec.tickets
-        if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
-            return rec
-        # a sub-ticket of a member (a replanned bug-batch member keeps its id, ADR-0097 D7)
-        parts = tid.split(".")
-        if any(".".join(parts[:i]) in members for i in range(1, len(parts))):
+        if is_member(rec, tid):
             return rec
     return None
 
