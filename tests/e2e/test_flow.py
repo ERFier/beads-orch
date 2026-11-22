@@ -1644,19 +1644,12 @@ def _kill_orch_after_bd(monkeypatch, tmp_path, text):
     wrapper.parent.mkdir()
     wrapper.write_text(
         f"#!{sys.executable}\n"
-        "import os, subprocess, sys\n"
-        "# This wrapper stays tracked by the harness. Its own death is made certain before orch is\n"
-        "# reaped: PDEATHSIG delivers SIGKILL to it as part of orch's exit, and the harness treats a\n"
-        "# marked process with SIGKILL pending as exiting (tests/conftest.py _is_exiting).\n"
-        "import ctypes, signal\n"
-        "if sys.platform == 'linux':\n"
-        "    ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG\n"
+        "import os, subprocess, sys, ctypes, signal\n"
+        "ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PDEATHSIG: dies with orch (conftest _is_exiting)\n"
         f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
         f"done = {str(tmp_path / 'killed')!r}\n"
         f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
-        "    open(done, 'w').close()\n"
-        "    os.kill(os.getppid(), 9)\n"
-        "    os.kill(os.getpid(), 9)\n"
+        "    open(done, 'w').close(); os.kill(os.getppid(), 9); os.kill(os.getpid(), 9)\n"
         "sys.exit(r.returncode)\n"
     )
     wrapper.chmod(0o755)
