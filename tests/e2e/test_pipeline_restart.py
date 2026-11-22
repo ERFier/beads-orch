@@ -15,6 +15,7 @@ KEY = f"{REPO}:openspec/changes/x"
 PLUGIN = """
 import json
 import os
+import signal
 import subprocess
 
 from beads_orch.app.pipeline import human as pipeline_human
@@ -27,7 +28,9 @@ _log = os.environ["RESTART_LOG"]
 def _execv(path, argv):
     with open(_log, "a", encoding="utf-8") as f:
         f.write(json.dumps({"path": path, "argv": argv, "pid": os.getpid()}) + "\\n")
-    if os.environ.get("RESTART_MODE") == "fail":
+    if os.environ.get("RESTART_MODE") in ("fail", "fail-stop"):
+        if os.environ["RESTART_MODE"] == "fail-stop":
+            os.kill(os.getpid(), signal.SIGINT)  # the stop arrives as the exec fails
         raise OSError("exec refused")
     os._exit(subprocess.run(argv, check=False).returncode)
 
@@ -832,3 +835,128 @@ def test_req154_a_restart_collected_in_the_serial_wait_executes_before_any_offer
     assert out.count(RESTART) == 1 and len(_execs(tmp_path)) == 1
     assert f"{late} (" not in out.split(RESTART)[0]  # no offer before the exec
     assert "restart-self: waiting" not in out  # no other job runs
+
+
+# Both pipelines publish their restart only once each one reached it, so one pass collects two.
+BOTH_PLUGIN = (
+    PLUGIN
+    + """
+import threading
+
+_both = threading.Barrier(2)
+_real_publish = pipeline._publish_restart
+
+
+def _publish(db, kind):
+    _both.wait(30)
+    _real_publish(db, kind)
+
+
+pipeline._publish_restart = _publish
+"""
+)
+
+
+def test_two_concurrent_restart_requests_are_both_recovered(workspace, monkeypatch, tmp_path):
+    """Two pipelines reach restart-self in one pass; the failed exec holds both, even on a stop."""
+    _env(monkeypatch, tmp_path, RESTART_MODE="fail-stop")
+    _machine(tmp_path, monkeypatch, 4)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    other = "csaf-pipeline"
+    _setup(ws, ["restart-self", "other"], plugin=BOTH_PLUGIN)
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f'\n[repos.{other}.pipeline]\nsteps = ["restart-self", "other"]\n'
+        + f'[repos.{other}.pipeline.commands]\ninstall = "true"\n',
+        encoding="utf-8",
+    )
+    _orch(ws, "run", "--once")  # first sight primes both pipelines
+    s = _state(ws)
+    s["specs"] = {f"{r}:openspec/changes/x": {"done": True, "tickets": {}} for r in (REPO, other)}
+    _state_path(ws).write_text(json.dumps(s), encoding="utf-8")
+
+    out = _orch(ws, "run", "--once")
+
+    assert len(_execs(tmp_path)) == 1
+    for r in (REPO, other):
+        assert f"Pipeline of {r} held at restart-self" in out
+        e = _state(ws)["pipeline"][r]
+        assert e["state"] == "held" and e["index"] == 0 and e["restart"] is None, r
+        assert e["hold"]["reason"] == "restart failed: OSError", r
+
+
+LOADED_PLUGIN = (
+    PLUGIN
+    + """
+os.getloadavg = lambda: (7.5, 7.5, 7.5)  # the host looks loaded: 7.5 of 10 cores busy
+os.cpu_count = lambda: 10
+"""
+)
+
+
+@pytest.mark.parametrize("own_history", [True, False], ids=["own-history", "fixed-need"])
+def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
+    workspace, monkeypatch, tmp_path, own_history
+):
+    """A command step starts beside a running start although the gate history says ~3.1 cores.
+
+    Admission refuses nothing while nothing runs, so two repos each run `command:setup` in one
+    pass; each command touches its own marker and waits for the peer's (a bounded loop, so a
+    refused start ends the run instead of hanging). The readings plugin (7.5 of 10 cores) runs
+    in the orch subprocess; with the gate estimate 7.5 + 3.1 > 9 would park the later start, so
+    the handshake (peer-seen) also shows that the readings and a running start were there.
+    """
+    _env(monkeypatch, tmp_path)
+    machine = tmp_path / "machine.toml"
+    machine.write_text(
+        '[schedule]\ndefault_profile = "p"\n'
+        "[profiles.p]\nmax_parallel = 4\nmax_gates = 4\ncpu_target = 90\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    ws = workspace(plugin_files=["plugins/p.py"])
+    repos = (REPO, "csaf-pipeline")
+    toml = ws.sys / "orch.toml"
+    for n, repo in enumerate(repos):
+        mine, peer = tmp_path / f"mark-{n}", tmp_path / f"mark-{1 - n}"
+        cmd = (
+            f"touch {mine}; echo installed; for i in $(seq 200);"
+            f" do [ -e {peer} ] && echo peer-seen && exit 0; sleep 0.1; done;"
+            " echo peer-missing; exit 1"
+        )
+        toml.write_text(
+            toml.read_text(encoding="utf-8")
+            + f'\n[repos.{repo}.pipeline]\nsteps = ["command:setup", "other"]\n'
+            + f"[repos.{repo}.pipeline.commands]\nsetup = {json.dumps(cmd)}\n",
+            encoding="utf-8",
+        )
+    (ws.sys / "plugins").mkdir(exist_ok=True)
+    (ws.sys / "plugins" / "p.py").write_text(LOADED_PLUGIN, encoding="utf-8")
+    _orch(ws, "run", "--once")  # first sight primes both pipelines
+    s = _state(ws)
+    s["specs"] = {f"{r}:openspec/changes/x": {"done": True, "tickets": {}} for r in repos}
+    _state_path(ws).write_text(json.dumps(s), encoding="utf-8")
+    gate = {"type": "gate", "peak_rss_mb": 3000, "cpu_s": 25, "duration_s": 10}
+    rows = [{**gate, "repo": r, "stage": "merge"} for r in repos]
+    if own_history:
+        own = {**gate, "peak_rss_mb": 200, "cpu_s": 4, "duration_s": 8, "stage": "pipeline"}
+        rows += [{**own, "repo": r} for r in repos]
+    journal = ws.sys / ".orchestra" / "runs.jsonl"
+    with journal.open("a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps({"v": 1, **row}) + "\n")
+
+    out = _orch(ws, "run", "--once")
+
+    logs = "".join(
+        f.read_text(encoding="utf-8")
+        for f in sorted((ws.sys / ".orchestra" / "logs").glob("pipeline-*-command-setup-*.log"))
+    )  # a command's output goes to its log file, never to the console
+    assert logs.count("peer-seen") == 2 and logs.count("installed") == 2, logs
+    assert "peer-missing" not in logs, logs
+    assert " waits: " not in out and "estimate from gate runs" not in out, out
+    steps = [(j["repo"], j["step"], j["outcome"]) for j in _journal(ws)]
+    for r in repos:
+        assert (r, "command:setup", "done") in steps, out
+        assert f"pipeline {r}: command:setup exited 0" in out, out

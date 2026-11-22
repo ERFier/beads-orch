@@ -321,6 +321,9 @@ def lp(monkeypatch):
     monkeypatch.setattr(
         loop.pipeline, "restart_failed", lambda s, db, ex: calls.append(("fail", db))
     )
+    monkeypatch.setattr(
+        loop.pipeline, "restart_cancelled", lambda s, db: calls.append(("cancel", db))
+    )
     return loop, calls
 
 
@@ -352,6 +355,46 @@ def test_e_a_failing_exec_takes_the_lock_again_and_holds(lp, monkeypatch):
     r = recovery._exec_restart({}, pipeline.Restart(["py"], "sys"), lambda: calls.append("rel"))
     assert r == "new"
     assert [c if isinstance(c, str) else c[0] for c in calls] == ["log", "rel", "lock", "fail"]
+
+
+@pytest.mark.req("REQ-154")
+def test_e_a_failing_exec_holds_every_collected_restart(lp, monkeypatch):
+    loop, calls = lp
+    failures = []
+    monkeypatch.setattr(
+        loop.pipeline, "restart_failed", lambda s, db, ex: failures.append((db, ex))
+    )
+    err = OSError("no")
+
+    def refuse(p, a):
+        raise err
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "execv", refuse)
+    recovery._exec_restart(
+        {},
+        pipeline.Restart(["py"], "a"),
+        lambda: calls.append("rel"),
+        rest=[pipeline.Restart(["py"], "b")],
+    )
+    assert [db for db, _ in failures] == ["a", "b"]
+    assert all(ex is err for _, ex in failures)
+
+
+@pytest.mark.req("REQ-154")
+def test_c_a_stop_cancels_every_collected_restart(lp, monkeypatch):
+    loop, calls = lp
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "execv", lambda p, a: calls.append(("execv", p, a)))
+    recovery._exec_restart(
+        {},
+        pipeline.Restart(["py"], "a"),
+        lambda: calls.append("rel"),
+        lambda: True,
+        rest=[pipeline.Restart(["py"], "b")],
+    )
+    assert ("cancel", "a") in calls and ("cancel", "b") in calls
+    assert not any(c[0] in ("execv", "fail") for c in calls if isinstance(c, tuple))
 
 
 @pytest.mark.req("REQ-154")
@@ -465,7 +508,7 @@ def test_req272_restart_after_a_release(two_slots, monkeypatch):
 
     monkeypatch.setattr(loop.pool.Pool, "wait", wait_and_release)
 
-    def fake_exec(s, restart, release, stopping=lambda: False):
+    def fake_exec(s, restart, release, stopping=lambda: False, rest=()):
         execs.append(rows["a-1"]["status"] == "closed")
         raise SystemExit(0)
 
@@ -605,7 +648,7 @@ def test_req272_restart_waits_for_two_running_tickets(two_slots, monkeypatch, tm
 
     monkeypatch.setattr(loop.pool.Pool, "wait", wait_and_release)
 
-    def fake_exec(s, restart, release, stopping=lambda: False):
+    def fake_exec(s, restart, release, stopping=lambda: False, rest=()):
         execs.append([t for t, r in rows.items() if r["status"] == "closed"])
         raise SystemExit(0)
 

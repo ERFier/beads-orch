@@ -354,3 +354,8 @@ def test_req181_budget_table(run, tmp_path):
     ]
     est_by_change = {row[0]: row[1:] for row in est_rows[1:]}
     assert est_by_change["est"] == ["32", "22", "148.3", "-3.2", "-1", "0"]
+
+
+def test_req748_scope_rows_show_a_standalone_row():
+    rows = journal.scope_rows([g(stage="base", scope="standalone"), g(stage="base", scope="full")])
+    assert [r["scope"] for r in rows] == ["standalone", "full"]
