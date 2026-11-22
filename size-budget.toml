@@ -31,7 +31,7 @@ reason = "ratchet start 2141; +9 bdpnz.9 gate-field probe; +55 bdne1.10; +54 l5r
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2281
-reason = "raised from 2168 by beads-orch-t0ato (t0ato.5), c3pex.4 (ticket_worktree returns worktree on conflict) and 8xg3x.4 (is_member above change_of): sync_open_changes and _update_member_worktrees sit beside sync_integration and check_changes, whose private state they use, so they cannot move in this change; reduce via size-debt candidate"
+reason = "raised from 2168 by beads-orch-t0ato (t0ato.5), c3pex.4 and 8xg3x.4: sync_open_changes and _update_member_worktrees use check_changes private state beside sync_integration and cannot move in this change; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034
