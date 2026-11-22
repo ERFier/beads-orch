@@ -740,3 +740,104 @@ def test_sync_integration_retries_a_branch_with_a_running_merge_on_a_later_pass(
         assert _contains(world)
     finally:
         pool.uninstall_pool()
+
+
+# ------------------------------------------- beads-orch-t0ato.5: idle member worktrees each pass
+
+
+@pytest.fixture
+def members(world, monkeypatch):
+    """A member worktree `db-1.1` on a branch from feature/x, with the loop pass patched."""
+    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    gitops._WT_LOGGED.clear()
+    path, _ = gitops._worktree_of(world.state, "db", {"id": "db-1.1"}, "feature/x")
+    return path
+
+
+def test_idle_member_worktree_follows_a_branch_synced_by_another_path(world, members):
+    advance_base(world)
+    new = g(world.repo, "rev-parse", "develop")
+    rec = gitops.change_repo(world.state).get("db", "openspec/changes/x")
+    assert gitops.sync_integration("db", rec, world.state)[0] == "merged"  # as a dispatch would
+    assert _contains(world)
+    assert not (members / "b.py").exists()
+    gitops.sync_open_changes(world.state)
+    assert g(members, "merge-base", "--is-ancestor", new, "HEAD") == ""
+    assert (members / "b.py").exists()
+
+
+def test_dirty_member_worktree_is_untouched_and_logged_once(world, members, monkeypatch):
+    (members / "README.md").write_text("my work\n")
+    head = g(members, "rev-parse", "HEAD")
+    advance_base(world)
+    logs: list[str] = []
+    monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
+    gitops.sync_open_changes(world.state)
+    gitops.sync_open_changes(world.state)
+    assert (members / "README.md").read_text() == "my work\n"
+    assert g(members, "rev-parse", "HEAD") == head
+    assert len([x for x in logs if "not updated from feature/x" in x]) == 1
+
+
+def test_member_whose_update_failed_is_updated_once_clean(world, members):
+    (members / "README.md").write_text("my work\n")
+    advance_base(world)
+    gitops.sync_open_changes(world.state)
+    assert not (members / "b.py").exists()
+    g(members, "checkout", "--", "README.md")
+    gitops.sync_open_changes(world.state)
+    assert (members / "b.py").exists()
+    assert members not in gitops._WT_LOGGED
+
+
+def test_member_with_a_claimed_ticket_key_is_not_touched(world, members, monkeypatch):
+    from beads_orch.app import pool
+
+    advance_base(world)
+    p = pool.Pool()
+    pool.install_pool(p)
+    try:
+        head = g(members, "rev-parse", "HEAD")
+        with p.claim({pool.ticket_key("db", "db-1.1")}, wait=False, stopping=lambda: False) as ok:
+            assert ok
+            gitops.sync_open_changes(world.state)
+            assert g(members, "rev-parse", "HEAD") == head
+            assert not (members / "b.py").exists()
+        gitops.sync_open_changes(world.state)
+        assert (members / "b.py").exists()
+    finally:
+        pool.uninstall_pool()
+
+
+def test_member_with_a_running_review_is_not_touched(world, members, monkeypatch):
+    from types import SimpleNamespace
+
+    advance_base(world)
+    gitops.ticket_repo(world.state).link_review("db", "db-9", "db-1.1")
+    job = SimpleNamespace(tid="db-9", keys={"db:db-9"})
+    monkeypatch.setattr(gitops.pool, "running_jobs", lambda: [job])
+    head = g(members, "rev-parse", "HEAD")
+    gitops.sync_open_changes(world.state)
+    assert g(members, "rev-parse", "HEAD") == head
+    assert not (members / "b.py").exists()
+    monkeypatch.setattr(gitops.pool, "running_jobs", lambda: [])
+    gitops.sync_open_changes(world.state)
+    assert (members / "b.py").exists()
+
+
+def test_approved_member_worktree_is_not_moved(world, members, monkeypatch):
+    advance_base(world)
+    head = g(members, "rev-parse", "HEAD")
+    monkeypatch.setattr(gitops, "decided_tip", lambda s, db, tid: head)
+    gitops.sync_open_changes(world.state)
+    assert g(members, "rev-parse", "HEAD") == head
+    assert not (members / "b.py").exists()
+
+
+def test_symlinked_or_foreign_worktree_directory_is_not_updated(world, members):
+    advance_base(world)
+    root = members.parent
+    (root / "db-1.2").symlink_to(world.repo)
+    main_head = g(world.repo, "rev-parse", "HEAD")
+    gitops.sync_open_changes(world.state)
+    assert g(world.repo, "rev-parse", "HEAD") == main_head
