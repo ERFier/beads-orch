@@ -183,36 +183,49 @@ def test_req273_sampler_skips_unreadable_vanished_and_garbage(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
-    ready, marker = tmp_path / "ready", tmp_path / "go"
+    # Every step waits on a file written by the step before it, never on elapsed time:
+    # child left the group and holds 150 MB -> ready; the test sampled the registered group
+    # -> sampled; then the parent exits and the child is released (marker).
+    ready, sampled, marker = tmp_path / "ready", tmp_path / "sampled", tmp_path / "go"
+    wait = "t0 = time.monotonic()\nwhile not os.path.exists({p!r}) and time.monotonic() - t0 < 60: time.sleep(0.02)\n"
     child = (
         "import os, time\n"
         "os.setsid()\n"
         "b = bytearray(150 * 1024 * 1024)\n"
         "for i in range(0, len(b), 4096): b[i] = 1\n"
-        f"open({str(ready)!r}, 'w').close()\n"
-        f"while not os.path.exists({str(marker)!r}): time.sleep(0.05)\n"
+        f"open({str(ready)!r}, 'w').close()\n" + wait.format(p=str(marker))
     )
     parent = (
         "import subprocess, sys, os, time\n"
-        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
-        f"while not os.path.exists({str(ready)!r}): time.sleep(0.05)\n"
-        "time.sleep(0.3)\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n" + wait.format(p=str(sampled))
     )
+    seen: dict = {}
 
     def release():
-        while not ready.exists():
-            time.sleep(0.05)
-        for run in list(util._groups.values()):
-            run.sample()
-        marker.touch()
+        try:
+            deadline = time.monotonic() + 60
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            runs = list(util._groups.values())
+            for run in runs:
+                run.sample()
+            seen["groups"] = len(runs)
+            seen["latest"] = [run.latest for run in runs]
+        finally:
+            sampled.touch()  # the parent may exit now; the sample is already taken
+            marker.touch()
 
     import threading
 
     t = threading.Thread(target=release, daemon=True)
     t.start()
-    r = sh([sys.executable, "-c", parent], cwd=str(tmp_path), group=True)
-    t.join(timeout=5)
-    marker.touch()
+    try:
+        r = sh([sys.executable, "-c", parent], cwd=str(tmp_path), group=True)
+    finally:
+        marker.touch()
+        t.join(timeout=30)
+    assert seen["groups"] == 1  # the sample really covered the registered group
+    assert all(x is not None and x < 100 * 1048576 for x in seen["latest"])
     assert r.peak_rss_mb is not None  # type: ignore[attr-defined]
     assert r.peak_rss_mb < 100  # type: ignore[attr-defined]
 
