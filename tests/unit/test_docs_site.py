@@ -24,6 +24,12 @@ CAPTIONS = [
 ]
 
 
+# Pages deliberately outside the navigation, exempt by exact path only.
+ORPHAN_STUBS = {
+    "docs/security/security-requirements.md": "legacy pointer to the register, beads-orch-npu8o.13"
+}
+
+
 def load_conf() -> dict[str, Any]:
     return runpy.run_path(str(ROOT / "docs" / "conf.py"))
 
@@ -84,7 +90,7 @@ def parse_toctrees(text: str) -> list[dict[str, Any]]:
     """The MyST toctree blocks of a page: caption, glob flag and entries."""
     trees = []
     for m in re.finditer(r"^```\{toctree\}\n(.*?)^```$", text, re.S | re.M):
-        caption, is_glob, entries = "", False, []
+        caption, is_glob, entries, rooted = "", False, [], []
         for line in m.group(1).splitlines():
             line = line.strip()
             if line.startswith(":caption:"):
@@ -93,13 +99,26 @@ def parse_toctrees(text: str) -> list[dict[str, Any]]:
                 is_glob = True
             elif line and not line.startswith(":"):
                 entries.append(line.lstrip("/"))
-        trees.append({"caption": caption, "glob": is_glob, "entries": entries})
+                rooted.append(line.startswith("/"))
+        trees.append({"caption": caption, "glob": is_glob, "entries": entries, "rooted": rooted})
     return trees
 
 
-def uncovered(files: list[str], trees: list[dict[str, Any]]) -> list[str]:
+def uncovered(files: list[str], trees: list[dict[str, Any]], root: Path = ROOT) -> list[str]:
     docnames = {t_entry for t in trees for t_entry in t["entries"] if not t["glob"]}
     globs = [e for t in trees if t["glob"] for e in t["entries"]]
+    for page in sorted(docnames):
+        # A listed page may carry its own glob toctree (the requirements register).
+        source = root / f"{page}.md"
+        if not source.is_file():
+            continue
+        for tree in parse_toctrees(source.read_text(encoding="utf-8")):
+            if tree["glob"]:
+                base = Path(page).parent
+                globs += [
+                    e if rooted else (base / e).as_posix()
+                    for e, rooted in zip(tree["entries"], tree["rooted"], strict=True)
+                ]
     missing = []
     for rel in files:
         doc = rel.removesuffix(".md")
@@ -274,12 +293,32 @@ def test_req305_docs_extra(table: dict[str, list[str]], reported: list[str]) -> 
                 assert name.split(".")[0] not in banned, f"{path}: {name}"
 
 
-def test_req306_navigation() -> None:
+def test_req306_navigation(tmp_path: Path) -> None:
     conf = load_conf()
     trees = parse_toctrees((ROOT / "docs" / "index.md").read_text())
     assert [t["caption"] for t in trees] == CAPTIONS
-    assert uncovered(included_files(conf), trees) == []
+    assert uncovered([f for f in included_files(conf) if f not in ORPHAN_STUBS], trees) == []
     assert uncovered(["docs/new.md"], trees) == ["docs/new.md"]
+    # The exemption is still needed and correct: each stub exists, is an orphan, is unreachable.
+    for stub in ORPHAN_STUBS:
+        assert (ROOT / stub).read_text(encoding="utf-8").startswith("---\norphan: true\n")
+        assert uncovered([stub], trees) == [stub]
+    # Another orphan page is still reported.
+    assert uncovered(["docs/new-orphan.md"], trees) == ["docs/new-orphan.md"]
+    # A requirement file outside the register's glob is still reported.
+    stray = "docs/security/other/REQ-1.md"
+    assert uncovered([stray], trees) == [stray]
+    # A listed page's glob entries: relative to its directory, or from the root if absolute.
+    for entry, hit, miss in (
+        ("REQ-*", "docs/reg/REQ-1.md", "docs/other/REQ-1.md"),
+        ("/docs/abs/REQ-*", "docs/abs/REQ-1.md", "docs/reg/REQ-1.md"),
+    ):
+        (tmp_path / "docs/reg").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "docs/reg/README.md").write_text(
+            f"```{{toctree}}\n:glob:\n\n{entry}\n```\n", encoding="utf-8"
+        )
+        listed = [{"caption": "", "glob": False, "entries": ["docs/reg/README"], "rooted": [False]}]
+        assert uncovered([hit, miss], listed, tmp_path) == [miss]
     workflows = next(t["entries"] for t in trees if t["caption"] == "Workflows")
     assert workflows == [
         "docs/guide/ticket-life",
@@ -304,7 +343,7 @@ def test_req306_guide_page_in_navigation() -> None:
     assert uncovered(["docs/guide/how/gate-debt.md"], trees) == []
     only_how = [t for t in trees if t["caption"] != "How orch works"]
     assert uncovered(["docs/guide/how/gate-debt.md"], only_how) == ["docs/guide/how/gate-debt.md"]
-    assert uncovered(included_files(load_conf()), trees) == []
+    assert uncovered([f for f in included_files(load_conf()) if f not in ORPHAN_STUBS], trees) == []
 
 
 def test_req306_ideas_link_adrs() -> None:

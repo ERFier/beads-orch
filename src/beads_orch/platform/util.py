@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import codecs
+import io
 import json
 import os
 import re
@@ -224,10 +226,15 @@ class _Run:
         self.latest: int | None = None
 
     def sample(self) -> None:
-        rss = group_rss(self.p.pid, self.proc_root)
-        self.latest = rss
-        if rss is not None and (self.peak is None or rss > self.peak):
-            self.peak = rss
+        # Under the lock _reap reaps under: a reaped leader frees its pgid for reuse, and a
+        # scan of a reused pgid would count an unrelated process group.
+        with _groups_lock:
+            if _groups.get(self.p.pid) is not self:
+                return
+            rss = group_rss(self.p.pid, self.proc_root)
+            self.latest = rss
+            if rss is not None and (self.peak is None or rss > self.peak):
+                self.peak = rss
 
 
 _groups: dict[int, _Run] = {}
@@ -258,9 +265,9 @@ def current_group_cpu(thread_id: int | None = None) -> dict[int, float] | None:
     tid = threading.get_ident() if thread_id is None else thread_id
     with _groups_lock:
         runs = [run for run in _groups.values() if run.thread_id == tid]
-    if not runs:
-        return None
-    scan = group_scan(runs[-1].p.pid, runs[-1].proc_root)
+        if not runs:
+            return None
+        scan = group_scan(runs[-1].p.pid, runs[-1].proc_root)
     return None if scan is None else scan[1]
 
 
@@ -290,7 +297,11 @@ def group_scan(pgid: int, proc_root: Path = Path("/proc")) -> tuple[int, dict[in
             fields = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
             if int(fields[2]) != pgid:
                 continue
-            total += int((entry / "statm").read_text().split()[1]) * page
+            rss = int((entry / "statm").read_text().split()[1]) * page
+            after = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
+            if int(after[2]) != pgid:
+                continue
+            total += rss
         except (OSError, ValueError, IndexError):
             continue
         try:
@@ -503,14 +514,39 @@ def end_leftovers(
     return ended
 
 
-def _drain(stream, buf: list) -> None:
-    """Read *stream* into *buf* in 4096-char chunks until EOF or pipe error."""
+class OutputCount:
+    """Bytes a gate has written to stdout and stderr so far (read by the hang watch)."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+
+def _drain(stream, buf: list, count: OutputCount | None = None) -> None:
+    """Read *stream* into *buf* as bytes arrive until EOF or pipe error.
+
+    Decodes like TextIOWrapper (incremental UTF-8, errors replaced, universal newlines), so the
+    text is the same as with `stream.read()`; each chunk adds its size to *count* at once.
+    """
+    raw = getattr(stream, "buffer", None)
+    decoder = io.IncrementalNewlineDecoder(
+        codecs.getincrementaldecoder("utf-8")(errors="replace"), translate=True
+    )
     try:
         while True:
-            chunk = stream.read(4096)
+            if raw is None:
+                chunk = stream.read(4096)
+                size = len(chunk)
+                text = chunk
+            else:
+                chunk = raw.read1(65536)
+                size = len(chunk)
+                text = decoder.decode(chunk, final=not chunk)
+            if count is not None:
+                count.n += size
+            if text:
+                buf.append(text)
             if not chunk:
                 break
-            buf.append(chunk)
     except OSError:
         pass
 
@@ -603,7 +639,8 @@ def atomic_write(path: Path, data: str | bytes, *, mode: int | None = None) -> N
 
 
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label="", unset=(), nice=None, binary=False, watch=None, input=None):
+       run_id=None, label="", unset=(), nice=None, binary=False, watch=None, input=None,
+       count=None):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -613,6 +650,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
     unset: environment keys removed from the child environment after extra_env is applied.
     binary: (group=False) stdout and stderr stay bytes, undecoded.
+    count: (group=True) an OutputCount that grows with every chunk the child writes.
     input: (binary=True, group=False) bytes written to the child's stdin.
     nice: (group=True, POSIX) priority of the child's process group, set right after the start
     (ADR-0045 D7); a failure is logged and the run continues.
@@ -680,8 +718,8 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
 
     out_buf: list[str] = []
     err_buf: list[str] = []
-    out_t = threading.Thread(target=_drain, args=(p.stdout, out_buf), daemon=True)
-    err_t = threading.Thread(target=_drain, args=(p.stderr, err_buf), daemon=True)
+    out_t = threading.Thread(target=_drain, args=(p.stdout, out_buf, count), daemon=True)
+    err_t = threading.Thread(target=_drain, args=(p.stderr, err_buf, count), daemon=True)
     out_t.start()
     err_t.start()
 
