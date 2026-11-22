@@ -566,7 +566,10 @@ def _fake_run(monkeypatch, ticks):
 
     def reap(_run):
         left[0] -= 1
-        return 0.0 if left[0] <= 0 else -1.0
+        if left[0] <= 0:
+            util.unregister(_run)  # as the real _reap does: no registry leak into other tests
+            return 0.0
+        return -1.0
 
     def drain(stream, buf, count=None):
         buf.append("out")
