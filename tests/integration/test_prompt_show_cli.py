@@ -293,7 +293,19 @@ def _parts_json(ws, tid):
 
 
 def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
-    first = ws.bd(REPO, "create", "Other", "-t", "task", "-l", "change:c1", "-d", "other\nTEST: x")
+    first = ws.bd(
+        REPO,
+        "create",
+        "Other",
+        "-t",
+        "task",
+        "-l",
+        "change:c1",
+        "-d",
+        "other",
+        "--metadata",
+        json.dumps({"test": "x"}),
+    )
     tid = ws.bd(REPO, "create", "R", "-t", "task", "-l", "role:replan,change:c1", "-d", "Redo")[
         "id"
     ]
