@@ -407,7 +407,20 @@ def _is_exiting(pid: int) -> bool:
     except OSError:
         return True
     fields = stat[stat.rindex(")") + 2 :].split()  # state is fields[0], flags fields[6]
-    return fields[0] in ("Z", "X", "x") or bool(int(fields[6]) & 0x4)
+    if fields[0] in ("Z", "X", "x") or bool(int(fields[6]) & 0x4):
+        return True
+    return _sigkill_pending(pid)
+
+
+def _sigkill_pending(pid: int) -> bool:
+    """True when SIGKILL is queued for pid but the starved process has not yet run to exit."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith(("SigPnd:", "ShdPnd:")) and int(line.split()[1], 16) & (1 << 8):
+                return True
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def _describe(pids: list[int]) -> str:

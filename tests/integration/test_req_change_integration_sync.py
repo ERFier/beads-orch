@@ -56,6 +56,17 @@ def _no_merge_head(ws):
     assert not list(root.rglob("MERGE_HEAD"))
 
 
+def _no_orch_merge_head(ws):
+    """No MERGE_HEAD in the main repo or a change sync worktree; member worktrees may keep one.
+
+    A member worktree may keep MERGE_HEAD because the conflict is left for its agent
+    (beads-orch-c3pex).
+    """
+    git = ws.root / REPO / ".git"
+    assert not (git / "MERGE_HEAD").exists()
+    assert not list((git / "worktrees").glob("_change-*/MERGE_HEAD"))
+
+
 def _no_change_worktrees(ws):
     assert not list(ws.root.rglob("_change-*"))
     assert "_change-" not in _git(ws, "worktree", "list", "--porcelain")
@@ -148,7 +159,7 @@ def test_req105_hold_clears_after_a_manual_merge_and_next_ticket_starts_from_it(
     assert _git(ws, "merge-base", "--is-ancestor", manual, BRANCH) == ""
     second_parent = _rev(ws, f"{BRANCH}^2")
     assert _git(ws, "merge-base", "--is-ancestor", manual, second_parent) == ""
-    _no_merge_head(ws)
+    _no_orch_merge_head(ws)
     _no_change_worktrees(ws)
 
 
@@ -739,7 +750,7 @@ def members(world, monkeypatch):
     """A member worktree `db-1.1` on a branch from feature/x, with the loop pass patched."""
     monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
     gitops._WT_LOGGED.clear()
-    path, _ = gitops.worktree("db", {"id": "db-1.1"}, world.state, base="feature/x")
+    path, _ = gitops._worktree_of(world.state, "db", {"id": "db-1.1"}, "feature/x")
     return path
 
 
@@ -812,3 +823,21 @@ def test_member_with_a_running_review_is_not_touched(world, members, monkeypatch
     monkeypatch.setattr(gitops.pool, "running_jobs", lambda: [])
     gitops.sync_open_changes(world.state)
     assert (members / "b.py").exists()
+
+
+def test_approved_member_worktree_is_not_moved(world, members, monkeypatch):
+    advance_base(world)
+    head = g(members, "rev-parse", "HEAD")
+    monkeypatch.setattr(gitops, "decided_tip", lambda s, db, tid: head)
+    gitops.sync_open_changes(world.state)
+    assert g(members, "rev-parse", "HEAD") == head
+    assert not (members / "b.py").exists()
+
+
+def test_symlinked_or_foreign_worktree_directory_is_not_updated(world, members):
+    advance_base(world)
+    root = members.parent
+    (root / "db-1.2").symlink_to(world.repo)
+    main_head = g(world.repo, "rev-parse", "HEAD")
+    gitops.sync_open_changes(world.state)
+    assert g(world.repo, "rev-parse", "HEAD") == main_head

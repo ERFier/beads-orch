@@ -108,11 +108,11 @@ def update_checkout(path: str | Path, ref: str) -> str:
     merged `ref` (a fast-forward when HEAD has no own commits, a merge commit otherwise).
     Otherwise returns a one-line reason and leaves the checkout as it was:
     "<ref> does not exist", "no HEAD", "dirty: <up to 5 paths>" (tracked changes),
-    "conflict: <up to 5 paths>" (merge aborted; also when git refuses the merge, e.g. an
-    untracked file would be overwritten), "git merge-base failed: <stderr>", or the text of an
-    OSError/SubprocessError. Never raises for a git failure. Never removes a worktree or a
-    branch, never resets or cleans; the merge runs through `merge_base_into` (hooks and rerere
-    off)."""
+    "conflict: <up to 5 paths>" (merge aborted, unmerged paths exist), "merge refused: ..."
+    (git refused the merge without a conflict, e.g. an untracked file would be overwritten),
+    "git merge-base failed: <stderr>", or the text of an OSError/SubprocessError. Never raises
+    for a git failure. Never removes a worktree or a branch, never resets or cleans; the merge
+    runs through `merge_base_into` (hooks and rerere off)."""
     try:
         if git("rev-parse", "--verify", "--quiet", ref, cwd=path, check=False).returncode:
             return f"{one_line(ref)} does not exist"
@@ -129,7 +129,7 @@ def update_checkout(path: str | Path, ref: str) -> str:
         if state == "dirty":
             return "dirty: " + ", ".join(one_line(p) for p in paths[:5])
         if not paths:
-            return "conflict: merge refused"
+            return "merge refused: git created no merge (e.g. an untracked file is in the way)"
         return "conflict: " + ", ".join(one_line(p) for p in paths[:5])
     except (OSError, subprocess.SubprocessError) as exc:
         return one_line(exc) or type(exc).__name__

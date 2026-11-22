@@ -11,6 +11,8 @@ orch grew one feature at a time. As a result, the same concern lives in several 
 - **State.** The state lives in untyped dict sections of `state.json`, read and written by key from many modules.
 - **Status views.** `orch status`, `pending`, `queue`, `graph` and `flow show` each classify Beads rows themselves, so they can disagree (bug `beads-orch-5bu2`).
 
+Where each stands (architecture review of 2026-11-22): merges run through `MergeService` (B1–B3, `tests/unit/test_architecture_parity.py` has no xfail left); work limits are decided by the admission manager (D1); status views and `orch graph` render from the read model (E1, E2). State is only partly done: the unit records have repositories in `store/`, but the sections that are not units (see [Review 2026-11-22](#review-2026-11-22)) are still read and written as raw dict sections.
+
 ## Vocabulary
 
 | Term | Meaning |
@@ -43,7 +45,7 @@ Layers say what a module may import by kind. Components say which modules change
 | `git` | `beads_orch.adapters.git.`, `beads_orch.ports.vcs`, `beads_orch.ports.merge`, `beads_orch.services.merge`, `beads_orch.app.gitops`, `beads_orch.app.merge` | `beads_orch.ports.vcs`, `beads_orch.ports.merge`, `beads_orch.adapters.git`, `beads_orch.adapters.git.ops`, `beads_orch.app.gitops`, `beads_orch.app.merge` |
 | `gate` | `beads_orch.ports.gate_runner`, `beads_orch.services.gate`, `beads_orch.adapters.gate`, `beads_orch.adapters.gatebackends`, `beads_orch.adapters.gatephases`, `beads_orch.adapters.containers`, `beads_orch.app.gate` | `beads_orch.ports.gate_runner`, `beads_orch.adapters.containers`, `beads_orch.adapters.gate`, `beads_orch.adapters.gatebackends`, `beads_orch.app.gate`, `beads_orch.services.gate` |
 | `telemetry` | `beads_orch.platform.journal`, `beads_orch.platform.progress`, `beads_orch.ports.notifier`, `beads_orch.adapters.notify`, `beads_orch.services.admission`, `beads_orch.app.admission`, `beads_orch.app.pool`, `beads_orch.app.budget` | `beads_orch.ports.notifier`, `beads_orch.adapters.notify`, `beads_orch.app.admission`, `beads_orch.app.budget`, `beads_orch.app.pool`, `beads_orch.platform.journal`, `beads_orch.platform.progress`, `beads_orch.services.admission` |
-| `runner` | `beads_orch.ports.agent_runner`, `beads_orch.adapters.agents`, `beads_orch.adapters.strategies`, `beads_orch.adapters.skills`, `beads_orch.app.agents` | `beads_orch.ports.agent_runner`, `beads_orch.adapters.agents`, `beads_orch.adapters.skills`, `beads_orch.adapters.strategies`, `beads_orch.app.agents` |
+| `runner` | `beads_orch.ports.agent_runner`, `beads_orch.adapters.agents`, `beads_orch.adapters.strategies`, `beads_orch.adapters.skills`, `beads_orch.app.agents`, `beads_orch.app.reqs` | `beads_orch.ports.agent_runner`, `beads_orch.adapters.agents`, `beads_orch.adapters.skills`, `beads_orch.adapters.strategies`, `beads_orch.app.agents`, `beads_orch.app.reqs` |
 | `change` | `beads_orch.app.pipeline.`, `beads_orch.app.candidates`, `beads_orch.app.specs`, `beads_orch.app.archive`, `beads_orch.app.changeflow`, `beads_orch.app.archreview`, `beads_orch.app.debt`, `beads_orch.app.sizedebt`, `beads_orch.app.basegate`, `beads_orch.app.flakydebt`, `beads_orch.app.pathdebt`, `beads_orch.app.boundarydebt`, `beads_orch.app.propagation`, `beads_orch.app.reviewreq`, `beads_orch.adapters.openspec`, `beads_orch.adapters.speckit`, `beads_orch.adapters.specs`, `beads_orch.adapters.reviewreq`, `beads_orch.ports.spec_format`, `beads_orch.ports.review_host`, `beads_orch.services.changesecurity`, `beads_orch.services.debt`, `beads_orch.services.sizebudget`, `beads_orch.services.archreview`, `beads_orch.services.propagation`, `beads_orch.services.boundaries`, `beads_orch.services.singlepaths` | `beads_orch.ports.spec_format`, `beads_orch.ports.review_host`, `beads_orch.adapters.openspec`, `beads_orch.adapters.reviewreq`, `beads_orch.adapters.speckit`, `beads_orch.adapters.specs`, `beads_orch.app.archive`, `beads_orch.app.archreview`, `beads_orch.app.basegate`, `beads_orch.app.candidates`, `beads_orch.app.changeflow`, `beads_orch.app.debt`, `beads_orch.app.pipeline`, `beads_orch.app.pipeline.release`, `beads_orch.app.pipeline.run`, `beads_orch.app.propagation`, `beads_orch.app.reviewreq`, `beads_orch.app.specs`, `beads_orch.services.archreview`, `beads_orch.services.boundaries`, `beads_orch.services.changesecurity`, `beads_orch.services.propagation`, `beads_orch.services.singlepaths`, `beads_orch.services.sizebudget` |
 | `dispatch` | `beads_orch.app.loop.`, `beads_orch.app.kinds.`, `beads_orch.app.preflight`, `beads_orch.app.dispatch`, `beads_orch.app.events`, `beads_orch.app.reactions`, `beads_orch.app.readmodel`, `beads_orch.services.flowengine`, `beads_orch.services.flowview`, `beads_orch.services.readmodel` | `beads_orch.app.dispatch`, `beads_orch.app.events`, `beads_orch.app.kinds`, `beads_orch.app.kinds.common`, `beads_orch.app.kinds.plan`, `beads_orch.app.loop.common`, `beads_orch.app.loop.order`, `beads_orch.app.loop.recovery`, `beads_orch.app.loop.run`, `beads_orch.app.readmodel`, `beads_orch.services.flowengine`, `beads_orch.services.flowview`, `beads_orch.services.readmodel` |
 | `ops` | `beads_orch.app.cli.`, `beads_orch.app.doctor`, `beads_orch.app.graph`, `beads_orch.app.flowdef`, `beads_orch.__main__` | `beads_orch.app.doctor`, `beads_orch.app.flowdef` |
@@ -77,9 +79,9 @@ The rules in words:
 - Services reach the outside world only through ports passed to them. A service never imports an adapter or a store.
 - `platform` holds shared infrastructure that the outer layers use: process and file helpers, logging, configuration loading and the key catalog, secrets, the schedule, the run journal and progress, the plugin registry, and the agent environment (ADR-0168 Decision 2). It may import only `core`, `ports` and itself; `core`, `ports` and `services` may not import it, so values from it reach services as arguments or through ports.
 - `app` is the composition root. It builds services with their adapters and stores. Only the entry (`__main__.py`, the `orch` script) imports it.
-- Legacy modules may import anything, so today's code keeps working while it is moved. When a module moves into a layer, the check starts enforcing that layer's rules for it.
+- There is no legacy layer any more: every module is in one of the layers above, and the check enforces its rules for all of them.
 
-New code goes into the new packages. Existing modules stay where they are until a candidate moves them: tests monkeypatch module attributes, so a module that moves without its callers breaks them.
+New code goes into the layer whose rules it can keep. A module that moves updates its callers and the tests that patch it in the same change (`scripts/move_module.py`): tests monkeypatch module attributes, so a module that moves without its callers breaks them.
 
 ## The agent channel
 
@@ -89,7 +91,7 @@ In the target architecture:
 
 - **Question and WorkPackage are units** (`UnitKind.QUESTION`, `UnitKind.WORK_PACKAGE`) with records and state machines like every other unit.
 - **`orch-agent` is the inbound adapter of the agent channel.** Its commands, their JSON input on stdin and the result file are one contract. A migration step keeps them unchanged unless its own ADR says otherwise (migration rule 6).
-- **Question routing is one service** (`services/questions.py`, ADR-0136) over the Tracker port, with today's rules unchanged. The asker names the answerer (`--answerer`: an answer role, `system`, or `human`). A question for the human is first triaged to an answer role (ADR-0037), which answers or escalates, so only some questions reach the operator. A literal repeat is answered from the earlier answer. A ticket that piles up human questions is routed to a replan (`kinds.route_questions`). Today these rules live in `cli.cmd_ask`, `kinds` and `state`.
+- **Question routing is one service** (`services/questions.py`, ADR-0136) over the Tracker port, with today's rules unchanged. The asker names the answerer (`--answerer`: an answer role, `system`, or `human`). A question for the human is first triaged to an answer role (ADR-0037), which answers or escalates, so only some questions reach the operator. A literal repeat is answered from the earlier answer. A ticket that piles up human questions is routed to a replan. These rules live in `services.questions.QuestionRouter`; `app.questions.router()` builds it with its store and tracker, and `app.cli.questions.cmd_ask` and `app.kinds.common.route_questions` only call it.
 - **Everything an agent sends is untrusted data.** That stays true when the channel moves: the adapter validates the input, and no answer or backlog text becomes code or arguments.
 
 ## Migration rules
@@ -110,7 +112,7 @@ In the target architecture:
 | A1 (done) | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks `merged` and `closed_unchanged` are delivered by a subscriber ([ADR-0122](adr/0122-events-outbox.md)) |
 | C1 (done) | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository ([ADR-0124](adr/0124-unit-records-tickets.md)) |
 | P1 (done) | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests; the single branch mover moves into `adapters/git.py` ([ADR-0125](adr/0125-ports-tracker-vcs.md)) |
-| A2 (partly done: 19 inline `notify_event` calls remain, listed on the candidate) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
+| A2 (partly done: 20 inline `notify_event` calls remain outside `app/reactions.py` on 2026-11-22, one more than when the candidate was checked) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
 | C2 (done) | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records ([ADR-0131](adr/0131-unit-records-changes.md)) |
 | E1 (done) | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` ([ADR-0132](adr/0132-read-model.md)) |
 | B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
@@ -136,3 +138,38 @@ How a step moves a module:
 1. `python scripts/move_module.py config platform.config` moves the file with `git mv` and rewrites imports, string patch targets and doc references in `src/`, `tests/`, `scripts/` and `docs/`. `--dry-run` lists the files it would change. It prints a warning for each import it cannot rewrite safely; check those by hand.
 2. `ruff check --fix . && ruff format .`, then fix the tests that still patch a name where it is no longer looked up.
 3. While phase 2 ran, `tests/unit/legacy_ratchet.txt` recorded each legacy module and its lines and could only shrink. It was removed with the last move; `tests/unit/test_layer_membership.py` keeps the layer empty.
+
+## Debt ratchets
+
+Three files in the repo root record the structural debt the gate tolerates; each can only shrink, and the debt framework (ADR-0166) files a ticket when a repo's target is missed:
+
+- `boundary-budget.toml` (boundary debt, ADR-0170): private names (`_x`) one module imports from another; 120 `[[allow]]` entries on 2026-11-22.
+- `path-registry.toml` (path debt, ADR-0173): operations with one owner (branch move, atomic replace, process start, ticket create) and the callers allowed beside it.
+- `size-budget.toml` (size debt, ADR-0169): line limits per file and group.
+
+A step that removes the reason for an entry removes the entry in the same change (migration rule 1).
+
+## Review 2026-11-22
+
+Architecture review `beads-orch-9ihtp`. The layer, component and parity tests (`test_import_boundaries.py`, `test_component_boundaries.py`, `test_layer_membership.py`, `test_architecture_parity.py`) pass on `develop`.
+
+**What holds.**
+
+- Every module is in a layer; the legacy layer is empty and stays empty.
+- `core`, `ports` and `services` import no adapter, store or platform module; the gate split (`services/gate.py`, `adapters/gate.py`, `app/gate.py`) and the merge split (`core/merge.py`, `services/merge.py`, `app/merge.py`) keep the pure part in the inner layers.
+- Every merge kind runs through `MergeService`; branches move only through the `branch-move` owners of `path-registry.toml`.
+- Status views and `orch graph` render from `app.readmodel.build` and `services.readmodel`.
+- Question routing has one implementation (`services.questions.QuestionRouter`).
+
+**What drifted.**
+
+- **State sections outside the repositories.** The unit records have repositories, but the sections `drain`, `follow-up`, `debt`, `architecture-review`, `release-trigger` and `flag-propagation` are rewritten through the private `platform.statelock._rewrite_state` and `_read_state_doc` from eight `app` modules (`archreview`, `debt`, `propagation`, `reactions`, `basegate`, `pipeline/run`, `pipeline/release`, `loop/housekeeping`), and `expedited`, `paused` and `approvals` are read by key in about twenty modules. That is the untyped-section problem of [Why](#why) again, and nine `boundary-budget.toml` entries exist only for it. Target: one repository per section in `store/` with a public API; `statelock` keeps its private helpers to itself.
+- **Inline notifications.** A2 is not finished, and the count rose from 19 to 20 (`app/gitops.py` 5, `app/loop/housekeeping.py` 3, `app/pipeline/run.py` 2, one each in `app/gate.py`, `app/cli/approve.py`, `app/questions.py`, `app/debt.py`, `app/kinds/common.py`, `app/kinds/rank.py`, `app/loop/jobs.py`, `app/loop/merges.py`, `app/pipeline/propose.py`, `app/pipeline/release.py`). A new mechanism that notifies publishes a domain event and lets a subscriber notify.
+- **One id check, five copies.** The pattern `_ID_OK` for untrusted test and unit ids is defined in `adapters/gate.py`, `adapters/gatebackends.py`, `store/runs.py`, `services/gate.py` and `services/flowview.py` (comments say "same shape as"), and ten budget entries import it privately. It belongs in `core/text.py` beside `OID_RE`, as a public name.
+- **`app/gitops.py` is still a hub.** 2,175 lines, about 100 functions and 39 importing modules: worktrees, the snapshot, commits, gate calls, merge helpers and notifications. It imports six stores, `services.gate` and `services.admission` (and re-exports `change_merge_priority` for tests), and `app/merge.py` imports ten of its private names. Its git parts belong in `adapters/git`, its merge effects in `app/merge.py`, its gate calls in `app/gate.py`.
+
+**Still open.**
+
+- A2 (the inline notifications above) and the check of A3 (`beads-orch-ajoz`).
+- The `boundary-budget.toml`, `path-registry.toml` and `size-budget.toml` entries recorded at ratchet start; the largest owners of private names are `platform.statelock` (9 entries), `app.gitops` (7), `app.kinds.common` and `app.cli.common` (6 each).
+- The largest `app` modules (`candidates.py`, `doctor.py`, `gitops.py`, `pipeline/run.py`) are over 1,800 lines each; the size-debt detector tracks them.

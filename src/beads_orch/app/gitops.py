@@ -1456,6 +1456,17 @@ def _is_replan(rec: ChangeUnit) -> bool:
     return isinstance(rec, MiniChangeRecord) or getattr(rec, "format", None) == "replan"
 
 
+def is_member(rec: ChangeUnit, tid: str) -> bool:
+    """True when `tid` is a recorded ticket of `rec`, below its epic, or a sub-ticket of a member
+    (a replan creates `<member>.N`; a replanned bug-batch member keeps its id, ADR-0097 D7)."""
+    epic = rec.epic
+    members = rec.tickets
+    if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
+        return True
+    parts = tid.split(".")
+    return any(".".join(parts[:i]) in members for i in range(1, len(parts)))
+
+
 def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | None:
     """The open integration record that `tid` belongs to, else None.
 
@@ -1465,13 +1476,7 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | No
             continue
         if rec.done or (rec.blocked and not held):
             continue
-        epic = rec.epic
-        members = rec.tickets
-        if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
-            return rec
-        # a sub-ticket of a member (a replanned bug-batch member keeps its id, ADR-0097 D7)
-        parts = tid.split(".")
-        if any(".".join(parts[:i]) in members for i in range(1, len(parts))):
+        if is_member(rec, tid):
             return rec
     return None
 
@@ -1696,6 +1701,9 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
             return None
         path, br = _worktree_of(s, db, i, branch)
         why = update_checkout(path, f"refs/heads/{branch}")
+        if why.startswith("conflict:"):
+            # the conflict is the agent's to resolve: dispatch's sync_with_base leaves it in place
+            return path, br
         if why:
             log(
                 f"{tid}: rerun deferred, worktree {path} not updated from {branch} ({why}); "
@@ -2044,12 +2052,32 @@ def _update_member_worktrees(db: str, rec: ChangeUnit, s: dict, branch: str) -> 
         names |= {
             p.name
             for p in root.iterdir()
-            if p.is_dir() and (cr := change_of(db, p.name, s)) is not None and cr.key == rec.key
+            if p.is_dir()
+            and not p.is_symlink()
+            and (cr := change_of(db, p.name, s)) is not None
+            and cr.key == rec.key
         }
+    out = git("worktree", "list", "--porcelain", cwd=repo_path(db), check=False).stdout
+    heads: dict[str, str] = {}
+    cur = ""
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            cur = str(Path(line[9:]).resolve())
+        elif line.startswith("branch refs/heads/"):
+            heads[cur] = line[18:]
     for tid in sorted(names):
         path = wt_path(db, tid)
         key = pool.ticket_key(db, tid)
-        if not path.is_dir() or any(j.tid == tid or key in j.keys for j in jobs):
+        own = ticket_repo(s).ticket(db, tid).branch
+        if (
+            not path.is_dir()
+            or path.is_symlink()
+            or not own
+            or heads.get(str(path.resolve())) != own
+            or decided_tip(s, db, tid)  # approved: only the merge service moves its tip
+        ):
+            continue
+        if any(j.tid == tid or key in j.keys for j in jobs):
             continue
         if running.intersection(ticket_repo(s).reviews_of(db, tid)):
             continue  # a running review reads and tests this worktree

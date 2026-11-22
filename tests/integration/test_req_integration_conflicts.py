@@ -711,3 +711,48 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
     monkeypatch.setattr("beads_orch.app.loop.run.pick_ticket", pick)
     loop_run.run(once=True)
     assert seen and seen[0] == ["a-1.1"]
+
+
+# ------------------------------------------------ a member sent back for an integration conflict
+
+
+def _member_run(run, monkeypatch):
+    """`process_work` of a change member whose worktree conflicts with its integration branch.
+
+    The real `ticket_worktree` runs (real `update_checkout`); only the change bookkeeping is
+    stubbed. The member committed `a.py`, then the integration branch committed it differently."""
+    wt = run.wt
+    commit(wt, "a.py", "member\n")
+    g(run.repo, "checkout", "-q", "feature/x")
+    commit(run.repo, "a.py", "integration\n")
+    g(run.repo, "checkout", "-q", "human")
+    unit = SimpleNamespace(key=KEY)
+    for name, fn in {
+        "held_change": lambda *a: None,
+        "change_of": lambda *a: unit,
+        "resolution_of": lambda *a: None,
+        "ensure_integration": lambda *a: True,
+        "sync_integration": lambda *a: ("ok", []),
+        "_current": lambda s, rec: rec,
+        "ticket_base": lambda *a: "feature/x",
+        "_worktree_of": lambda *a: (wt, BRANCH),
+    }.items():
+        monkeypatch.setattr(gitops, name, fn)
+    monkeypatch.setattr(gitops, "ticket_repo", lambda s: SimpleNamespace(ticket=lambda *a: None))
+    patch_kinds(monkeypatch, "resolution_of", lambda *a: None)
+    patch_kinds(monkeypatch, "ticket_base", lambda *a: "feature/x")
+    patch_kinds(monkeypatch, "ticket_worktree", gitops.ticket_worktree)
+    return wt
+
+
+def test_a_merge_git_refuses_defers_the_member_and_keeps_the_untracked_file(run, monkeypatch):
+    wt = _member_run(run, monkeypatch)
+    g(run.repo, "checkout", "-q", "feature/x")
+    commit(run.repo, "new.py", "integration\n")
+    g(run.repo, "checkout", "-q", "human")
+    (wt / "new.py").write_text("mine\n")
+    run.started = "agent not started"
+    run.go()
+    assert run.started == "agent not started"
+    assert (wt / "new.py").read_text() == "mine\n"
+    assert any("rerun deferred" in m and "merge refused" in m for m in run.logs)
