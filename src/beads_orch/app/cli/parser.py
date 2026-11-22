@@ -43,6 +43,7 @@ from ...store.state import (
 )
 from .. import candidates, doctor
 from .. import decisions as app_decisions
+from . import reqs
 from .approve import cmd_approve, cmd_notify, cmd_pending
 from .candidates import cmd_candidates
 from .checks import cmd_doctor, cmd_gate_run, cmd_secret
@@ -262,6 +263,8 @@ def build_parser():
     add_ids_args(x)
     _arg(x, "repos", "--repo", help="repo to reserve in (default: the only repo)")
     x.set_defaults(f=cmd_ids)
+
+    reqs.add_parser(sub)
 
     x = sub.add_parser("questions", help="list open questions for a human")
     x.add_argument("--all", action="store_true", help="include questions for opus and system")

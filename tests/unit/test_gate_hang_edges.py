@@ -230,3 +230,33 @@ def test_req539_check_after_the_group_exited_is_not_a_hang():
     for t, _ in samples:
         world.t = t
         watch.check()
+
+
+# ------------------------------------------------------- the no-progress rule (beads-orch-tyxhq)
+
+
+def make_progress(world, progress, *, idle=60, estimate=10.0):
+    return gatephases.HangWatch(
+        idle, 2.0, estimate, 0.0, world.scan, world.clock, progress=progress
+    )
+
+
+@pytest.mark.req("REQ-539")
+@pytest.mark.parametrize(
+    ("rate", "growing", "progress", "hung"),
+    [
+        (0.03, False, True, True),  # 3 % of one CPU, silent: hung
+        (0.15, False, True, True),  # 15 % (six idle workers), silent: hung
+        (0.15, True, True, False),  # same CPU, output grows inside the window
+        (1.0, False, True, False),  # a silent but busy gate
+        (0.15, False, False, False),  # no progress source: only the 1 % rule
+    ],
+)
+def test_req539_quiet_tree_without_output_is_hung(rate, growing, progress, hung):
+    world = World(lambda t: {1: t * rate})
+    count = (lambda: int(world.t)) if growing else (lambda: 7)
+    watch = make_progress(world, count if progress else None)
+    got = drive(world, watch, 300)
+    assert (got is not None) is hung
+    if hung:
+        assert got is not None and got.idle_s >= 60
