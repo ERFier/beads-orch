@@ -109,6 +109,11 @@ def _two_passes(ws, log, members):
     return ids, arc, per_pass
 
 
+def _single_positions(calls, ids):
+    """Positions in `ids` of the members named alone by a `show` call."""
+    return [ids.index(a[1]) for a in calls if a[0] == "show" and len(a) == 2 and a[1] in ids]
+
+
 def _verbs(calls):
     return dict(sorted(Counter(a[0] for a in calls).items()))
 
@@ -128,19 +133,25 @@ def test_req569_bd_calls_per_pass_do_not_grow_with_the_members(ws, log, members)
         assert len(shows) <= SHOW_BOUND, (n, _verbs(calls), shows)
         assert len(calls) <= CALL_BOUND, (n, _verbs(calls), calls)
         # the members are read in one batch, never one by one: at most one `show` names a single
-        # member, the specs._closed completion check (one per change, short-circuits on the first
-        # member); a per-member read gives N of them
-        single = [a for a in shows if len(a) == 2 and a[1] in ids]
+        # member, the one allowed member read, specs._closed's per-change completion check
+        # (short-circuits on the first member; authorized by beads-orch-2hx91.7). A per-member
+        # read gives N of them, and the equality test below pins it to the same member at any N.
+        single = _single_positions(calls, ids)
         assert len(single) <= 1, (n, single)
     assert _prio(ws, arc) == 1  # the flag still reaches the archive ticket
 
 
 def test_req569_bd_calls_per_pass_are_equal_at_2_and_12_members(ws, log):
     counts = {}
+    singles = {}
     for members in (2, 12):
         _ids, _arc, per_pass = _two_passes(ws, log, members)
         counts[members] = [_verbs(p) for p in per_pass]
+        # the one allowed single-member read (specs._closed, beads-orch-2hx91.7) is the same
+        # member (by position) on the same pass at both sizes; N per-member reads would differ
+        singles[members] = [_single_positions(p, _ids) for p in per_pass]
     assert counts[2] == counts[12], counts
+    assert singles[2] == singles[12], singles
 
 
 def _site(stack):
