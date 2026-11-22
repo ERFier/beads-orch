@@ -566,7 +566,10 @@ def _fake_run(monkeypatch, ticks):
 
     def reap(_run):
         left[0] -= 1
-        return 0.0 if left[0] <= 0 else -1.0
+        if left[0] <= 0:
+            util.unregister(_run)  # as the real _reap does: no registry leak into other tests
+            return 0.0
+        return -1.0
 
     def drain(stream, buf, count=None):
         buf.append("out")
@@ -639,6 +642,25 @@ def test_group_scan_sums_cpu_of_the_group(tmp_path, monkeypatch):
     assert util.group_scan(10, tmp_path) == (2 * 5 * 4096, {10: 2.0, 11: 0.1})
     assert util.group_rss(10, tmp_path) == 2 * 5 * 4096
     assert util.group_scan(10, tmp_path / "missing") is None
+
+
+def test_group_scan_skips_a_process_that_leaves_the_group_between_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+    d = tmp_path / "20"
+    d.mkdir()
+    stat = d / "stat"
+    stat.write_text("20 (a) S 1 10 1 0 0 0 0 0 0 0 1 1 0 0 20\n")
+    (d / "statm").write_text("10 5 0 0 0 0 0\n")
+    real = pathlib.Path.read_text
+
+    def read_text(self, *a, **kw):
+        out = real(self, *a, **kw)
+        if self.name == "statm":  # the child calls setsid() right after statm is read
+            stat.write_text("20 (a) S 1 20 20 0 0 0 0 0 0 0 1 1 0 0 20\n")
+        return out
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert util.group_scan(10, tmp_path) == (0, {})
 
 
 def test_sh_input_reaches_stdin_only_in_binary_mode(monkeypatch, tmp_path):
