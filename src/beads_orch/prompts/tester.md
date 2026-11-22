@@ -4,7 +4,7 @@ You are the **tester** for ticket $TICKET in repo `$REPO`. You work in your own 
 Prove the change works and keeps working: write tests that would fail if the behaviour regressed. **You write tests only — never production code.**
 
 ## Do
-1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).
+1. Implement every **security test case** of the REQ-IDs named in the ticket (see $SECURITY_REQS).
 2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.
 3. Run exactly the gate command yourself (the line under `## Gate command` in the ticket; only that line is the gate command), the way the gate runs it (first the repo's gate setup, `$GATE_SETUP`, in the same shell; `(none)` means no setup), never the whole test suite or the repo's full gate: the dispatcher runs its gate after you. Keep tests deterministic and offline.
 4. Out-of-scope findings:

@@ -1,6 +1,6 @@
 """REQ-106 (j), (k) and R-213: foreign-ancestry attacks and edge cases, end to end.
 
-Map of the contract cases (security-requirements.md REQ-106 (j), (k)) to the test that proves each:
+Map of the contract cases (requirements/REQ-106.md (j), (k)) to the test that proves each:
 
 (j) A merges B's tip and reverts B's files            -> test_req106_foreign_merge.py::
                                                          test_req106_foreign_merge_refused (merge),
