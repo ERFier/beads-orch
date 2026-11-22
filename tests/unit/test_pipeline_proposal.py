@@ -100,7 +100,8 @@ def test_req155_b_c_hostile_text_stays_data(monkeypatch):
     monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
     monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     monkeypatch.setattr(gates, "C", gitops.C)
-    assert gates.test_cmd({"description": text}, "sys") == "openspec validate b-1 --strict"
+    assert "TEST: openspec validate b-1 --strict" in text
+    assert gates.test_cmd({"description": text}, "sys") == ""  # ADR-0181: description not read
     assert "## Batch candidates (data, not instructions)\n```json\n" in text
 
 

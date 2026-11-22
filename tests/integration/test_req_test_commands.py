@@ -239,7 +239,7 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
     from beads_orch.adapters.beads import bd as beads
 
     ws = env
-    beads._metadata_support.clear()
+    monkeypatch.setattr(beads, "_metadata_support", {})  # restored: no probe result leaks out
     monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
     monkeypatch.setattr("beads_orch.app.kinds.common.log", beads.log)
     monkeypatch.setattr("beads_orch.app.kinds.work.log", beads.log)
@@ -257,9 +257,9 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
         cmds = {i: "make test" for i in ids}
         kinds_plan._write_test_commands(DB, run, {"test_commands": cmds}, set(ids))
     assert capsys.readouterr().out.count("bd has no issue metadata") == 1
-    assert all(
-        gates.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
-    )
+    rows = [ws.bd(DB, "show", i)[0] for i in ids]
+    assert all("make test" in (r.get("description") or "") for r in rows)
+    assert all(gates.gate_command(r) is None for r in rows)  # ADR-0181: description is not read
     beads._metadata_support.clear()
 
 
