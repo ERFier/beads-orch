@@ -6,7 +6,7 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos; the one 
 $REPOS
 
 ## Read first
-The ticket below, this repo's `AGENTS.md` and the documents it links, `$ADR_DIR/`, `$SECURITY_DIR/`, the interchange schemas in `$SCHEMAS_DIR`, the project decisions, the system ADRs `$SYSTEM_REPO/$SYS_ADR/`, the contract registry `$SYSTEM_REPO/$SYS_CONTRACTS` and the system requirements in `$SYSTEM_REPO/$SYS_SECURITY/security-requirements.md`.
+The ticket below, this repo's `AGENTS.md` and the documents it links, `$ADR_DIR/`, `$SECURITY_DIR/` (the security requirements are in $SECURITY_REQS), the interchange schemas in `$SCHEMAS_DIR`, the project decisions, the system ADRs `$SYSTEM_REPO/$SYS_ADR/`, the contract registry `$SYSTEM_REPO/$SYS_CONTRACTS` and the system requirements in `$SYSTEM_REPO/$SYS_SECURITY/security-requirements.md`.
 
 If a *Spec Kit input* section follows this prompt, it is the main input for this plan: apply its rules in addition to the ones below.
 
