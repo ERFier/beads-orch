@@ -2035,6 +2035,9 @@ def _update_member_worktrees(db: str, rec: ChangeUnit, s: dict, branch: str) -> 
     busy member (claimed key, running job or running review holding its key) is skipped; a failed
     update is retried each pass and logged once per reason (beads-orch-t0ato)."""
     jobs = pool.running_jobs()
+    running = {j.tid for j in jobs}
+    for gone in [w for w in _WT_LOGGED if not w.exists()]:
+        del _WT_LOGGED[gone]
     root = wt_path(db, "x").parent
     names = set(rec.tickets)
     if root.is_dir():
@@ -2048,6 +2051,8 @@ def _update_member_worktrees(db: str, rec: ChangeUnit, s: dict, branch: str) -> 
         key = pool.ticket_key(db, tid)
         if not path.is_dir() or any(j.tid == tid or key in j.keys for j in jobs):
             continue
+        if running.intersection(ticket_repo(s).reviews_of(db, tid)):
+            continue  # a running review reads and tests this worktree
         with pool.claim({key}, wait=False) as ok:
             if not ok:
                 continue
@@ -2098,6 +2103,8 @@ def sync_open_changes(s: dict) -> None:
                             sha = git("rev-parse", "--short", base_ref, cwd=rp).stdout.strip()
                             log(f"{rec.key}: synced {base_of(db)} {sha}")
                         rec = _current(s, rec)
+            if _conflict_of(rec) or _ticket_of(rec) is not None:
+                continue
             _update_member_worktrees(db, rec, s, name)
         except Exception as e:  # noqa: BLE001
             log(f"{rec.key}: base sync failed: {type(e).__name__}: {one_line(str(e), 200)}")

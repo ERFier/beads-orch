@@ -796,3 +796,19 @@ def test_member_with_a_claimed_ticket_key_is_not_touched(world, members, monkeyp
         assert (members / "b.py").exists()
     finally:
         pool.uninstall_pool()
+
+
+def test_member_with_a_running_review_is_not_touched(world, members, monkeypatch):
+    from types import SimpleNamespace
+
+    advance_base(world)
+    gitops.ticket_repo(world.state).link_review("db", "db-9", "db-1.1")
+    job = SimpleNamespace(tid="db-9", keys={"db:db-9"})
+    monkeypatch.setattr(gitops.pool, "running_jobs", lambda: [job])
+    head = g(members, "rev-parse", "HEAD")
+    gitops.sync_open_changes(world.state)
+    assert g(members, "rev-parse", "HEAD") == head
+    assert not (members / "b.py").exists()
+    monkeypatch.setattr(gitops.pool, "running_jobs", lambda: [])
+    gitops.sync_open_changes(world.state)
+    assert (members / "b.py").exists()
