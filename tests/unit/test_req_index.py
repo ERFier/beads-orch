@@ -170,6 +170,50 @@ def _sections(text: str) -> dict[str, str]:
     return dict(zip(parts[1::2], parts[2::2], strict=True))
 
 
+# Moved diagrams: DFD heading in dfd.md -> section of threat-model.md that links it.
+# Fixed list, independent of the files, so dropping a diagram and its link fails.
+MOVED_DIAGRAMS = [
+    ("Data flow diagram — test-fake binaries", "Trust boundaries"),
+    (
+        "Agent-hardening trust surfaces (ADR-0007, agent-hardening)",
+        "Agent-hardening trust surfaces (ADR-0007, agent-hardening)",
+    ),
+    ("Gate-correctness trust surfaces (ADR-0011)", "Gate-correctness trust surfaces (ADR-0011)"),
+    ("Plan-integrity trust surfaces (ADR-0012)", "Plan-integrity trust surfaces (ADR-0012)"),
+    ("Gate-efficiency trust surfaces (ADR-0013)", "Gate-efficiency trust surfaces (ADR-0013)"),
+    (
+        "Attempt-check and type-check surfaces (ADR-0040)",
+        "Attempt-check and type-check surfaces (ADR-0040)",
+    ),
+    ("Single-repo-mode trust surfaces (ADR-0014)", "Single-repo-mode trust surfaces (ADR-0014)"),
+    ("Agent-strategies trust surfaces (ADR-0015)", "Agent-strategies trust surfaces (ADR-0015)"),
+    ("Agent-tool-lists trust surfaces (ADR-0016)", "Agent-tool-lists trust surfaces (ADR-0016)"),
+    ("Result-without-shell surfaces (ADR-0017)", "Result-without-shell surfaces (ADR-0017)"),
+    ("Send-back-integrity surfaces (ADR-0018)", "Send-back-integrity surfaces (ADR-0018)"),
+    ("Change-integration surfaces (ADR-0019)", "Change-integration surfaces (ADR-0019)"),
+    ("Flow-order surfaces (ADR-0021)", "Flow-order surfaces (ADR-0021)"),
+    ("Run-journal surfaces (ADR-0022)", "Run-journal surfaces (ADR-0022)"),
+    ("Orch-doctor trust surfaces (ADR-0023)", "Orch-doctor trust surfaces (ADR-0023)"),
+    ("Approval-policy surfaces (ADR-0024)", "Approval-policy surfaces (ADR-0024)"),
+    ("Candidate-ranking surfaces (ADR-0025)", "Candidate-ranking surfaces (ADR-0025)"),
+    ("Change-pipeline surfaces (ADR-0026)", "Change-pipeline surfaces (ADR-0026)"),
+    ("Role-routing surfaces (ADR-0027)", "Role-routing surfaces (ADR-0027)"),
+    ("Gate-scope surfaces (ADR-0028)", "Gate-scope surfaces (ADR-0028)"),
+    ("Test-budget surfaces (ADR-0029)", "Test-budget surfaces (ADR-0029)"),
+    ("Short-command and pause surfaces (ADR-0030)", "Short-command and pause surfaces (ADR-0030)"),
+    ("Shared gate-failure surfaces (ADR-0033)", "Shared gate-failure surfaces (ADR-0033)"),
+    ("Secret-reference surfaces (ADR-0035)", "Secret-reference surfaces (ADR-0035)"),
+    ("Needs-human-triage surfaces (ADR-0048)", "Question-triage surfaces (ADR-0037)"),
+    ("Office-hours surfaces (ADR-0045)", "Office-hours surfaces (ADR-0045)"),
+    ("Parallel-dispatch surfaces (ADR-0046)", "Parallel-dispatch surfaces (ADR-0046)"),
+    ("Id-allocation assessment (ADR-0051)", "Id-allocation assessment (ADR-0051)"),
+    ("Runtime-visibility assessment (ADR-0057)", "Runtime-visibility assessment (ADR-0057)"),
+    ("Container-engine surfaces (ADR-0083)", "Trust boundaries"),
+    ("Review-requests surfaces (ADR-0090)", "Review-requests trust surfaces (ADR-0090)"),
+    ("Gate-selection surfaces (ADR-0175)", "Gate-selection assessment (ADR-0175)"),
+]
+
+
 def test_threat_model_split_scenarios():
     root = Path(__file__).resolve().parents[2]
     security = root / "docs/security"
@@ -182,28 +226,17 @@ def test_threat_model_split_scenarios():
     # The scope and the trust boundaries stay in the model.
     model_sections = _sections(model)
     assert {"Scope and risk acceptance", "Trust boundaries"} <= set(model_sections)
-    # Link to a moved diagram: each dfd.md section with a diagram is linked from the model
-    # section of the same surface, and the target section has a Mermaid diagram.
+    # Link to a moved diagram: every expected diagram is in dfd.md with a Mermaid block and is
+    # linked from the model section of the same surface; nothing else is linked.
     dfd_sections = _sections((security / "dfd.md").read_text(encoding="utf-8"))
-    diagrams = {_slug(h): body for h, body in dfd_sections.items() if "```mermaid" in body}
-    assert len(diagrams) >= 30
-    linked: dict[str, set[str]] = {}
-    for heading, body in model_sections.items():
-        for anchor in re.findall(r"\]\(dfd\.md#([^)]+)\)", body):
-            linked.setdefault(anchor, set()).add(heading)
-    assert set(diagrams) <= set(linked)
-    assert set(linked) <= set(diagrams)
-    # Model sections that name their surface differently from the dfd.md heading.
-    renamed = {
-        "needs-human-triage-surfaces-adr-0048": "Question-triage surfaces (ADR-0037)",
-        "gate-selection-surfaces-adr-0175": "Gate-selection assessment (ADR-0175)",
-        "review-requests-surfaces-adr-0090": "Review-requests trust surfaces (ADR-0090)",
-        "container-engine-surfaces-adr-0083": "Trust boundaries",
-        "data-flow-diagram--test-fake-binaries": "Trust boundaries",
-    }
-    for anchor, headings in linked.items():
-        expected = renamed.get(anchor) or next(h for h in dfd_sections if _slug(h) == anchor)
-        assert headings == {expected}, (anchor, headings)
+    assert len(MOVED_DIAGRAMS) == 32
+    for dfd_heading, model_heading in MOVED_DIAGRAMS:
+        assert "```mermaid" in dfd_sections[dfd_heading], dfd_heading
+        link = f"](dfd.md#{_slug(dfd_heading)})"
+        assert link in model_sections[model_heading], (dfd_heading, model_heading)
+    expected_anchors = {_slug(h) for h, _ in MOVED_DIAGRAMS}
+    linked = set(re.findall(r"\]\(dfd\.md#([^)]+)\)", model))
+    assert linked == expected_anchors
     # Docs site: the Architecture navigation lists the four model pages.
     index = (root / "docs/index.md").read_text(encoding="utf-8")
     architecture = index.split(":caption: Architecture", 1)[1].split("```", 1)[0]
