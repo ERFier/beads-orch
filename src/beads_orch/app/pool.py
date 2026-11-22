@@ -832,7 +832,14 @@ def gate_expedited(db: str, ticket: str) -> bool:
 
 
 def pool_need(
-    work: str, db: str, tool: str, *, gate: bool, ticket: str = "", expedited: bool = False
+    work: str,
+    db: str,
+    tool: str,
+    *,
+    gate: bool,
+    ticket: str = "",
+    expedited: bool = False,
+    declared_light: bool = False,
 ) -> Need:
     """The admission need of one start, with memory and cores from the journal's history."""
     global _estimates
@@ -862,11 +869,15 @@ def pool_need(
     mem, cores, source = _estimates.estimate(work, db, tool, profile)
     light = False
     if gate and tool == "" and is_rule_work(work):
-        if mem is None or cores is None:  # a rule gate with no history: the full gate's need
-            mem, cores, source = _estimates.estimate(
-                work.partition(RULE_MARK)[0], db, tool, profile
-            )
+        if mem is None or cores is None:  # a rule gate with no history of its own
+            if declared_light:  # every selected rule declares `light = true`
+                mem, cores, source = COMMAND_DEFAULT_MB, COMMAND_DEFAULT_CORES, "declared-light"
+                light = True
+            else:  # the full gate's need, a slot
+                mem, cores, _ = _estimates.estimate(work.partition(RULE_MARK)[0], db, tool, profile)
+                source = "full-gate fallback"
         else:  # its own history: light only when that history is small
+            source = "history"
             light = cores <= LIGHT_CORES and mem <= LIGHT_MB
     elif gate and tool == "" and work == COMMAND_STAGE and (mem is None or cores is None):
         mem, cores = COMMAND_DEFAULT_MB, COMMAND_DEFAULT_CORES
@@ -884,10 +895,20 @@ def pool_need(
     )
 
 
-def _gate_admission(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]:
+def _gate_admission(
+    stage: str, db: str, ticket: str, light: bool = False
+) -> AbstractContextManager[Any]:
     """The admission of one gate run: its pool need, expedited when an expedite mark covers it."""
-    need = pool_need(stage, db, "", gate=True, ticket=ticket, expedited=gate_expedited(db, ticket))
-    gate_adapter.gate_admission.value = (stage, need.mem_mb, need.cores)  # for the journal line
+    kw = {"declared_light": True} if light else {}  # only when declared (binding tests)
+    need = pool_need(
+        stage, db, "", gate=True, ticket=ticket, expedited=gate_expedited(db, ticket), **kw
+    )
+    gate_adapter.gate_admission.value = (
+        stage,
+        need.mem_mb,
+        need.cores,
+        need.source,
+    )  # for the journal line
     return admit(need, label=f"{ticket or db}: {stage} gate")
 
 

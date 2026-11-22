@@ -29,7 +29,7 @@ def test_the_binding_asks_the_pool_for_a_gate_need(monkeypatch):
     assert need is made
     assert asked == [(("merge", "db", ""), {"gate": True, "ticket": "t-1", "expedited": True})]
     assert label == "t-1: merge gate"
-    assert gate_adapter.take_admission() == ("merge", 100.0, 2.0)  # for the journal line
+    assert gate_adapter.take_admission() == ("merge", 100.0, 2.0, "")  # for the journal line
 
 
 def test_unbound_admission_starts_at_once_and_logs_once(monkeypatch):

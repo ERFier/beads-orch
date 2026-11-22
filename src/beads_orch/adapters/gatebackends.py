@@ -76,6 +76,7 @@ class Request:
     options: Mapping[str, Any]
     rerun_tests: tuple[str, ...] = ()
     rules: tuple[str, ...] = ()  # the gate rules that chose the command (admission key)
+    light: bool = False  # every selected rule declares `light = true` (admission, sm5bo.6)
 
 
 class Backend:
@@ -278,7 +279,9 @@ def bind_gate_admission(fn: Callable[[str, str, str], AbstractContextManager[Any
     _gate_admission = fn
 
 
-def _admit_gate(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]:
+def _admit_gate(
+    stage: str, db: str, ticket: str, light: bool = False
+) -> AbstractContextManager[Any]:
     """The bound gate admission; unbound, the gate starts at once and that is logged once."""
     global _unbound_logged
     if _gate_admission is None:
@@ -286,7 +289,13 @@ def _admit_gate(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]
             _unbound_logged = True
             log("gate: no admission bound (app.pool not imported); gates start at once")
         return nullcontext()
+    if light:  # passed only when declared, so a binding without the parameter still works
+        return _gate_admission(stage, db, ticket, light=True)  # type: ignore[call-arg]
     return _gate_admission(stage, db, ticket)
+
+
+def _admit(stage: str, db: str, ticket: str, light: bool) -> AbstractContextManager[Any]:
+    return _admit_gate(stage, db, ticket, True) if light else _admit_gate(stage, db, ticket)
 
 
 def run_local(
@@ -341,7 +350,7 @@ def run_local(
         status = extra.get("ORCH_GATE_STATUS", "")
         if not isinstance(backend, ShellBackend):
             argv = check_argv(argv)
-        admitted = _admit_gate(stage, db, ticket) if stage else nullcontext()
+        admitted = _admit(stage, db, ticket, request.light) if stage else nullcontext()
         expect = (
             progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}) if stage else None
         )

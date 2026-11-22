@@ -267,6 +267,7 @@ def journal_run(
         admission=adm[0] if adm else None,
         est_mem_mb=adm[1] if adm else None,
         est_cores=adm[2] if adm else None,
+        est_source=adm[3] if adm else None,
     )
 
 
@@ -306,6 +307,10 @@ def run_gate(
     selected, check, cmd, rule_stage = plan.selected, plan.check, plan.cmd, plan.stage
     paths, by_rules, rule_names, rule_note = plan.paths, plan.by_rules, plan.names, plan.note
     track = st is not None and not merge
+    tables = {r.get("name"): r for r in C.repos[db].get("gate_rules") or [] if isinstance(r, dict)}
+    declared_light = bool(rule_names) and all(
+        tables.get(n, {}).get("light") is True for n in rule_names or ()
+    )
     plain = gate_adapter.stage_backends(db, rule_stage) == ["shell"]
     remote = any(
         issubclass(cls, RemoteBackend)
@@ -402,6 +407,7 @@ def run_gate(
                 tree=tree or "",
                 info=info,
                 rules=rule_names,
+                light=declared_light,
             )
         finally:
             gate_adapter.remove_gate_files(files)
