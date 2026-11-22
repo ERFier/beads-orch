@@ -235,3 +235,38 @@ def test_req755_symlinked_item_file_is_not_read(tmp_path):
     (sec / "requirements/REQ-3.md").symlink_to(sec / "requirements/REQ-1.md")
     items, _problems = reqs.read_items(sec)
     assert "REQ-1.md" in items and "REQ-3.md" not in items
+
+
+def test_req757_symlinked_requirements_subdir_inside_sec_is_refused(tmp_path):
+    sec = folder(tmp_path, [good(1)])
+    (sec / "requirements/notes").symlink_to(sec, target_is_directory=True)
+    before = snapshot(tmp_path)
+    with pytest.raises(ValueError):
+        reqs.write_files(sec, {"requirements/notes/x.md": "x"})
+    assert snapshot(tmp_path) == before
+    assert not (sec / "x.md").exists()
+
+
+def test_req755_check_reports_symlinked_item_as_missing(tmp_path, capsys):
+    sec = folder(tmp_path, [good(1)])
+    real = tmp_path / "elsewhere.md"
+    real.write_text(itemdocs.render_item(REQ, good(1)))
+    item = sec / "requirements/REQ-1.md"
+    item.unlink()
+    item.symlink_to(real)
+    assert run(sec, "index", check=True) == 1
+    assert "REQ-1" in capsys.readouterr().err
+
+
+def test_req756_list_does_not_follow_a_symlinked_file(tmp_path, capsys):
+    sec = folder(tmp_path, [good(1)])
+    target = tmp_path / "target.md"
+    target.write_text(itemdocs.render_item(REQ, Item(
+        "REQ-2", "Hidden", (("Class", "security"), ("Risks", "R-1"), ("Blocks release", "yes")),
+        "SYMLINK TARGET TEXT.", (("a", "Case."),),
+    )))  # fmt: skip
+    (sec / "requirements/REQ-2.md").symlink_to(target)
+    run(sec, "list")
+    captured = capsys.readouterr()
+    assert "SYMLINK TARGET TEXT" not in captured.out + captured.err
+    assert "Hidden" not in captured.out
