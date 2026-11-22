@@ -56,6 +56,17 @@ def _no_merge_head(ws):
     assert not list(root.rglob("MERGE_HEAD"))
 
 
+def _no_orch_merge_head(ws):
+    """No MERGE_HEAD in the main repo or a change sync worktree; member worktrees may keep one.
+
+    A member worktree may keep MERGE_HEAD because the conflict is left for its agent
+    (beads-orch-c3pex).
+    """
+    git = ws.root / REPO / ".git"
+    assert not (git / "MERGE_HEAD").exists()
+    assert not list((git / "worktrees").glob("_change-*/MERGE_HEAD"))
+
+
 def _no_change_worktrees(ws):
     assert not list(ws.root.rglob("_change-*"))
     assert "_change-" not in _git(ws, "worktree", "list", "--porcelain")
@@ -148,7 +159,7 @@ def test_req105_hold_clears_after_a_manual_merge_and_next_ticket_starts_from_it(
     assert _git(ws, "merge-base", "--is-ancestor", manual, BRANCH) == ""
     second_parent = _rev(ws, f"{BRANCH}^2")
     assert _git(ws, "merge-base", "--is-ancestor", manual, second_parent) == ""
-    _no_merge_head(ws)
+    _no_orch_merge_head(ws)
     _no_change_worktrees(ws)
 
 
