@@ -11,8 +11,8 @@ def test_run_agent_start_line_shows_the_family_default(workspace):
         text = text.replace(f"[tools.{tool}]\n", f'[tools.{tool}]\nagent = "claude-code"\n', 1)
     toml.write_text(text, encoding="utf-8")
     tid = ws.bd(
-        "csaf-toolkit", "create", "Start", "-t", "task", "-l", "role:impl-simple", "-d",
-        "TEST: true", "-p", "1",
+        "csaf-toolkit", "create", "Start", "-t", "task", "-l", "role:impl-simple", "--metadata",
+        '{"test": "true"}', "-p", "1",
     )["id"]  # fmt: skip
     out = ws.orch("run", "--max", "1")
     assert f"{tid} (csaf-toolkit): starting qwen [claude] (session " in out

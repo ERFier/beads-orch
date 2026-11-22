@@ -48,8 +48,8 @@ def _sent_back(ws):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: touch attempt-gate-ran",
+        "--metadata",
+        '{"test": "touch attempt-gate-ran"}',
         "-p",
         "1",
     )["id"]

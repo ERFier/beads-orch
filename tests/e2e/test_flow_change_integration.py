@@ -483,8 +483,8 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        '{"test": "true"}',
         "-p",
         "0",
     )["id"]
