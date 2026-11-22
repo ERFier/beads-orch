@@ -889,8 +889,21 @@ def test_two_concurrent_restart_requests_are_both_recovered(workspace, monkeypat
 LOADED_PLUGIN = (
     PLUGIN
     + """
-os.getloadavg = lambda: (7.5, 7.5, 7.5)  # the host looks loaded: 7.5 of 10 cores busy
-os.cpu_count = lambda: 10
+from beads_orch.app import pool as _pool
+
+# The host looks loaded: 7.5 of 10 cores busy. The whole reading is fixed, memory and swap too:
+# the real /proc values move with the machine load (a swap growth or low MemAvailable parks a
+# start on a busy host) and are not what this test is about.
+_FIXED = _pool.Readings(64000.0, 0.0, 7.5, 10)
+_install = _pool.install
+
+
+def _install_fixed(admission):
+    admission.readings = lambda: _FIXED
+    _install(admission)
+
+
+_pool.install = _install_fixed
 """
 )
 
@@ -947,7 +960,14 @@ def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
         for row in rows:
             f.write(json.dumps({"v": 1, **row}) + "\n")
 
-    out = _orch(ws, "run", "--once")
+    # The pass-wide summary job counts as an agent run for a moment, and a command step waits for
+    # agent runs (REQ-154 (i)): on a busy host a pass can end before either step started. Such a
+    # pass admitted nothing, so run the next one until both steps are done (an event, not a timing
+    # guess). A step that waits for the summary job and then starts still joins the other's pass.
+    for _ in range(5):
+        out = _orch(ws, "run", "--once")
+        if out.count("command:setup done") == len(repos):
+            break
 
     logs = "".join(
         f.read_text(encoding="utf-8")
