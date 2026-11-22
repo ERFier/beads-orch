@@ -889,8 +889,38 @@ def test_two_concurrent_restart_requests_are_both_recovered(workspace, monkeypat
 LOADED_PLUGIN = (
     PLUGIN
     + """
-os.getloadavg = lambda: (7.5, 7.5, 7.5)  # the host looks loaded: 7.5 of 10 cores busy
-os.cpu_count = lambda: 10
+from beads_orch.app import pool as _pool
+
+# The host looks loaded: 7.5 of 10 cores busy. The whole reading is fixed, memory and swap too:
+# the real /proc values move with the machine load (a swap growth or low MemAvailable parks a
+# start on a busy host) and are not what this test is about. The clock is fixed too.
+_FIXED = _pool.Readings(64000.0, 0.0, 7.5, 10)
+_install = _pool.install
+
+
+def _install_fixed(admission):
+    admission.readings = lambda: _FIXED
+    admission.clock = lambda: 1000.0  # fixed: the wait deadlines do not depend on the host
+    _install(admission)
+
+
+_pool.install = _install_fixed
+
+# The pass-wide summary job counts as an agent run while it runs, and a command step waits for
+# agent runs (REQ-154 (i)). Whether it is still running when the pipeline ticks look depends on
+# thread scheduling. Join it right after it started (outside the pool lock), so it has ended
+# before any pipeline job is offered; the two command jobs stay asynchronous.
+_start = _pool.Pool.start
+
+
+def _start_summary_first(self, kind, *args, **kwargs):
+    job = _start(self, kind, *args, **kwargs)
+    if job is not None and kind == "summary":
+        job.thread.join()
+    return job
+
+
+_pool.Pool.start = _start_summary_first
 """
 )
 
@@ -947,7 +977,10 @@ def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
         for row in rows:
             f.write(json.dumps({"v": 1, **row}) + "\n")
 
+    # LOADED_PLUGIN ends the summary job before the pipeline jobs are offered, so one pass admits
+    # both command steps (no retry on a timing-dependent outcome).
     out = _orch(ws, "run", "--once")
+    assert out.count("command:setup done") == len(repos), out
 
     logs = "".join(
         f.read_text(encoding="utf-8")
