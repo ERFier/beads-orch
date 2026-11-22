@@ -1645,7 +1645,7 @@ def _kill_orch_after_bd(monkeypatch, tmp_path, text):
     wrapper.write_text(
         f"#!{sys.executable}\n"
         "import os, subprocess, sys, ctypes, signal\n"
-        "ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PDEATHSIG: dies with orch (conftest _is_exiting)\n"
+        "if sys.platform == 'linux': ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PDEATHSIG: dies with orch\n"
         f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
         f"done = {str(tmp_path / 'killed')!r}\n"
         f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
