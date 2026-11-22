@@ -893,13 +893,14 @@ from beads_orch.app import pool as _pool
 
 # The host looks loaded: 7.5 of 10 cores busy. The whole reading is fixed, memory and swap too:
 # the real /proc values move with the machine load (a swap growth or low MemAvailable parks a
-# start on a busy host) and are not what this test is about.
+# start on a busy host) and are not what this test is about. The clock is fixed too.
 _FIXED = _pool.Readings(64000.0, 0.0, 7.5, 10)
 _install = _pool.install
 
 
 def _install_fixed(admission):
     admission.readings = lambda: _FIXED
+    admission.clock = lambda: 1000.0  # fixed: the wait deadlines do not depend on the host
     _install(admission)
 
 
