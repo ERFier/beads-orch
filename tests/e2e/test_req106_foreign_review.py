@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 
@@ -30,8 +31,10 @@ def _gate_ticket(ws, marker, hook=""):
         "feature",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": f"touch gate-marker; echo run >> {marker}"}),
         "-d",
-        f"TEST: touch gate-marker; echo run >> {marker}\n{hook}",
+        hook,
         "-p",
         "1",
     )["id"]

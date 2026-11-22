@@ -58,8 +58,10 @@ def _ticket(ws, description=""):
         "task",
         "-l",
         "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\n{description}",
+        f"{description}",
     )["id"]
 
 

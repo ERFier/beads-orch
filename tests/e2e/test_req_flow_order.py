@@ -42,7 +42,18 @@ def _state(ws):
 
 def _create(ws, title, role="impl-simple", labels=()):
     joined = ",".join((f"role:{role}", *labels))
-    args = ["create", title, "-t", "task", "-l", joined, "-d", "TEST: true", "-p", "1"]
+    args = [
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        joined,
+        "--metadata",
+        '{"test": "true"}',
+        "-p",
+        "1",
+    ]
     return ws.bd(DB, *args)["id"]
 
 

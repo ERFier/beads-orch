@@ -329,6 +329,12 @@ elif "**tester**" in first:
     else:
         w("tests_new.py", "# more\n"); change(); res({"status": "done", "summary": "security cases"})
 elif "**change security reviewer**" in first:
+    log = os.environ.get("FAKE_CHANGE_SECURITY_LOG")
+    dm = re.search(r"git diff (\S+)\.\.\.(\S+)`", p)
+    if log and dm:
+        names = subprocess.run(["git", "diff", "--name-only", f"{dm.group(1)}...{dm.group(2)}"], capture_output=True, text=True).stdout.split()
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ticket": ctid or tid, "files": names}) + "\n")
     try:
         reject = int(os.environ.get("FAKE_CHANGE_SECURITY_REJECT", "0"))
     except ValueError:

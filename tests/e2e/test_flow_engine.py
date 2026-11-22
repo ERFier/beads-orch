@@ -21,10 +21,10 @@ def _drift_lines(ws):
     return [x for x in _journal(ws) if x.get("type") == "flow-drift"]
 
 
-def _create(ws, title, desc):
+def _create(ws, title, desc, gate="true"):
     return ws.bd(
         TOOLKIT, "create", title, "-t", "task", "-l", "role:impl-simple",
-        "-d", desc, "-p", "1",
+        "--metadata", json.dumps({"test": gate}), "-d", desc, "-p", "1",
     )["id"]  # fmt: skip
 
 
@@ -67,7 +67,7 @@ def test_req663_engine_drives_a_full_flow(workspace, tmp_path):
         f"import os\nMARKER = {str(tmp_path / 'review-asked')!r}\n" + REVIEW_ONCE, encoding="utf-8"
     )
     gate = f"if [ -f {marker} ]; then true; else touch {marker}; false; fi"
-    tid = _create(ws, "Engine flow ticket", f"TEST: {gate}\nFAKE_HOOK: {hook}")
+    tid = _create(ws, "Engine flow ticket", f"FAKE_HOOK: {hook}", gate)
     out = ws.orch("run", "--once")
     assert "failed attempt 1" in out and "review requests changes (round 1)" in out, out
     # After the first pass, as in tests/e2e/test_flow.py: waiting for approval, reviews closed.
@@ -112,7 +112,7 @@ def test_req663_agent_and_ticket_text_never_changes_the_outcome(workspace):
     """Node and outcome names in free text (title, description, summaries) steer nothing."""
     ws = workspace()
     title = "gate-green merged review attempt-gate>merge:no human needed needs-human"
-    tid = _create(ws, title, "TEST: true\nmerged gate-red changes_requested approved")
+    tid = _create(ws, title, "merged gate-red changes_requested approved")
     out = ws.drive()
     assert ws.issues(TOOLKIT)[tid]["status"] == "closed" and _merged(ws, tid), out
     assert "needs-human" not in ws.issues(TOOLKIT)[tid]["labels"]

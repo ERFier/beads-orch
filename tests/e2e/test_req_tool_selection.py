@@ -111,10 +111,11 @@ def _prompt(argv):
 
 
 def _ticket(ws, hook=None, extra="", title="Listed"):
-    desc = "TEST: true" + (f"\nFAKE_HOOK: {hook}" if hook else "") + (f"\n{extra}" if extra else "")
+    desc = "\n".join(([f"FAKE_HOOK: {hook}"] if hook else []) + ([extra] if extra else [])) or title
     return ws.bd(
-        DB, "create", title, "-t", "task", "-l", "role:impl-complex", "-d", desc, "-p", "1"
-    )["id"]
+        DB, "create", title, "-t", "task", "-l", "role:impl-complex", "--metadata",
+        '{"test": "true"}', "-d", desc, "-p", "1",
+    )["id"]  # fmt: skip
 
 
 def _state_file(ws):
