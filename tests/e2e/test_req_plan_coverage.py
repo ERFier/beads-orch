@@ -1,6 +1,6 @@
 """REQ-35..REQ-38: strict `Spec tasks:` lines, coverage from worked tickets, stored ids, created ids.
 
-Each lettered test case of the REQ table in docs/security/security-requirements.md is one test.
+Each lettered test case of the requirement files REQ-35..REQ-38 in docs/security/requirements/ is one test.
 Flow cases
 drive a plan through the fake agent's `FAKE_HOOK`, which creates the tickets the case needs.
 """

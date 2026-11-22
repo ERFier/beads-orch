@@ -44,7 +44,9 @@ REVIEW_HISTORY = (
 )
 
 
-def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
+def _render_in_process(
+    tmp_path: Path, name: str, gate_setup: str = "", security_files: tuple[str, ...] = ()
+) -> str:
     """Render a bundled prompt from a config written under tmp_path; no git, no process."""
     ws = tmp_path / "sys"
     ws.mkdir()
@@ -56,6 +58,10 @@ def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
             1,
         )
     (ws / "orch.toml").write_text(config + roles_toml(), encoding="utf-8")
+    for rel in security_files:
+        f = tmp_path / "csaf-toolkit" / "docs" / "security" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x\n", encoding="utf-8")
     C.__init__()
     C.load(ws / "orch.toml")
     return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
@@ -84,6 +90,53 @@ def test_security_architect_prompt_names_model_files(tmp_path):
     assert "Use the existing files and their ID schemes" in rendered
     raw = _raw(next(p for p in PROMPTS if p.name == "security-architect.md"))
     assert raw.splitlines()[0] == FIRST_LINES["security-architect.md"]
+
+
+FOLDER = ("requirements/README.md",)
+FOLDER_REQS = (
+    "`docs/security/requirements/README.md` (register) and `docs/security/requirements/REQ-<n>.md`"
+)
+SINGLE_REQS = "`docs/security/security-requirements.md`"
+
+
+@pytest.mark.req("REQ-758")
+@pytest.mark.parametrize(
+    ("files", "named", "absent"),
+    [
+        (FOLDER, FOLDER_REQS, "security-requirements.md"),
+        (("security-requirements.md",), SINGLE_REQS, "requirements/README.md"),
+    ],
+    ids=["folder layout", "single-file layout"],
+)
+def test_req758_tester_prompt_names_the_layout_in_use(tmp_path, files, named, absent):
+    rendered = _render_in_process(tmp_path, "tester.md", security_files=files)
+    assert named in rendered
+    assert absent not in rendered
+
+
+@pytest.mark.req("REQ-758")
+def test_req758_prompt_variable_source(tmp_path):
+    _render_in_process(tmp_path, "tester.md", security_files=FOLDER)
+    source = agents._placeholder_source("SECURITY_REQS", "csaf-toolkit", frozenset(), {})
+    assert "repos.csaf-toolkit] security_dir" in source and "folder" in source
+    (tmp_path / "b").mkdir()
+    _render_in_process(tmp_path / "b", "tester.md")
+    source = agents._placeholder_source("SECURITY_REQS", "csaf-toolkit", frozenset(), {})
+    assert "single-file" in source
+
+
+@pytest.mark.req("REQ-758")
+def test_req758_rendered_security_architect_prompt(tmp_path):
+    rendered = _render_in_process(tmp_path, "security-architect.md", security_files=FOLDER)
+    for name in ("`dfd.md`", "`threat-model.md`", "`risk-register.md`", FOLDER_REQS):
+        assert name in rendered
+    assert "Use the existing files and their ID schemes" in rendered
+    assert "one file plus one register line, tied to an `R-` id" in rendered
+    assert "requirements/notes/<ticket>.md" in rendered
+    raw = _raw(next(p for p in PROMPTS if p.name == "security-architect.md"))
+    assert raw.splitlines()[0] == FIRST_LINES["security-architect.md"]
+    for name in ("tester.md", "planner.md", "security-architect.md"):
+        assert "$SECURITY_REQS" in _raw(next(p for p in PROMPTS if p.name == name))
 
 
 def test_the_recorded_prompts_are_the_bundled_ones():
@@ -762,7 +815,7 @@ def test_req174_f_reviewer_judges_pruned_tests_by_coverage(tmp_path):
         (
             "tester.md",
             [
-                "1. Implement every **security test case** of the REQ-IDs named in the ticket (see `$SECURITY_DIR/security-requirements.md`).",
+                "1. Implement every **security test case** of the REQ-IDs named in the ticket (see $SECURITY_REQS).",
                 "2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.",
                 '"defect"',
                 '{"status": "done", "summary": "Which security cases and gaps you covered"}',
@@ -792,7 +845,7 @@ def test_req183_tester_and_reviewer_keep_security_duties(tmp_path, name, present
 _TIER_LINE = "- requirement tests are named `test_req<n>_…`;"
 _TESTER_STEP_1 = (
     "1. Implement every **security test case** of the REQ-IDs named in the ticket "
-    "(see `$SECURITY_DIR/security-requirements.md`)."
+    "(see $SECURITY_REQS)."
 )
 _COVERAGE_SENTENCE = (
     "When the change removes, merges or moves tests, judge whether every spec scenario "

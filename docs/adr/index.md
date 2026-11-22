@@ -77,7 +77,7 @@ the review of 2026-11-12.
 | [0065](0065-config-coverage.md) | `orch doctor` reports opt-in features that `orch.toml` does not set up | Amended | [ADR-0067](0067-notification-routing.md) (D5): notifications feature counts [notify] channels and checks channel names<br>[ADR-0095](0095-mechanism-guide.md) (D1, D5, D6): default_on features, keys 0..8, every mechanism a feature, unit guard (0095 says 'extends') |
 | [0067](0067-notification-routing.md) | Notifications are typed events routed to several channels | Amended | [ADR-0129](0129-event-reactions.md) (D9): merge and run info events sent by domain-event subscribers, not inline |
 | [0068](0068-completion-autoload.md) | Bash completion loads without a profile line, through a static loader in the wheel | Amended | [ADR-0077](0077-completion-ids.md) (D1, D2, D4): eval loader replaced by three static argcomplete loaders; D3 kept |
-| [0069](0069-threat-model-docs.md) | The repo threat model is kept in four files, and REQ-91 and REQ-254 move into specs | Accepted |  |
+| [0069](0069-threat-model-docs.md) | The repo threat model is kept in four files, and REQ-91 and REQ-254 move into specs | Amended | [ADR-0177](0177-security-docs-split.md) (D1, D4, D5) |
 | [0071](0071-gate-setup-placeholder.md) | The worker and tester prompts name the repo's gate setup (`$GATE_SETUP`) | Accepted |  |
 | [0072](0072-gate-cpu-share.md) | Gates have their own CPU share (`gate_cpu_target`) | Amended | [ADR-0098](0098-pool-admission.md) (D2, D4): gate share counts only running gates; cpu_target also for gates; new reason texts |
 | [0073](0073-followup-at-release.md) | The `follow-up` step files at the change merge and the release adds the version | Superseded | [ADR-0103](0103-release-pipeline.md) (D3): release versions only follow-ups whose commit the tag contains<br>superseded by [ADR-0129](0129-event-reactions.md) (D1, D2, D3, D4): filed by the pass at the change merge; unreleased -> follow_ups; only D5 survives |
@@ -157,6 +157,7 @@ the review of 2026-11-12.
 | [0174](0174-adr-threshold.md) | An ADR records only a decision that outlives its change | Accepted |  |
 | [0175](0175-gate-selection.md) | Gate selection by scope and component | Amended | [ADR-0180](0180-attempt-pass-reuse.md) (D2, D3) |
 | [0176](0176-gate-debt-trend.md) | A rising gate median files the gate-debt candidate; the debt module owns its detectors' features | Accepted |  |
+| [0177](0177-security-docs-split.md) | Security requirements are kept one per file with a generated register | Accepted |  |
 | [0178](0178-review-sees-earlier-findings.md) | A code review sees the previous round's findings | Accepted |  |
 | [0179](0179-closed-set-of-beads-metadata-keys.md) | The closed set of Beads metadata keys orch writes | Accepted |  |
 | [0180](0180-attempt-pass-reuse.md) | An attempt pass never stands in for a full merge gate | Accepted |  |
