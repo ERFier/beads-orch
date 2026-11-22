@@ -1,1 +1,0 @@
-This repo keeps one file per security requirement in `docs/security/requirements/`, and the bundled prompts and the agent docs name the layout in use (the folder or the single file) instead of always naming `security-requirements.md`.
