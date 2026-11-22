@@ -226,10 +226,15 @@ class _Run:
         self.latest: int | None = None
 
     def sample(self) -> None:
-        rss = group_rss(self.p.pid, self.proc_root)
-        self.latest = rss
-        if rss is not None and (self.peak is None or rss > self.peak):
-            self.peak = rss
+        # Under the lock _reap reaps under: a reaped leader frees its pgid for reuse, and a
+        # scan of a reused pgid would count an unrelated process group.
+        with _groups_lock:
+            if _groups.get(self.p.pid) is not self:
+                return
+            rss = group_rss(self.p.pid, self.proc_root)
+            self.latest = rss
+            if rss is not None and (self.peak is None or rss > self.peak):
+                self.peak = rss
 
 
 _groups: dict[int, _Run] = {}
@@ -260,9 +265,9 @@ def current_group_cpu(thread_id: int | None = None) -> dict[int, float] | None:
     tid = threading.get_ident() if thread_id is None else thread_id
     with _groups_lock:
         runs = [run for run in _groups.values() if run.thread_id == tid]
-    if not runs:
-        return None
-    scan = group_scan(runs[-1].p.pid, runs[-1].proc_root)
+        if not runs:
+            return None
+        scan = group_scan(runs[-1].p.pid, runs[-1].proc_root)
     return None if scan is None else scan[1]
 
 

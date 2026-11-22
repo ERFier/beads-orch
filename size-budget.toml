@@ -30,12 +30,12 @@ lines = 2294
 reason = "ratchet start 2141; +9 bdpnz.9 gate-field probe; +55 bdne1.10; +54 l5r2j.10; x7qd5.6 gate_trend_pct; 5i2t6 +27 detached-checkout probe; shares doctor.py private helpers, a split needs a new module plus boundary entries; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2170
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-c3pex.4 (3 lines: ticket_worktree returns the worktree on an update_checkout conflict, the code cannot move in this fix); reduce through the size-debt candidate"
+lines = 2175
+reason = "recorded at ratchet start (debt-size-detector); +4 beads-orch-8xg3x.4 is_member must sit above change_of; +3 beads-orch-c3pex.4 ticket_worktree returns the worktree on an update_checkout conflict, cannot move in this fix; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
-lines = 1031
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 1034
+reason = "recorded at ratchet start (debt-size-detector); +3 beads-orch-8xg3x.4 _change_review_due uses gitops.is_member and stays in this file; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/review.py"]
 lines = 1040
@@ -66,8 +66,8 @@ lines = 1237
 reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-pdej8 (machine=False switch for the agent channel, ADR-0045 D8, cannot move in this change); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/util.py"]
-lines = 1042
-reason = "raised by beads-orch-g2lcb.3: the stat re-read in group_scan (escaped child not counted) cannot move out of it in this change; earlier raise by beads-orch-tyxhq (output drain); reduce through the size-debt candidate"
+lines = 1047
+reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
 lines = 4676
