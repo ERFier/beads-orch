@@ -113,14 +113,28 @@ def run_root() -> Path:
     return root if isinstance(root, Path) else Path(tempfile.gettempdir())
 
 
-def changed_paths(path: str, changed_base: str | None) -> tuple[str, ...] | None:
-    """The paths changed against `changed_base` by git's own diff; None when git cannot tell."""
+def changed_paths(
+    path: str, changed_base: str | None, *, direct: bool = False
+) -> tuple[str, ...] | None:
+    """The paths changed against `changed_base` by git's own diff; None when git cannot tell.
+
+    `direct` diffs the two trees (`<base> HEAD`) instead of from the merge base (`<base>...HEAD`).
+    """
     if changed_base is None:
         return None
     try:
         r = sh(
-            ["git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"]
-            + [f"{changed_base}...HEAD", "--"],
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--end-of-options",
+            ]
+            + ([changed_base, "HEAD"] if direct else [f"{changed_base}...HEAD"])
+            + ["--"],
             cwd=path,
             check=False,
         )
@@ -131,9 +145,9 @@ def changed_paths(path: str, changed_base: str | None) -> tuple[str, ...] | None
     return tuple(p for p in r.stdout.split("\0") if p)
 
 
-def _changed_paths(path: str, changed_base: str | None) -> bytes:
+def _changed_paths(path: str, changed_base: str | None, *, direct: bool = False) -> bytes:
     """NUL-separated changed paths against `changed_base`; `*\0` when git cannot tell."""
-    return _changed_bytes(changed_paths(path, changed_base))
+    return _changed_bytes(changed_paths(path, changed_base, direct=direct))
 
 
 def _changed_bytes(paths: tuple[str, ...] | None) -> bytes:
@@ -182,11 +196,13 @@ def gate_files(
     changed_base: str | None,
     report: bool,
     paths: tuple[str, ...] | None = _NOT_COMPUTED,
+    direct: bool = False,
 ) -> GateFiles:
     """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`.
 
     Both go into one per-run directory under `run_root()` (ADR-0042), removed with them.
-    `paths` is the diff run_gate already computed; left out, it is computed here.
+    `paths` is the diff run_gate already computed; left out, it is computed here, `direct` as
+    a two-tree diff against `changed_base` (attempt gates) instead of from the merge base.
     """
     env = {"ORCH_GATE_SCOPE": scope}
     changed_path = report_path = ""
@@ -195,7 +211,7 @@ def gate_files(
         if changed_base == "":
             data = b""
         elif paths is _NOT_COMPUTED:
-            data = _changed_paths(path, changed_base)
+            data = _changed_paths(path, changed_base, direct=direct)
         else:
             data = _changed_bytes(paths)
     run_dir = make_run_temp(run_root(), "files") if changed or report else None

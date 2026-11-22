@@ -176,13 +176,16 @@ def test_req27_c_status_file_removed(monkeypatch, tmp_path, setup, command, time
 def test_req27_d_no_setup_no_file_no_env(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
     spied = []
-    monkeypatch.setattr(gitops.tempfile, "mkstemp", lambda *a, **k: spied.append(1))
+    real = gitops.tempfile.mkstemp
+    monkeypatch.setattr(
+        gitops.tempfile, "mkstemp", lambda *a, **k: spied.append(1) or real(*a, **k)
+    )
     ok, _, kind = gates.run_gate("r", _issue('test -z "${ORCH_GATE_STATUS+x}"'), tmp_path)
     assert (ok, kind) == (True, "code")
-    assert not spied
+    assert len(spied) <= 1  # at most the changed-paths file, never a status file
 
 
-def test_req27_e_mkstemp_oserror_propagates_and_gate_not_started(monkeypatch, tmp_path):
+def test_req27_e_mkstemp_oserror_is_env_result_gate_not_started(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "true")
     started = []
 
@@ -191,8 +194,8 @@ def test_req27_e_mkstemp_oserror_propagates_and_gate_not_started(monkeypatch, tm
 
     monkeypatch.setattr(gitops.tempfile, "mkstemp", bad)
     monkeypatch.setattr(util, "sh", lambda *a, **k: started.append(1))
-    with pytest.raises(OSError):
-        gates.run_gate("r", _issue("true"), tmp_path)
+    ok, why, kind = gates.run_gate("r", _issue("true"), tmp_path)
+    assert (ok, kind) == (False, "env") and why.startswith("gate data files not created")
     assert not started
 
 

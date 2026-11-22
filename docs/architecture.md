@@ -379,6 +379,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0
 | `app/boundarydebt.py` | the `boundary-debt` detector and feature (ADR-0170): reads the budget file (`boundary_budget`) and the `.py` blobs under its `roots` at the base tip through `adapters/git/ops` only (`tree_file`, `tree_sources`), never the working tree, imports nothing; `detect` files one candidate `Reduce private cross-module names of <db>` above `boundary_debt_target`; the Feature `boundary-debt` |
 | `app/pathdebt.py` | the `path-debt` detector and feature (ADR-0173): reads the registry (`path_registry`) and the `.py` blobs under its `roots` at the base tip through `adapters/git/ops` only (`tree_file`, `tree_sources`), never the working tree, imports and runs nothing; parses with `services/singlepaths`; `detect` files one candidate `Remove second code paths of <db>` above `path_debt_target` and keeps the base tip of its last complete run per repo; the Feature `path-debt` (`repos.*.path_registry`, `repos.*.path_debt_target`); used by `app/debt` |
 | `app/sizedebt.py` | the `size-debt` detector (ADR-0169): reads the budget file (`size_budget`) and the line counts of the regular-file blobs at the base tip through `adapters/git/ops` only (`_tree_file`, `tree_line_counts`), never the working tree; `detect` returns one finding `Reduce oversized files of <db>` (key `size-debt:<db>`, measured the excess) when the excess exceeds `size_debt_target`, with the frame of ADR-0166 Decision 4 and the escaped JSON data (at most 20 files); keeps the base tip of its last complete run per repo; the Feature `size-debt` (`repos.*.size_budget`, `repos.*.size_debt_target`); imports `adapters.git.ops`, `platform` and `services`; used by `app/debt` |
+| `app/basegate.py` | the base gate (ADR-0175 Decisions 3 and 4): `count` after a standalone merge and `reset` after a full gate on the base tip (state section `base_gate` per repo: `count`, `since` up to 50 ticket ids, `last`), `due`, `bug_text` and `file_bug` (one P1 bug, label `base-gate`, none while one is open), `run_due`: `test_command` with scope `full` in a detached worktree of the base tip (`vcs.detached`), journal stage `base`, ticket `base:<db>`, run as a loop job after the merge pass; it moves no branch and every error is logged; the Feature `gate-selection` (`repos.*.standalone_test_command`, `repos.*.base_gate_every`); used by `app/merge`, `app/pipeline/release` and `app/loop/run` |
 | `app/flakydebt.py` | flaky-debt measurement (ADR-0113): `group` (a test id without its trailing `[...]` part), `counts` (flaky rerun lines per test within the window and after the recorded time), `title` and `ticket_text` (fixed text, data only in an escaped JSON block), and the Feature `flaky-debt`; the check and its cap moved to the detector `flaky-debt` in `app/debt.py` (ADR-0166); imports `platform.util` and `platform.hooks`; used by `app/debt` |
 | `app/approval.py` | merge approval (ADR-0024; `clean` and `decision_text` are in `core/approval.py`, legacy-dissolution P2-9): `mode` (`true`/`false`/`"policy"`), the policy settings, `inputs` (labels, `git diff --numstat` of `base...branch`, review rounds, send-backs and flaky gates from state), the pure `decide` (in `core/approval.py` with the rule and factor tables, `Decision` and the `git diff --numstat` parser; rules `label`, `path`, `diff-size`, `adr-dir`, `security-dir`, `schemas-dir`, `orch-toml`, `loaded-file` and `inputs-unavailable` in `RULES` order, and the risk score; `loaded-file` from `Policy.loaded`, the `[plugins] files` entries and `prompts_dir` resolved from `C.home` and kept only inside the repo, ADR-0047), `evaluate`/`needs_human_approval` with the stored `approval` decision, `decision_text` and `clean` (a caller of `util.clean_text`); uses no agent output; stdlib plus `config`, `util`, `beads`, `store/tickets.py` and `core/approval`; used by `gitops`, `agents`, `kinds`, `loop` and `cli` |
 | `adapters/gatephases.py` | bounded phase-file reader, strict marker parser and orch-stamped journal phase list (ADR-0108, REQ-534, REQ-535); stdlib plus `platform.journal` and `platform.util` only; used by `gatebackends` |
@@ -513,6 +514,7 @@ Dependency direction: `secrets` sits below `config`/`util`. It imports only the 
 | Forced approval, `human_approval` per ticket: `"approve-proposal"` on a proposal ticket of the change pipeline; its merge waits for approval whatever `require_approval` says | `.orchestra/state.json`; older versions ignore it | Shared, needs integrity first; stays in `state.json` |
 | Recorded approvals, `approvals`: approver and branch tip for each approved ticket or change epic; approval is valid only for that tip | `.orchestra/state.json`; older versions ignore it | Shared, needs integrity first; stays in `state.json` |
 | Manual provider pauses, `paused` entries with class `manual`: provider, end, who set it and reason | `.orchestra/state.json`; older versions treat open-ended entries as expired | Local |
+| Base gate, `base_gate` (ADR-0175): per repo `count` (standalone merges since the last full gate on the base tip), `since` (their ticket ids, at most 50, oldest dropped) and `last` (`commit`, `passed`, `at`); a missing section reads as empty | `.orchestra/state.json`; older versions ignore it | Local |
 | Drain, `drain` (`by`, `since`, `reason`; set by `orch drain`, removed by `orch undrain`; survives a restart) | `.orchestra/state.json`; older versions ignore it | Local |
 | Dispatch hold, `dispatch_pause`: end, who set it and reason for `orch pause --all`; holds new tickets and agent runs | `.orchestra/state.json`; older versions ignore it | Local |
 | Run journal: one JSON line per agent run and per gate execution (`"v": 1`, `"type": "agent"` or `"gate"`), per merge gate run discarded because its target moved (`"type": "gate_discarded"`: ticket, repo, target, commit, reason, at), and per change pipeline step outcome (`"type": "pipeline"`: repo, run, change, step, outcome, the rendered command, exit code, times); ids, names, times, exit codes, classes, outcomes, the gate command, the rendered pipeline command, file paths and token counts only; gate lines also carry `scope` and, from a JUnit report, the bounded summary `tests` (ADR-0028). `gate_discarded` records let metrics consumers count discarded gate runs; `orch metrics` output is unchanged. Created with mode 0600, appended under the state lock; no rotation, so it grows. May be deleted or moved at any time, orch creates it again. `[general] journal = false` stops writing (ADR-0022) | `<data_dir>/runs.jsonl` | Local |
@@ -738,13 +740,16 @@ Every failure is classified by `core/failures.py` — the single point of truth 
   with all three empty there is no gate.
 - The **merge gate** (`do_merge`) runs the command of its scope (ADR-0028): `integration_test_command`
   for a ticket merge into a change's integration branch (scope `integration`; empty or unset
-  means `test_command`), and `test_command` for a ticket merge into the base branch, the change
-  merge and the release gate (scope `full`). The ticket's gate command is used only when the scope's
+  means `test_command`), `standalone_test_command` for an eligible ticket merge into the base
+  branch that belongs to no change (scope `standalone`, ADR-0175; unset means `full`), and
+  `test_command` for the other ticket merges into the base branch, the change merge and the
+  release gate (scope `full`). The base gate (ADR-0175) runs `test_command` with scope `full`.
+  The ticket's gate command is used only when the scope's
   command and `test_command` are empty; with all empty there is no gate. `attempt_test_command`
   never narrows the merge gate.
 - The repo's `gate_setup`, if set, is composed before either command and runs in the same shell
   (ADR-0011). Both gates run in the ticket's worktree.
-- Each gate execution logs `<tid>: <stage> gate started` (stage `attempt` or `merge`) and, when it
+- Each gate execution logs `<tid>: <stage> gate started` (stage `attempt`, `merge`, or `base` for the base gate, ADR-0175) and, when it
   ends, `<tid>: <stage> gate passed in <n> s` (or `failed`, `timed out`, `failed (env)`), with
   `, rerun started` appended when a rerun follows. The rerun logs `<tid>: <stage> gate rerun
   passed in <n> s` (and the other outcomes). A reused gate logs only the unchanged line
@@ -757,14 +762,21 @@ Every failure is classified by `core/failures.py` — the single point of truth 
 ### Gate scopes and data files
 
 `app.gate.run_gate(db, i, path, merge=False, st=None, *, scope="full", changed_base=None)` gates
-one of three scopes (`gitops.SCOPES`): `attempt` (every attempt gate), `integration` (a ticket
-merge whose target is a change's integration branch) and `full` (a ticket merge into the base
-branch, the change merge, the release gate). `do_merge` passes `integration` when `change_of`
-found the ticket's integration record and the target is not the base branch, else `full`, with
-`changed_base = refs/heads/<target>`; the change merge passes `full` against
+one of four scopes (`gitops.SCOPES`): `attempt` (every attempt gate), `integration` (a ticket
+merge whose target is a change's integration branch), `standalone` (a ticket merge into the base
+branch that belongs to no change, when `standalone_test_command` is set; ADR-0175) and `full` (the
+change merge, the base gate, the release gate, and a ticket merge into the base branch that is not
+eligible for `standalone`). `do_merge` passes `integration` when `change_of` found the ticket's
+integration record and the target is not the base branch; it passes `standalone` for an eligible
+ticket-into-base merge (no change, not a mini change, bug batch or resolution) with a nonempty
+`standalone_test_command`; otherwise `full`. The changed-paths reference is `refs/heads/<target>`;
+the change merge passes `full` against
 `refs/heads/<base>`; `app.gate.release_gate` is always `full`. The scope comes only from orch's state and
 merge target, never from ticket text, labels or result fields. A merge gate with another scope
-raises `ValueError`.
+raises `ValueError`. The base gate (`app/basegate.py`) runs with scope `full` and journal stage `base`,
+ticket `base:<db>`. A standalone merge is the stage `base` for gate rules, and its journal scope is `standalone`.
+Since ADR-0175 an attempt gate also gets `ORCH_GATE_CHANGED`, the diff of the ticket's merge
+target against the attempt's `HEAD`.
 
 - **Environment.** `adapters.gate.gate_files(path, scope, *, changed, changed_base, report)` builds the
   gate's `GateFiles` once per `adapters.gate.execute` call, before the first run, and

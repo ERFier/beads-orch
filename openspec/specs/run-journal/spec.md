@@ -17,7 +17,7 @@ After each agent run, including continuation and rerun runs, the dispatcher SHAL
 - **THEN** its line has failure class `timeout` and an end time
 
 ### Requirement: Every gate is journaled and shown
-Before an attempt or merge gate runs, the dispatcher SHALL log `<ticket>: attempt gate started` or `<ticket>: merge gate started`. When the gate ends, the result line SHALL include its duration in seconds. One JSON line SHALL be appended to `runs.jsonl` with: ticket, repo, stage (`attempt`, `merge`, `rerun`, `release`), scope (`attempt`, `integration`, `full`), command, start, end, outcome (`passed`, `failed`, `timeout`, `env`, `reused`), flaky, and an optional `tests` summary. A reused gate SHALL have outcome `reused` and no duration.
+Before an attempt or merge gate runs, the dispatcher SHALL log `<ticket>: attempt gate started` or `<ticket>: merge gate started`. When the gate ends, the result line SHALL include its duration in seconds. One JSON line SHALL be appended to `runs.jsonl` with: ticket, repo, stage (`attempt`, `merge`, `rerun`, `release`, `base`), scope (`attempt`, `integration`, `standalone`, `full`), command, start, end, outcome (`passed`, `failed`, `timeout`, `env`, `reused`), flaky, and an optional `tests` summary. A reused gate SHALL have outcome `reused` and no duration.
 
 #### Scenario: Merge gate
 - **WHEN** orch runs the merge gate for ticket `t` and it passes after 312 s
@@ -38,6 +38,10 @@ Before an attempt or merge gate runs, the dispatcher SHALL log `<ticket>: attemp
 #### Scenario: Line from an older orch
 - **WHEN** `runs.jsonl` holds a gate line with stage `merge` and no `scope`
 - **THEN** every reader treats it as scope `full`
+
+#### Scenario: Standalone and base gates recorded
+- **WHEN** a repo with `standalone_test_command` merges a ticket of no change into the base branch and later runs its base gate
+- **THEN** the ticket's merge gate line has scope `standalone`, and the base gate's line has stage `base`, scope `full` and ticket `base:<db>`
 
 ### Requirement: The journal is local, append-only and safe to read
 The journal SHALL be appended under the dispatcher's existing state lock so concurrent commands do not interleave lines. It SHALL hold no prompt text, no agent output and no environment values. A malformed or truncated line SHALL be skipped by every reader. `[general] journal = false` SHALL turn journaling off; the key SHALL default to true and accept only booleans.

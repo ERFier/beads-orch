@@ -90,6 +90,7 @@ GATE_TIMEOUT_MAX = 600
 _GATE_FIELDS = (
     "test_command",
     "integration_test_command",
+    "standalone_test_command",
     "attempt_test_command",
     "attempt_check_command",
     "gate_rerun",
@@ -1478,7 +1479,7 @@ def _probe_programs(
         if rc != 0:
             hint = f"install {prog} into the environment that gate_setup activates"
             message = f"{prog} not found after gate_setup"
-            if prog in rule_labels:
+            if rule_labels.get(prog):
                 message += f" ({', '.join(rule_labels[prog])})"
             parts.append(("fail", message, hint))
         else:
@@ -1491,9 +1492,16 @@ def _gate(ctx: Context) -> list[Result]:
     parts: list[tuple[str, str, str]] = []
     progs: list[str] = []
     seen: set[str] = set()
+    key_labels: dict[str, list[str]] = {}
     for field in _GATE_FIELDS:
         command = repo.get(field)
-        if not isinstance(command, str) or not command or command in seen:
+        if not isinstance(command, str) or not command:
+            continue
+        if field == "standalone_test_command":
+            labeled = _first_program(command)
+            if labeled is not None:
+                key_labels.setdefault(labeled, []).append(field)
+        if command in seen:
             continue
         seen.add(command)
         prog = _first_program(command)
@@ -1527,10 +1535,11 @@ def _gate(ctx: Context) -> list[Result]:
         _cfg(ctx).general.get("timeout_s", confkeys.default("general.timeout_s")), GATE_TIMEOUT_MAX
     )
     found: list[str] = []
+    labels_of = {p: key_labels.get(p, []) + rule_labels.get(p, []) for p in progs}
     base = base_of(db)
     try:
         with vcs(db).detached(base, unique=True) as tmp:
-            _probe_programs(db, str(tmp), progs, rule_labels, timeout, parts, found)
+            _probe_programs(db, str(tmp), progs, labels_of, timeout, parts, found)
     except (OSError, subprocess.SubprocessError) as e:
         parts.append(
             ("fail", f"cannot check out {base} for the gate probe: {one_line(str(e), 200)}", "")
