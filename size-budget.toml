@@ -54,8 +54,8 @@ lines = 1303
 reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: RestartMark gains its version field next to the other run-record types, so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
-lines = 1814
-reason = "beads-orch-bdpnz.9 (REQ-751) key checks in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742); x7qd5.6 gate_trend_pct check; reduce through the size-debt candidate"
+lines = 1816
+reason = "beads-orch-sm5bo.4 light check in _check_gate_rules (cannot move in this change); bdpnz.9 key checks; boundary-debt keys share size-debt validator; l5r2j.8 _check_path_debt; x7qd5.6 gate_trend_pct; reduce via size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
 lines = 1507
