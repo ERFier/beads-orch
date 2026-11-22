@@ -405,7 +405,27 @@ def check(
 
 
 _TITLE_LIMIT = 120
-_REGISTER_ROW = re.compile(r"^\|\s*([A-Z]+-\d+)\s*\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|\s*$")
+_REGISTER_ID = re.compile(r"[A-Z]+-\d+")
+
+
+def _register_row(line: str) -> tuple[str, str, str] | None:
+    """The (id, class, where) of a register line `| <id> | <class> | <where> |`, or None.
+
+    Linear in the line length (REQ-755, R-216): no regex runs over the whole line. The where
+    cell may contain `|`; the class cell may not.
+    """
+    if not line.startswith("|"):
+        return None
+    stripped = line.rstrip()
+    if len(stripped) < 2 or not stripped.endswith("|"):
+        return None
+    parts = stripped[1:-1].split("|", 2)
+    if len(parts) < 3:
+        return None
+    rid = parts[0].strip()
+    if not _REGISTER_ID.fullmatch(rid):
+        return None
+    return rid, parts[1].strip(), parts[2].strip()
 
 
 _PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
@@ -465,8 +485,8 @@ def register_line(item: Item) -> str:
 
 
 def _id_number(line: str) -> int:
-    match = _REGISTER_ROW.match(line)
-    return _sort_key(match.group(1))[0] if match else 0
+    row = _register_row(line)
+    return _sort_key(row[0])[0] if row else 0
 
 
 def render_register(kind: ItemKind, items: Iterable[Item], moved_lines: Iterable[str]) -> str:
@@ -495,8 +515,8 @@ def render_register(kind: ItemKind, items: Iterable[Item], moved_lines: Iterable
 
 def parse_register(text: str) -> list[tuple[str, str, str]]:
     """The (id, class, where) of each index-table line of `text`, in file order."""
-    rows = (_REGISTER_ROW.match(line) for line in text.splitlines())
-    return [(m.group(1), m.group(2), m.group(3)) for m in rows if m]
+    rows = (_register_row(line) for line in text.splitlines())
+    return [row for row in rows if row is not None]
 
 
 def _sort_key(rid: str) -> tuple[int, str]:
