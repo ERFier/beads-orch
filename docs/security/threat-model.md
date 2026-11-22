@@ -4009,14 +4009,18 @@ ADR-0177 and `openspec/changes/security-docs-split/design.md` add the folder lay
 - Requirement text is untrusted repo content written by agents: it is parsed as text, never executed, imported or passed as an argument.
 - Titles are cleaned before they enter the register (`|`, backticks of an unclosed span and control characters removed, cut to 120 characters; Decision 3), and the check reports a file whose title id differs from its file name (Decision 7).
 - `show` and `list` strip control characters other than newline and tab before printing, so a file cannot drive the operator's terminal.
+- Register lines are parsed by a split-based parser in time linear in their length; no regex backtracks over a crafted line (beads-orch-npu8o.33; `tests/unit/test_itemdocs_register.py::test_req755_whitespace_line_parses_in_linear_time`, `test_req755_register_row_matches_old_pattern`).
+- `orch reqs` neither reads nor writes through a symlink inside the requirement folder: a symlinked `REQ-<n>.md` is ignored by `index`, `show` and `list`, and a write whose target has a symlinked component below the security directory is refused and writes nothing; a symlink of the security directory itself is allowed and is written only below its resolved target (beads-orch-npu8o.34; `tests/unit/test_reqs_security.py`, the `test_req755_symlinked_item_file_is_not_read`, `test_req756_show_does_not_print_a_symlinked_file` and `test_req757_*symlink*` tests).
+- This repo's own gate runs the full register check (`reqs.check_problems` on `docs/security`), so a forged, missing or stale register line fails the gate before a merge (beads-orch-npu8o.32; `tests/unit/test_req_index.py::test_req_index_resolves_in_this_repo`, `test_req755_guard_reports_a_forged_security_line`, `test_req755_guard_reports_a_stale_title`).
 
 **Threats rated**
 
 - (a) **A crafted file misleads a reader of the register or the generator (T, R).** A title with Markdown, `|` or control characters, or an id that differs from the file name. Bounded by the cleaning and the id check above; nothing is executed. R-216, likelihood 2, impact 2, Accepted (band); REQ-755, REQ-759.
 - (b) **Path traversal or a write outside the security directory (T, E).** Excluded by building file names only from `REQ-\d+` ids under the fixed directory. No risk row.
 - (c) **Terminal escape injection through `show`/`list` (T on the operator's terminal).** Excluded by stripping control characters. Covered by R-216.
+- (d) **A crafted register line makes the parser backtrack (D).** A line of many spaces or near-misses of the row pattern stalls `orch reqs` or the gate's register check (the earlier whole-line regex was cubic on whitespace). Excluded by the linear parser (beads-orch-npu8o.33; `tests/unit/test_itemdocs_register.py::test_req755_whitespace_line_parses_in_linear_time`). Covered by R-216.
 
-- **Not applicable:** S (no identity is claimed), I (the command reads and writes only the repo's own docs), D (bounded local files; a failed split writes nothing, Decision 6).
+- **Not applicable:** S (no identity is claimed), I (the command reads and writes only the repo's own docs; symlinks inside the requirement folder are neither read nor written through, beads-orch-npu8o.34).
 
 **REQs touched** REQ-754..REQ-759 (class `spec`, new index lines: security-requirements). **Outcome** no new `security` requirement; one new risk R-216, Accepted (band); no new DFD id or STRIDE row; no change to the accepted risks shown to workspace owners (a band acceptance).
 
