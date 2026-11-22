@@ -292,7 +292,11 @@ def group_scan(pgid: int, proc_root: Path = Path("/proc")) -> tuple[int, dict[in
             fields = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
             if int(fields[2]) != pgid:
                 continue
-            total += int((entry / "statm").read_text().split()[1]) * page
+            rss = int((entry / "statm").read_text().split()[1]) * page
+            after = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
+            if int(after[2]) != pgid:
+                continue
+            total += rss
         except (OSError, ValueError, IndexError):
             continue
         try:
