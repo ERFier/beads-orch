@@ -6,6 +6,27 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.72.0] - 2026-11-22
+
+### Added
+
+- `orch reqs` (`index`, `show`, `list`, `split`) reads, checks and splits the security requirements, which can now be kept one file per requirement in a `requirements` folder with a generated register. The prompt variable `$SECURITY_REQS` names the files in the layout the repo uses.
+
+### Changed
+
+- This repo keeps one file per security requirement in `docs/security/requirements/`, and the bundled prompts and the agent docs name the layout in use (the folder or the single file) instead of always naming `security-requirements.md`.
+
+### Fixed
+
+- A change member sent back for a merge conflict with its integration branch is rerun again: the conflict is left in its worktree for the agent to resolve instead of deferring the run.
+- A process outside the measured process group is no longer counted in the memory sample when it leaves the group between two reads of `/proc`.
+- A replan-created ticket inside a change now gets the normal review like the other members, and the change security review covers it, instead of getting its own per-ticket security review.
+- A requirement row that no risk names now splits into a file without a Risks line instead of failing.
+- Orch makes far fewer `bd show` calls per loop pass: the members of an open change are read with one call instead of one per member.
+- Peak memory sampling of an agent or gate run no longer counts an unrelated process group that reuses the process group id after the run's leader was reaped.
+- The gate hang watch now also stops a gate that writes nothing and uses under 25 % of one CPU for `gate_hang_idle_s`.
+
+
 ## [0.71.1] - 2026-11-21
 
 ### Fixed
