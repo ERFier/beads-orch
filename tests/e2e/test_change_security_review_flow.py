@@ -99,6 +99,6 @@ def test_req704_change_security_review_flow(workspace, monkeypatch, tmp_path):
         assert child in r["description"] and "REQ-9876" in r["description"]
     # the change security reviewer's integration-branch diff contains the child's own file
     logged = [json.loads(x) for x in sec_log.read_text(encoding="utf-8").splitlines()]
-    assert logged
+    assert {x["ticket"] for x in logged} >= set(reviews)
     for entry in logged:
         assert f"fake-change-{child}.txt" in entry["files"]
