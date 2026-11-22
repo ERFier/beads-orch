@@ -85,6 +85,8 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
         e.filed.update(title=title, lbls=list(lbls))
         return e.adopt or f"epic.{8 + len(e.calls)}"
 
+    e.all_rows = []
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: e.all_rows)
     monkeypatch.setattr("beads_orch.app.specs.issue", issue)
     monkeypatch.setattr("beads_orch.adapters.specs.issue", issue)
     monkeypatch.setattr("beads_orch.app.specs.ensure_ticket", ensure)
@@ -152,6 +154,43 @@ def test_req706_first_round_filed(review):
         "status": "open",
         "rejected": 0,
     }
+
+
+@pytest.mark.req("REQ-705")
+def test_req705_review_scope_lists_replan_children(review):
+    e = review
+    e.all_rows = [
+        {
+            "id": "epic.1.4",
+            "title": "Child of epic.1",
+            "description": "Covers REQ-777.",
+            "labels": ["security-sensitive"],
+        },
+        {"id": "epic.7", "title": "Filed later", "description": "Covers REQ-779."},
+        {"id": "other.1", "title": "Elsewhere", "description": "REQ-888"},
+    ]
+    specs.sync_specs(e.s)
+    [(_k, _t, desc, *_rest)] = _created(e)
+    assert "epic.1.4 Child of epic.1" in desc and "REQ-777" in desc
+    assert "epic.7 Filed later" in desc and "REQ-779" in desc
+    assert "other.1" not in desc and "REQ-888" not in desc
+
+
+@pytest.mark.req("REQ-705")
+def test_req705_member_listing_fails_then_filed_complete(review, monkeypatch):
+    e = review
+    rows = [{"id": "epic.1.4", "title": "Child", "description": "REQ-777"}]
+
+    def boom(db):
+        raise RuntimeError("bd list failed")
+
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", boom)
+    specs.sync_specs(e.s)
+    assert _unit(e).node == "tickets" and _created(e) == []
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: rows)
+    specs.sync_specs(e.s)
+    [(_k, _t, desc, *_rest)] = _created(e)
+    assert "epic.1.4 Child" in desc and "REQ-777" in desc
 
 
 @pytest.mark.req("REQ-706")

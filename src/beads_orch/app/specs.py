@@ -427,6 +427,22 @@ def _security_due(repo: str, unit: ChangeUnit) -> bool:
     return changesecurity.due(unit.ref.kind, bool(_branch(unit)), _security_role())
 
 
+def _unrecorded_members(repo: str, unit: ChangeUnit) -> list[tuple[str, dict]]:
+    """Tickets that belong to the change by the review routing (`gitops.is_member`: ids below the
+    epic, sub-tickets of a member as a replan creates them) but are not in the record. They got the
+    normal review, so the change security review covers them (REQ-705). A listing failure
+    propagates: filing is retried, never made with an incomplete scope."""
+    recorded = set(unit.tickets)
+    out = [
+        (str(i["id"]), i)
+        for i in all_issues(repo)
+        if str(i.get("id") or "") not in recorded
+        and str(i.get("id") or "") != unit.epic
+        and gitops.is_member(unit, str(i.get("id") or ""))
+    ]
+    return sorted(out, key=lambda r: r[0])
+
+
 @changeflow.effect("change", "security-review>security-review:changes requested")
 @changeflow.effect("change", "tickets>security-review:done")
 def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
@@ -443,6 +459,7 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
     round_ = _int(state.get("round")) + 1
     name = PurePosixPath(path).name
     rows = [(t, issue(repo, t)) for t in unit.tickets if t != epic]
+    rows += _unrecorded_members(repo, unit)
     texts = [str(i.get("description") or "") for _, i in rows] + _folder_texts(repo, path)
     desc = changesecurity.review_description(
         path,
