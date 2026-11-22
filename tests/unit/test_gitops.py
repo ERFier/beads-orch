@@ -377,6 +377,19 @@ def test_ticket_worktree_update_checkout_reason_defers_and_logs(tw, tmp_path, mo
     assert str(tmp_path) in logs[0] and "its work is kept" in logs[0]
 
 
+def test_ticket_worktree_update_checkout_conflict_returns_worktree_for_the_agent(
+    tw, tmp_path, monkeypatch
+):
+    # a member sent back for an integration-branch conflict: dispatch's sync_with_base
+    # (leave_conflict=True) puts the conflict in front of the agent, so no deferral here
+    (tmp_path / "db" / "db-1.1").mkdir(parents=True)
+    tw["update_why"] = "conflict: tests/unit/test_x.py"
+    logs: list[str] = []
+    monkeypatch.setattr(gitops, "log", logs.append)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) == (tmp_path, "b")
+    assert logs == []
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_ticket_worktree_deferred_while_integration_branch_is_claimed(
     tw, tmp_path, monkeypatch, exists
