@@ -1,0 +1,1 @@
+`orch reqs` (`index`, `show`, `list`, `split`) reads, checks and splits the security requirements, which can now be kept one file per requirement in a `requirements` folder with a generated register. The prompt variable `$SECURITY_REQS` names the files in the layout the repo uses.
