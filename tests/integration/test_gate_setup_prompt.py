@@ -1,12 +1,14 @@
-"""ADR-0071: a worker runs its TEST: line after the gate_setup its prompt names, without asking."""
+"""ADR-0071: a worker runs its gate command after the gate_setup its prompt names, without asking."""
 
 from __future__ import annotations
+
+import json
 
 SENTINEL = "GATE_SETUP_SENTINEL"
 HOOK = """
 import re, subprocess
 setup = re.search(r"gate setup, `([^`]*)`", p).group(1)
-test = re.search(r"^TEST: (.*)$", p, re.MULTILINE).group(1)
+test = re.search(r"^## Gate command\\n(.*)$", p, re.MULTILINE).group(1)
 r = subprocess.run(["bash", "-c", setup + " && " + test], capture_output=True, text=True)
 open({out!r}, "w", encoding="utf-8").write(str(r.returncode))
 """
@@ -35,8 +37,10 @@ def test_worker_runs_its_test_line_after_the_gate_setup_from_its_prompt(workspac
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": test}),
         "-d",
-        f"TEST: {test}\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

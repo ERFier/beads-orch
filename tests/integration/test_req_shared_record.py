@@ -25,8 +25,6 @@ def _ticket(ws, name="record"):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: true",
         "-p",
         "1",
     )["id"]

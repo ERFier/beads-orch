@@ -51,8 +51,10 @@ class Run:
             "task",
             "-l",
             "role:impl-simple",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-d",
-            f"TEST: true\n{marker}",
+            f"{marker}",
             "-p",
             "1",
         )["id"]
@@ -262,8 +264,10 @@ def _hook_ticket(run, tmp_path, body, test="true"):
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": test}),
         "-d",
-        f"TEST: {test}\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

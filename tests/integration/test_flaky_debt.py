@@ -164,7 +164,7 @@ def test_req561_default_unchanged(env, tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     C.repos[DB]["gate_rerun"] = "true"
     first = "echo 'FAILED tests/a.py::t[x]'; exit 1"
-    ok, *_ = gates.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    ok, *_ = gates.run_gate(DB, {"id": "t-1", "metadata": {"test": first}}, str(repo))
     assert ok is True
     lines = [x for x in journal.read() if x["type"] == "gate"]
     assert len(lines) == 2

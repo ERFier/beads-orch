@@ -57,7 +57,7 @@ def _ticket_gate(monkeypatch, checkout: Path, command: str, setup: str) -> gates
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "tmp_root", None, raising=False)
-    issue = {"id": "t-1", "description": f"TEST: {command}"}
+    issue = {"id": "t-1", "metadata": {"test": command}}
     state = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
     return gates.TicketGate(state, "db", "t-1", issue, "main")
 

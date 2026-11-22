@@ -19,7 +19,7 @@ from . import test_req_gate_backends as base
 _calls, _git, _use = base._calls, base._git, base._use
 cfg, fake, repo = base.cfg, base.fake, base.repo  # the fixtures of the controller tests
 
-ITEM = {"id": "t-1", "title": "x", "description": "TEST: true"}
+ITEM = {"id": "t-1", "title": "x", "metadata": {"test": "true"}}
 
 
 @pytest.fixture

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -111,8 +112,10 @@ def _target_red_ticket(ws):
         "docs",
         "-l",
         "role:arch",
+        "--metadata",
+        json.dumps({"test": "touch attempt-gate-ran"}),
         "-d",
-        "TEST: touch attempt-gate-ran\nFiles: README.md",
+        "Files: README.md",
         "-p",
         "1",
     )["id"]

@@ -40,7 +40,7 @@ class World:
                 "id": "x.22.1",
                 "labels": ["change:x"],
                 "status": "open",
-                "description": "TEST: pytest tests/e2e/test_pause.py",
+                "metadata": {"test": "pytest tests/e2e/test_pause.py"},
             },
         }
         self.deps = []
@@ -116,7 +116,7 @@ def test_sent_back_when_ticket_touches_the_failing_file(world):
 def test_sent_back_as_before(world, case):
     why = FAIL
     if case == "no-candidate":
-        world.issues["x.22.1"]["description"] = "TEST: pytest tests/other.py"
+        world.issues["x.22.1"]["metadata"] = {"test": "pytest tests/other.py"}
     elif case == "no-failing-test":
         why = "Acceptance gate failed (pytest).\ntail"
     elif case == "cycle":
@@ -227,11 +227,11 @@ def test_req95_j_one_diff_and_ids_only_as_text(world, monkeypatch):
         "id": "-evil",
         "labels": ["change:x"],
         "status": "open",
-        "description": "TEST: pytest tests/e2e/test_pause.py",
+        "metadata": {"test": "pytest tests/e2e/test_pause.py"},
     }
-    world.issues["x.22.1"]["description"] = "TEST: pytest tests/other.py"
+    world.issues["x.22.1"]["metadata"] = {"test": "pytest tests/other.py"}
     assert world.route() == "sent back"
-    world.issues["x.22.1"]["description"] = "TEST: pytest tests/e2e/test_pause.py"
+    world.issues["x.22.1"]["metadata"] = {"test": "pytest tests/e2e/test_pause.py"}
     assert world.route() == "waiting"
     diffs = [a for a in calls if a[0] == "diff"]
     assert (

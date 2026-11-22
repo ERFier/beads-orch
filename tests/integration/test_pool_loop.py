@@ -129,7 +129,17 @@ def _wait(cond, p, what, out=None):
 
 def _ticket(ws, title, db=DB):
     return ws.bd(
-        db, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1"
+        db,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+        "-p",
+        "1",
     )["id"]
 
 
@@ -830,8 +840,8 @@ def test_req295_loop_beats_and_publishes(workspace, tmp_path, monkeypatch, _no_l
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        f'TEST: cp "{activity}" "{seen}"',
+        "--metadata",
+        json.dumps({"test": f'cp "{activity}" "{seen}"'}),
         "-p",
         "1",
     )["id"]
@@ -885,8 +895,8 @@ def test_req294_log_and_activity_never_carry_ticket_title(
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        f'TEST: cp "{activity}" "{seen}"',
+        "--metadata",
+        json.dumps({"test": f'cp "{activity}" "{seen}"'}),
         "-p",
         "1",
     )["id"]

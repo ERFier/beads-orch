@@ -25,9 +25,17 @@ def _setup(workspace, monkeypatch):
     monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [DB])
     monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
     monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)  # DB has a pipeline here
-    tid = ws.bd(DB, "create", "Ready", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true")[
-        "id"
-    ]
+    tid = ws.bd(
+        DB,
+        "create",
+        "Ready",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+    )["id"]
     return ws, tid
 
 

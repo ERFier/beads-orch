@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -44,8 +45,8 @@ def test_req462_gate_command_reads_the_environment(workspace, tmp_path):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        f"TEST: env > {gate}",
+        "--metadata",
+        json.dumps({"test": f"env > {gate}"}),
         "-p",
         "1",
     )

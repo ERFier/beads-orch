@@ -366,7 +366,7 @@ def jr(cfg, monkeypatch, tmp_path):
 def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
     jr.script([reply], seconds=(4,))
     gates.run_gate("db", _issue(), "/x")
-    assert jr.lines[0] == "t-1: attempt gate started"
+    assert jr.lines[0] == "t-1: attempt gate started (gate command from field)"
     assert jr.lines[1] == f"t-1: attempt gate {text}"
     (line,) = jr.journal()
     assert (line["stage"], line["outcome"], line["flaky"]) == ("attempt", outcome, False)
@@ -445,7 +445,10 @@ def test_journal_off_keeps_console_lines(jr, cfg):
     gitops.C.general["journal"] = False
     jr.script([(0, "", False)], seconds=(2,))
     gates.run_gate("db", _issue(), "/x")
-    assert jr.lines == ["t-1: attempt gate started", "t-1: attempt gate passed in 2 s"]
+    assert jr.lines == [
+        "t-1: attempt gate started (gate command from field)",
+        "t-1: attempt gate passed in 2 s",
+    ]
     assert not journal.path().exists()
 
 
