@@ -200,17 +200,28 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
         f"subprocess.Popen([sys.executable, '-c', {child!r}])\n" + wait.format(p=str(sampled))
     )
     seen: dict = {}
+    before = set(util._groups)
 
     def release():
         try:
+            # both signals: the child holds its memory (ready) AND sh() registered this
+            # test's group (Popen returns before register()); a timeout is a failure
             deadline = time.monotonic() + 60
-            while not ready.exists() and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
+                with util._groups_lock:
+                    runs = [v for k, v in util._groups.items() if k not in before]
+                if ready.exists() and runs:
+                    break
                 time.sleep(0.02)
-            runs = list(util._groups.values())
+            else:
+                seen["error"] = f"not ready: child={ready.exists()} registered={len(runs)}"
+                return
             for run in runs:
                 run.sample()
             seen["groups"] = len(runs)
             seen["latest"] = [run.latest for run in runs]
+        except BaseException as e:  # noqa: BLE001 - reported to the main thread
+            seen["error"] = repr(e)
         finally:
             sampled.touch()  # the parent may exit now; the sample is already taken
             marker.touch()
@@ -223,7 +234,9 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
         r = sh([sys.executable, "-c", parent], cwd=str(tmp_path), group=True)
     finally:
         marker.touch()
-        t.join(timeout=30)
+        t.join(timeout=90)
+    assert not t.is_alive()
+    assert "error" not in seen, seen["error"]
     assert seen["groups"] == 1  # the sample really covered the registered group
     assert all(x is not None and x < 100 * 1048576 for x in seen["latest"])
     assert r.peak_rss_mb is not None  # type: ignore[attr-defined]
