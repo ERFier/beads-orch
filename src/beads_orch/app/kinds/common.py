@@ -732,12 +732,15 @@ def _reset_checkout(path) -> None:
 def _change_review_due(db: str, tid: str, s: dict) -> bool:
     """True when `tid` belongs to a change whose change security review is due (REQ-705).
 
-    Membership comes only from orch's change store (record tickets); no label is read
-    (REQ-131 (e)): every Change or BugBatch with an integration branch and a role is due. The
-    epic of the change keeps the per-ticket swap. Any failure reads as "not due"."""
+    Membership is that of the merge routing (`gitops.is_member`: record tickets, ids below the
+    epic, sub-tickets of a member as a replan creates them); no label is read (REQ-131 (e)):
+    every Change or BugBatch with an integration branch and a role is due. The epic of the change
+    keeps the per-ticket swap. Any failure reads as "not due"."""
     try:
         for rec in change_repo(s).changes(db):
-            if rec.done or not rec.epic or tid == rec.epic or tid not in rec.tickets:
+            if rec.done or not rec.epic or tid == rec.epic:
+                continue
+            if not _gitops.is_member(rec, tid):
                 continue
             if not isinstance(rec, (ChangeRecord, BugBatchRecord)):
                 continue
