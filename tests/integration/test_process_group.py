@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -122,8 +125,6 @@ def test_req273_gate_on_linux(tmp_path):
             run.sample()
         marker.touch()
 
-    import threading
-
     t = threading.Thread(target=release, daemon=True)
     t.start()
     r = sh([sys.executable, "-c", script], cwd=str(tmp_path), group=True)
@@ -187,9 +188,14 @@ def test_req273_sampler_skips_unreadable_vanished_and_garbage(tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
     # Every step waits on a file written by the step before it, never on elapsed time:
-    # child left the group and holds 150 MB -> ready; the test sampled the registered group
+    # child left the group and holds its allocation -> ready; the test sampled the registered group
     # -> sampled; then the parent exits and the child is released (marker).
     ready, sampled, marker = tmp_path / "ready", tmp_path / "sampled", tmp_path / "go"
+    # sh() registers the group right after Popen, and a sample taken between the child's
+    # setsid and its exec still sees the fork image of this (xdist) worker. That image is the
+    # floor of any peak, so the escaped allocation and the limit are sized relative to it.
+    own_mb = int(open("/proc/self/statm").read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1048576
+    escaped_mb, limit_mb = own_mb + 200, own_mb + 100
     # a wait that expires is a failure: it records "timeout" and exits non-zero
     wait = (
         "def wait(p):\n"
@@ -202,7 +208,7 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
     )
     child = (
         "import os, time\n" + wait + "os.setsid()\n"
-        "b = bytearray(150 * 1024 * 1024)\n"
+        f"b = bytearray({escaped_mb} * 1024 * 1024)\n"
         "for i in range(0, len(b), 4096): b[i] = 1\n"
         f"open({str(ready)!r} + '.tmp', 'w').write(str(os.getpid()))\n"
         f"os.rename({str(ready)!r} + '.tmp', {str(ready)!r})\n"
@@ -250,8 +256,6 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
             sampled.touch()  # the parent may exit now; the sample is already taken
             marker.touch()
 
-    import threading
-
     t = threading.Thread(target=release, daemon=True)
     t.start()
     try:
@@ -273,9 +277,9 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
     assert (tmp_path / "parent.status").read_text() == "ok"
     assert r.returncode == 0  # a wait expiry in either process exits non-zero
     assert seen["groups"] == 1  # the sample really covered the registered group
-    assert all(x is not None and x < 100 * 1048576 for x in seen["latest"])
+    assert all(x is not None and x < limit_mb * 1048576 for x in seen["latest"])
     assert r.peak_rss_mb is not None  # type: ignore[attr-defined]
-    assert r.peak_rss_mb < 100  # type: ignore[attr-defined]
+    assert r.peak_rss_mb < limit_mb  # type: ignore[attr-defined]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
@@ -305,15 +309,28 @@ def _pd6(tmp_path):
              f"import time; open({str(started)!r}, 'w').close(); time.sleep(60)"],
             cwd=str(tmp_path), group=True, check=False)  # fmt: skip
 
-    import threading
+    def registered() -> bool:
+        with util._groups_lock:
+            return any(g.thread_id == t.ident for g in util._groups.values())
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
-    deadline = time.monotonic() + 30
-    while not started.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert util.kill_registered() == 1
-    t.join(timeout=30)
+    try:
+        # Both signals: the child started AND the worker registered its group (register runs
+        # after Popen returns, so "started" alone can precede it).
+        deadline = time.monotonic() + 10
+        while not (started.exists() and registered()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not (started.exists() and registered()):
+            pytest.fail(f"readiness timeout: started={started.exists()}, registered={registered()}")
+        assert util.kill_registered() == 1
+    finally:
+        with util._groups_lock:
+            pgids = [g.p.pid for g in util._groups.values() if g.thread_id == t.ident]
+        for pgid in pgids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pgid, signal.SIGKILL)
+        t.join(timeout=30)
     assert not t.is_alive()
     assert out["r"].returncode != 0
     assert out["r"].cpu_s is None
