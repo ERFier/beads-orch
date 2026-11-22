@@ -25,6 +25,8 @@ def _ticket(ws, name="record"):
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]
@@ -64,12 +66,12 @@ def test_req410_write(workspace, tmp_path, monkeypatch, capfd, case):
         shared.write([f"{DB}:{tid}"], s)
         record = _record(ws, tid)
         assert record["v"] == 1 and record["attempts"] == 1
-        assert set(ws.issues(DB)[tid]["metadata"]) == {"orch"}
+        assert set(ws.issues(DB)[tid]["metadata"]) == {"orch", "test"}
     elif case == "write fails":
         monkeypatch.setenv("FAKE_BD_FAIL", "--set-metadata")
         shared.write([f"{DB}:{tid}"], s)
         assert f"state: {tid} not written to Beads" in capfd.readouterr().out
-        assert "metadata" not in ws.issues(DB)[tid]
+        assert "orch" not in ws.issues(DB)[tid]["metadata"]
         monkeypatch.delenv("FAKE_BD_FAIL")
         shared.write([], s)  # the next save retries the key
         assert _record(ws, tid)["attempts"] == 1
@@ -89,7 +91,7 @@ def test_req410_write_failure_does_not_stop_the_loop(workspace, monkeypatch):
     out = ws.orch("run", "--once")
     assert f"state: {tid} not written to Beads" in out
     assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]
-    assert "metadata" not in ws.issues(DB)[tid]
+    assert "orch" not in ws.issues(DB)[tid]["metadata"]
 
 
 def test_req410_unsupported_flag_is_logged_once(workspace, tmp_path, monkeypatch, capfd):
@@ -181,7 +183,7 @@ def test_req414_migration(workspace, tmp_path, monkeypatch, capfd, case):
         monkeypatch.setenv("FAKE_BD_FAIL", f"update {a} ")
         app_shared.migrate(s)
         assert DB not in s.get("beads_migrated", {})
-        assert "metadata" not in ws.issues(DB)[a]
+        assert "orch" not in ws.issues(DB)[a]["metadata"]
         monkeypatch.delenv("FAKE_BD_FAIL")
         _load(ws)  # the next start
         app_shared.migrate(s)
@@ -192,7 +194,7 @@ def test_req414_migration(workspace, tmp_path, monkeypatch, capfd, case):
     app_shared.migrate(s)
     if case == "First start":
         assert _record(ws, a)["attempts"] == 1 and _record(ws, b)["attempts"] == 1
-        assert "metadata" not in ws.issues(DB)[c]
+        assert "orch" not in ws.issues(DB)[c]["metadata"]
         assert DB in s["beads_migrated"]
         assert f"state: 2 ticket records of {DB} written to Beads" in capfd.readouterr().out
     else:
