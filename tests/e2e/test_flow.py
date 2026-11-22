@@ -1645,12 +1645,19 @@ def _kill_orch_after_bd(monkeypatch, tmp_path, text):
     wrapper.write_text(
         f"#!{sys.executable}\n"
         "import os, subprocess, sys\n"
+        "# This wrapper SIGKILLs its caller, so it cannot be gone before the harness looks at the\n"
+        "# process tree (a wrapper starved of CPU under load was reported as a leak). Re-exec once\n"
+        "# without the harness' tree mark: the harness then does not track this crash helper.\n"
+        "mark = 'BEADS_ORCH_TEST_TREE'\n"
+        "if mark in os.environ:\n"
+        "    env = {k: v for k, v in os.environ.items() if k != mark}\n"
+        "    os.execve(sys.executable, [sys.executable, *sys.argv], env)\n"
         f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
         f"done = {str(tmp_path / 'killed')!r}\n"
         f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
         "    open(done, 'w').close()\n"
         "    os.kill(os.getppid(), 9)\n"
-        "    os._exit(r.returncode)  # no interpreter teardown: this process must end before orch is reaped\n"
+        "    os.kill(os.getpid(), 9)\n"
         "sys.exit(r.returncode)\n"
     )
     wrapper.chmod(0o755)
