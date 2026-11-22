@@ -62,8 +62,10 @@ def _setup(workspace, monkeypatch, tmp_path, mode):
             "task",
             "-l",
             "role:impl-simple",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-d",
-            f"TEST: true\nFAKE_HOOK: {hook}",
+            f"FAKE_HOOK: {hook}",
             "-p",
             prio,
         )["id"]

@@ -58,7 +58,7 @@ def _gate_env(monkeypatch, setup):
 
 
 def _issue(cmd):
-    return {"description": f"TEST: {cmd}"}
+    return {"metadata": {"test": cmd}}
 
 
 def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
@@ -169,7 +169,7 @@ def test_test_cmd_merge_prefers_test_command(monkeypatch):
     from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": "full"}}, raising=False)
-    i = {"description": "x\nTEST: narrow"}
+    i = {"description": "x", "metadata": {"test": "narrow"}}
     assert gates.test_cmd(i, "r", merge=True) == "full"
     assert gates.test_cmd(i, "r") == "narrow"
     assert gates.test_cmd({"description": "x"}, "r") == "full"
@@ -179,7 +179,7 @@ def test_test_cmd_merge_falls_back_to_test_line(monkeypatch):
     from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": ""}}, raising=False)
-    assert gates.test_cmd({"description": "TEST: `narrow`"}, "r", merge=True) == "narrow"
+    assert gates.test_cmd({"metadata": {"test": "`narrow`"}}, "r", merge=True) == "narrow"
 
 
 # --- gate shell ---
@@ -240,9 +240,9 @@ def _tc(monkeypatch, repo):
 def test_attempt_test_command_precedence(monkeypatch):
     repo = {"attempt_test_command": 'pytest -m "not e2e"', "test_command": "pytest"}
     g = _tc(monkeypatch, repo)
-    assert g.test_cmd({"description": "x\nTEST: pytest tests/test_a.py"}, "r") == (
-        "pytest tests/test_a.py"
-    )
+    assert g.test_cmd(
+        {"description": "x", "metadata": {"test": "pytest tests/test_a.py"}}, "r"
+    ) == ("pytest tests/test_a.py")
     assert g.test_cmd({"description": "x"}, "r") == 'pytest -m "not e2e"'
     assert g.test_cmd({"description": "x"}, "r", merge=True) == "pytest"
 
@@ -304,7 +304,7 @@ def test_fingerprint_depends_on_every_part(cfg, monkeypatch):
 
 
 def _issue(cmd="true"):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 # --- rerun (ADR-0013 Decision 3) ---
@@ -647,7 +647,7 @@ def _check_repo(monkeypatch, **keys):
     [
         (
             {"attempt_check_command": "ruff check ."},
-            "TEST: pytest tests/test_a.py",
+            "pytest tests/test_a.py",
             False,
             "ruff check . && pytest tests/test_a.py",
         ),
@@ -658,15 +658,16 @@ def _check_repo(monkeypatch, **keys):
             "ruff check . && pytest -m unit",
         ),
         ({"attempt_check_command": "ruff check ."}, "", False, "ruff check . && pytest"),
-        ({"attempt_check_command": ""}, "TEST: x", False, "x"),
-        ({}, "TEST: x", False, "x"),
+        ({"attempt_check_command": ""}, "x", False, "x"),
+        ({}, "x", False, "x"),
         ({"attempt_check_command": 5}, "", False, "pytest"),
         ({"attempt_check_command": "ruff check ."}, "", True, "pytest"),
     ],
 )
 def test_req236_b_test_cmd_with_check(monkeypatch, keys, line, merge, expected):
     _check_repo(monkeypatch, **keys)
-    assert gates.test_cmd({"description": line}, "r", merge=merge) == expected
+    issue = {"metadata": {"test": line}} if line else {"description": ""}
+    assert gates.test_cmd(issue, "r", merge=merge) == expected
 
 
 def test_req236_b_all_commands_empty_gives_empty(monkeypatch):
@@ -704,7 +705,11 @@ def test_req236_tc4_attempt_check_ignores_env_ticket_and_state(monkeypatch):
     monkeypatch.setenv("attempt_check_command", "touch pwned")
     monkeypatch.setenv("ORCH_ATTEMPT_CHECK_COMMAND", "touch pwned")
     st = {"attempt_check_command": "touch pwned", "check": "touch pwned"}
-    issue = {"id": "t-1", "description": 'attempt_check_command = "touch pwned"\nTEST: x'}
+    issue = {
+        "id": "t-1",
+        "description": 'attempt_check_command = "touch pwned"',
+        "metadata": {"test": "x"},
+    }
     assert gates.attempt_check("r") == ""
     assert gates.test_cmd(issue, "r") == "x"
     assert st == {"attempt_check_command": "touch pwned", "check": "touch pwned"}

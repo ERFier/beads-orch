@@ -138,10 +138,10 @@ def test_req418_line_break(env):
 def test_req418_result_without_field(env):
     ws = env
     run = _create(ws, "Plan")
-    e1 = _create(ws, "Work", "--parent", run, "-d", "TEST: pytest -q tests/a.py")
+    e1 = _create(ws, "Work", "--parent", run, "--metadata", '{"test": "pytest -q tests/a.py"}')
     kinds_plan._write_test_commands(DB, run, {"status": "done"}, {e1})
-    assert _meta(ws, e1) is None and ws.logs == []
-    assert gates.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
+    assert _meta(ws, e1) == "pytest -q tests/a.py" and ws.logs == []
+    assert gates.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "field")
 
 
 def test_req418_leading_dash_value_is_data_not_a_flag(env, tmp_path, monkeypatch):

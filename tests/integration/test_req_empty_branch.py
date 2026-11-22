@@ -100,8 +100,10 @@ def _noop(ws, title="Do nothing", role="impl-simple", test="true"):
         "task",
         "-l",
         f"role:{role}",
+        "--metadata",
+        json.dumps({"test": test}),
         "-d",
-        f"TEST: {test}\nFAKE_NO_CHANGE",
+        "FAKE_NO_CHANGE",
         "-p",
         "1",
     )["id"]

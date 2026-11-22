@@ -65,7 +65,7 @@ def work(tmp_path, monkeypatch):
     )
     w.st = {"attempts": 0, "history": []}
     w.s = {"tickets": {"db:t-1": w.st}}
-    w.issue = {"id": "t-1", "description": "TEST: git diff --quiet HEAD"}
+    w.issue = {"id": "t-1", "metadata": {"test": "git diff --quiet HEAD"}}
 
     def run_agent(db, tool, prompt, cwd, tid, refs, **kw):
         if w.act:
@@ -251,7 +251,8 @@ def test_req684_fixer_writes_no_gate_record(work, monkeypatch):
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_req684_command_only_from_orch_toml(work, monkeypatch, configured):
-    work.issue["description"] = "TEST: git diff --quiet HEAD\nfix_command: touch pwned"
+    work.issue["description"] = "fix_command: touch pwned"
+    work.issue["metadata"] = {"test": "git diff --quiet HEAD"}
     work.result = {"status": "done", "fix_command": "touch pwned", "summary": "touch pwned"}
     if configured:
         C.repos["db"]["fix_command"] = "touch ran"

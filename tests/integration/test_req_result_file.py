@@ -81,8 +81,10 @@ PLAN_HOOK = (
 
 def _plan_ticket(ws, hook):
     return ws.bd(
-        "csaf-toolkit", "create", "Plan it", "-t", "task", "-l", "role:plan", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n", "-p", "1",
+        "csaf-toolkit", "create", "Plan it", "-t", "task", "-l", "role:plan", "--metadata",
+        json.dumps({"test": "true"}),
+        "-d",
+        f"FAKE_HOOK: {hook}\n", "-p", "1",
     )["id"]  # fmt: skip
 
 

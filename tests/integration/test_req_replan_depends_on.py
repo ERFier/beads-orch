@@ -74,10 +74,21 @@ def test_replan_reuses_the_fix_ticket(workspace, monkeypatch, epic_scope):
     if epic_scope:
         epic = ws.bd(DB, "create", "Epic", "-t", "epic")["id"]
         fix = _create(ws, "Fix", "--parent", epic)
-        tid = _create(ws, "Work", "-l", "role:impl-simple", "--parent", epic, "-d", "TEST: false")
+        tid = _create(
+            ws,
+            "Work",
+            "-l",
+            "role:impl-simple",
+            "--parent",
+            epic,
+            "--metadata",
+            '{"test": "false"}',
+        )
     else:
         fix = _create(ws, "Fix", "-l", "change:x")
-        tid = _create(ws, "Work", "-l", "role:impl-simple,change:x", "-d", "TEST: false")
+        tid = _create(
+            ws, "Work", "-l", "role:impl-simple,change:x", "--metadata", '{"test": "false"}'
+        )
     monkeypatch.setenv("FAKE_REPLAN_DEPENDS_ON", json.dumps([fix]))
     out = ""
     for _ in range(6):

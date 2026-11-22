@@ -73,7 +73,7 @@ def notes(monkeypatch):
 
 
 def _issue(cmd="true"):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 def _use(cfg, stages, options=None):
