@@ -349,6 +349,8 @@ def run_local(
         )
         with admitted, shown:
             gate_adapter.gate_started.value = (journal.now(), time.monotonic())
+            out_count = util.OutputCount()
+            phase_lines = [0]
             hang = gatephases.HangWatch(
                 getattr(config.C, "gate_hang_idle_s", config.DEFAULT_GATE_HANG_IDLE_S),
                 getattr(config.C, "gate_hang_factor", config.DEFAULT_GATE_HANG_FACTOR),
@@ -356,11 +358,14 @@ def run_local(
                 gate_adapter.gate_started.value[1],
                 util.current_group_cpu,
                 rerun=stage == "rerun",
+                progress=lambda: out_count.n + phase_lines[0],
             )
 
             def watch() -> None:
                 if reader is not None:
-                    phases.apply(reader.read())
+                    lines = reader.read()
+                    phase_lines[0] += len(lines)
+                    phases.apply(lines)
                 if hang is not None:
                     hang.check()
 
@@ -373,6 +378,7 @@ def run_local(
                 extra_env=extra or None,
                 nice=act.nice,
                 watch=watch,
+                count=out_count,
             )
         rc = r.returncode
         peak_rss_mb, cpu_s = getattr(r, "peak_rss_mb", None), getattr(r, "cpu_s", None)
