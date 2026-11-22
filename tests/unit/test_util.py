@@ -663,6 +663,53 @@ def test_group_scan_skips_a_process_that_leaves_the_group_between_reads(tmp_path
     assert util.group_scan(10, tmp_path) == (0, {})
 
 
+def _reused_pgid_root(tmp_path, pgid):
+    """A fake /proc where an unrelated 100-page process leads group `pgid`."""
+    d = tmp_path / str(pgid)
+    d.mkdir()
+    (d / "stat").write_text(f"{pgid} (new) S 1 {pgid} 1 0 0 0 0 0 0 0 1 1 0 0 20\n")
+    (d / "statm").write_text("100 100 0 0 0 0 0\n")
+    return tmp_path
+
+
+def test_sample_ignores_a_run_that_was_reaped_and_whose_pgid_was_reused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(util, "_sampler", SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+    run = util.register(SimpleNamespace(pid=4242), tmp_path)  # empty root: nothing in group
+    assert (run.latest, run.peak) == (0, 0)
+    util.unregister(run)  # as _reap does after wait4: the pgid is free
+    _reused_pgid_root(tmp_path, 4242)
+    run.sample()
+    assert (run.latest, run.peak) == (0, 0)
+
+
+def test_sampler_loop_skips_a_run_unregistered_after_the_list_copy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(util, "_sampler", SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+    run = util.register(SimpleNamespace(pid=4243), tmp_path)
+    _reused_pgid_root(tmp_path, 4243)
+
+    calls = []
+    real_sample = util._Run.sample
+
+    def sample(self):
+        util.unregister(self)  # the reap lands between the list copy and the sample
+        real_sample(self)
+        calls.append(self)
+        raise SystemExit
+
+    monkeypatch.setattr(util._Run, "sample", sample)
+    monkeypatch.setattr(util.time, "sleep", lambda _s: None)
+    with pytest.raises(SystemExit):
+        util._sample_loop()
+    assert calls == [run]
+    assert (run.latest, run.peak) == (0, 0)
+
+
 def test_sh_input_reaches_stdin_only_in_binary_mode(monkeypatch, tmp_path):
     seen = {}
 
