@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from beads_orch.app import reqs
 from beads_orch.core import itemdocs
 
 ROW_PATTERN = r"^\| \*\*(REQ-\d+)\*\*"
@@ -79,6 +80,7 @@ def test_req_index_resolves_in_this_repo():
     }
     risks = (root / "docs/security/risk-register.md").read_text(encoding="utf-8")
     assert itemdocs.check(itemdocs.REQ, items, register.splitlines(), risks) == []
+    assert reqs.check_problems(root / "docs/security") == []
     lines = {m[0]: m[1:] for m in re.findall(REGISTER_PATTERN, register, re.M)}
     # Duplicate rows: REQ-110 keeps one file, REQ-116 and REQ-134 are merged into it.
     assert "REQ-110.md" in files
@@ -96,6 +98,54 @@ def test_req_index_resolves_in_this_repo():
         text = (folder / f"{rid}.md").read_text("utf-8")
         assert re.search(r"^- Moving: beads-orch-\w+", text, re.M), rid
     assert lines["REQ-208"][0] == "spec" and lines["REQ-208"][1].startswith("agent-prompt-rules:")
+
+
+def _register_folder(tmp_path: Path) -> Path:
+    """A security folder with one REQ item whose register matches its file."""
+    item = itemdocs.Item(
+        "REQ-1",
+        "Title",
+        (("Class", "security"), ("Risks", "R-1"), ("Blocks release", "yes")),
+        "MUST work.",
+        (("a", "Case one."),),
+    )
+    sec = tmp_path / "sec"
+    (sec / "requirements").mkdir(parents=True)
+    (sec / "risk-register.md").write_text("| **R-1** | a risk |\n", encoding="utf-8")
+    path = sec / "requirements" / "REQ-1.md"
+    path.write_text(itemdocs.render_item(itemdocs.REQ, item), encoding="utf-8")
+    register = itemdocs.render_register(itemdocs.REQ, [item], [])
+    (sec / "requirements" / "README.md").write_text(register, encoding="utf-8")
+    return sec
+
+
+def test_req755_guard_reports_a_forged_security_line(tmp_path):
+    sec = _register_folder(tmp_path)
+    readme = sec / "requirements" / "README.md"
+    readme.write_text(
+        readme.read_text(encoding="utf-8") + "| REQ-5 | security | [Forged](REQ-5.md) |\n",
+        encoding="utf-8",
+    )
+    found = reqs.check_problems(sec)
+    assert len(found) == 1
+    assert found[0].startswith("REQ-5: extra line")
+
+
+def test_req755_guard_reports_a_stale_title(tmp_path):
+    sec = _register_folder(tmp_path)
+    retitled = itemdocs.Item(
+        "REQ-1",
+        "New title",
+        (("Class", "security"), ("Risks", "R-1"), ("Blocks release", "yes")),
+        "MUST work.",
+        (("a", "Case one."),),
+    )
+    (sec / "requirements" / "REQ-1.md").write_text(
+        itemdocs.render_item(itemdocs.REQ, retitled), encoding="utf-8"
+    )
+    found = [p for p in reqs.check_problems(sec) if p.startswith("REQ-1: differing line")]
+    assert len(found) == 1
+    assert "[New title](REQ-1.md)" in found[0]
 
 
 def test_spec_dirs_include_open_changes(tmp_path):
