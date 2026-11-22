@@ -28,6 +28,7 @@ from ..adapters.beads.bd import (
     label_rm,
     label_value,
     labels,
+    notes_append,
     open_descendants,
     open_issues,
     ready,
@@ -1149,6 +1150,24 @@ def hold_human(
     notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
     log(f"{tid}: needs human — {why if log_why is None else log_why}")
     emit("needs_human", db=db, tid=tid, why=why)
+
+
+def hold_without_gate(db: str, tid: str, reason: str) -> None:
+    """Hold a ticket whose gate command could not be stored (ADR-0181 Decision 2).
+
+    The note and the log name the reason, never the command. Never raises."""
+    try:
+        log(f"{tid}: gate command not stored ({reason}); held")
+        why = f"Gate command not stored ({reason})."
+        try:
+            notes_append(
+                db, tid, f"{why} Set it with: bd update {tid} --set-metadata test=<command>"
+            )
+        except Exception as e:  # noqa: BLE001 - the label still holds the ticket
+            log(f"{tid}: gate-command note not written: {one_line(str(e), 100)}")
+        hold_human(db, tid, why)
+    except Exception as e:  # noqa: BLE001 - a hold never stops the loop
+        log(f"{tid}: hold for missing gate command failed: {one_line(str(e), 100)}")
 
 
 def needs_human(db, tid, why, title: str | None = None, *, log_why: str | None = None):

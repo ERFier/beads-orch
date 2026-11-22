@@ -422,7 +422,9 @@ def _write_test_commands(db, tid, res, accepted):
             else:
                 log(f"{tid}: test_commands ignored: {reason}")
         for x, cmd in write.items():
-            write_gate_command(db, x, cmd)
+            reason = write_gate_command(db, x, cmd)
+            if reason != "field":
+                _gitops.hold_without_gate(db, x, reason)
     except Exception as e:  # noqa: BLE001 - never stops the loop or fails the plan
         log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
 

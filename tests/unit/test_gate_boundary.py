@@ -331,10 +331,9 @@ def test_req694_tree_clean():
 # configured shell (`gate-shell` check). Neither runs a gate command or a gate stage.
 SHELL_NOT_A_GATE_COMMAND = {"services.gate", "app.doctor"}
 SHELL_OWNERS = {"adapters.gate", "adapters.gatebackends"}
-# ADR-0181: no module reads a gate command from a description. The one remaining
-# `.startswith("TEST:")` is pipeline.propose's refusal of a second TEST: line, which the write
-# ticket removes; it never reads the command.
-TEST_LINE_REMAINING_SITES = {"app.pipeline.propose"}
+# ADR-0181: no module reads a gate command from a description, so no module has a
+# `.startswith("TEST:")` site.
+TEST_LINE_REMAINING_SITES: set[str] = set()
 
 
 def _mentions_gate_shell(node: ast.AST) -> bool:
