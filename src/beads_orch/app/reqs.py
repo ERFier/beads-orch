@@ -65,7 +65,11 @@ def item_files(sec: Path) -> list[Path]:
     folder = folder_of(sec)
     if not folder.is_dir():
         return []
-    return sorted(p for p in folder.iterdir() if _FILE.fullmatch(p.name) and p.is_file())
+    return sorted(
+        p
+        for p in folder.iterdir()
+        if _FILE.fullmatch(p.name) and p.is_file() and not p.is_symlink()
+    )
 
 
 def read_items(sec: Path) -> tuple[dict[str, itemdocs.Item], list[str]]:
@@ -167,13 +171,22 @@ def split_files(sec: Path) -> dict[str, str]:
 
 
 def write_files(sec: Path, files: Mapping[str, str]) -> None:
-    """Write `files` (relative path -> text) below `sec`, refusing any path outside it."""
+    """Write `files` (relative path -> text) below `sec`, refusing any path outside it.
+
+    A path whose existing component below `sec` is a symlink is refused too (R-216), so a
+    committed link cannot redirect a write. Nothing is written when one path is refused.
+    """
     root = sec.resolve()
     targets: list[tuple[Path, str]] = []
     for name, text in files.items():
         target = (root / name).resolve()
         if root not in target.parents:
             raise ValueError(f"{name!r}: path outside {sec}")
+        cur = root
+        for part in Path(name).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"{name!r}: symlink below {sec}, not written")
         targets.append((target, text))
     for target, text in targets:
         target.parent.mkdir(parents=True, exist_ok=True)

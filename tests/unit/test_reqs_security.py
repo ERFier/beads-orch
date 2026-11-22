@@ -193,3 +193,45 @@ def test_req756_lookup_starts_no_subprocess(tmp_path, monkeypatch, capsys):
     assert run(sec, "show", id="REQ-1") == 0
     assert run(sec, "list") == 0
     assert "REQ-1" in capsys.readouterr().out
+
+
+def test_req757_symlinked_register_is_not_written_through(tmp_path, capsys):
+    sec = folder(tmp_path, [good(1)])
+    readme = sec / "requirements/README.md"
+    readme.unlink()
+    readme.symlink_to("../risk-register.md")
+    before = (sec / "risk-register.md").read_text()
+    assert run(sec, "index", write=True) == 1
+    assert "symlink" in capsys.readouterr().err
+    assert (sec / "risk-register.md").read_text() == before
+
+
+def test_req757_split_force_does_not_write_through_a_symlink(tmp_path, capsys):
+    sec = tmp_path / "sec"
+    (sec / "requirements").mkdir(parents=True)
+    (sec / "risk-register.md").write_text(RISKS)
+    (sec / "security-requirements.md").write_text(HEADS + INDEX_HEAD + "\n" + REQ_HEAD + ROW)
+    victim = sec / "victim.md"
+    victim.write_text("keep\n")
+    (sec / "requirements/REQ-49.md").symlink_to(victim)
+    before = snapshot(tmp_path)
+    assert run(sec, "split", force=True) == 1
+    assert "symlink" in capsys.readouterr().err
+    assert victim.read_text() == "keep\n"
+    assert snapshot(tmp_path) == before
+
+
+def test_req756_show_does_not_print_a_symlinked_file(tmp_path, capsys):
+    sec = folder(tmp_path, [good(1)])
+    (sec / "secret.md").write_text("TOP SECRET\n")
+    (sec / "requirements/REQ-2.md").symlink_to("../secret.md")
+    assert run(sec, "show", id="REQ-2") == 1
+    captured = capsys.readouterr()
+    assert "TOP SECRET" not in captured.out and "TOP SECRET" not in captured.err
+
+
+def test_req755_symlinked_item_file_is_not_read(tmp_path):
+    sec = folder(tmp_path, [good(1)])
+    (sec / "requirements/REQ-3.md").symlink_to(sec / "requirements/REQ-1.md")
+    items, _problems = reqs.read_items(sec)
+    assert "REQ-1.md" in items and "REQ-3.md" not in items

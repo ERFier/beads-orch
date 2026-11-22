@@ -7,7 +7,7 @@ Each security requirement `REQ-<n>` is one file below `<security_dir>/requiremen
 
 ## When it acts
 
-Only when you run `orch reqs`. It reads files, writes only below the repo's security directory, never commits and makes no `bd` call. A repo is in the folder layout when `requirements/README.md` exists; otherwise it keeps the single file `security-requirements.md`, which `show` and `list` still read.
+Only when you run `orch reqs`. It reads files, writes only below the repo's security directory, never commits and makes no `bd` call. `orch reqs` ignores symlinked requirement files and refuses to write through a symlink inside the security directory. A repo is in the folder layout when `requirements/README.md` exists; otherwise it keeps the single file `security-requirements.md`, which `show` and `list` still read.
 
 ## What you see
 
