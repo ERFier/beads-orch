@@ -136,13 +136,16 @@ def test_req273_gate_on_linux(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_req273_registry_is_empty_after_every_exit(tmp_path):
+    # entries another test of this worker left behind (a FakePopen that never unregisters)
+    # are not this test's concern: it proves that its own runs leave nothing
+    stale = dict(util._groups)
     sh([sys.executable, "-c", "pass"], cwd=str(tmp_path), group=True)
-    assert util._groups == {}
+    assert util._groups == stale
     with pytest.raises(subprocess.TimeoutExpired) as ei:
         sh([sys.executable, "-c", "import time; time.sleep(60)"], cwd=str(tmp_path),
            group=True, timeout=0.5)  # fmt: skip
     assert ei.value.cpu_s is None  # type: ignore[attr-defined]
-    assert util._groups == {}
+    assert util._groups == stale
 
     def interrupt(*a, **k):
         raise KeyboardInterrupt
@@ -155,7 +158,7 @@ def test_req273_registry_is_empty_after_every_exit(tmp_path):
                group=True)  # fmt: skip
     finally:
         util._reap = orig
-    assert util._groups == {}
+    assert util._groups == stale
 
 
 def _fake_proc(root, pid, pgrp, rss_pages, *, statm=True, stat=None):
@@ -277,6 +280,17 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_req273_pd6_kill_registered_only_touches_live_entries(tmp_path):
+    stale = dict(util._groups)  # leftovers of other tests in this worker (fake pids): not ours
+    with util._groups_lock:
+        util._groups.clear()
+    try:
+        _pd6(tmp_path)
+    finally:
+        with util._groups_lock:
+            util._groups.update(stale)
+
+
+def _pd6(tmp_path):
     assert util.kill_registered() == 0
     r = sh([sys.executable, "-c", "pass"], cwd=str(tmp_path), group=True)
     assert r.returncode == 0
