@@ -56,6 +56,17 @@ def _no_merge_head(ws):
     assert not list(root.rglob("MERGE_HEAD"))
 
 
+def _no_orch_merge_head(ws):
+    """No MERGE_HEAD in the main repo or a change sync worktree; member worktrees may keep one.
+
+    A member worktree may keep MERGE_HEAD because the conflict is left for its agent
+    (beads-orch-c3pex).
+    """
+    git = ws.root / REPO / ".git"
+    assert not (git / "MERGE_HEAD").exists()
+    assert not list((git / "worktrees").glob("_change-*/MERGE_HEAD"))
+
+
 def _no_change_worktrees(ws):
     assert not list(ws.root.rglob("_change-*"))
     assert "_change-" not in _git(ws, "worktree", "list", "--porcelain")
@@ -148,7 +159,7 @@ def test_req105_hold_clears_after_a_manual_merge_and_next_ticket_starts_from_it(
     assert _git(ws, "merge-base", "--is-ancestor", manual, BRANCH) == ""
     second_parent = _rev(ws, f"{BRANCH}^2")
     assert _git(ws, "merge-base", "--is-ancestor", manual, second_parent) == ""
-    _no_merge_head(ws)
+    _no_orch_merge_head(ws)
     _no_change_worktrees(ws)
 
 
@@ -260,6 +271,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(config.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     notes: list[tuple] = []
     labels: list[tuple] = []
+    import beads_orch.app.kinds.common  # noqa: F401  (import before needs_human is patched)
+
     monkeypatch.setattr(gitops, "needs_human", lambda *a: notes.append(a))
     monkeypatch.setattr(gitops, "label_rm", lambda *a: labels.append(("rm",) + a))
     monkeypatch.setattr(gitops, "label_add", lambda *a: labels.append(("add",) + a))
@@ -450,18 +463,17 @@ def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree
         return world.wt_root / "db" / "db-1.1", "feature/m"
 
     monkeypatch.setattr(gitops, "worktree", fake)
+    monkeypatch.setattr(gitops, "update_checkout", lambda path, ref: "")  # fake path, no checkout
     assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
     assert created == ["db-1.1"]
 
 
-def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monkeypatch):
+def test_req105_unit_busy_integration_branch_defers_the_dispatch(world, monkeypatch):
     from beads_orch.app import pool
 
     advance_base(world)
     created: list[str] = []
     logs: list[str] = []
-    monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
-    monkeypatch.setattr("beads_orch.adapters.git.ops.log", logs.append)
     monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
 
     def fake(db, i, st, base=None):
@@ -469,6 +481,7 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
         return world.wt_root / "db" / i["id"], "feature/m"
 
     monkeypatch.setattr(gitops, "worktree", fake)
+    monkeypatch.setattr(gitops, "update_checkout", lambda path, ref: "")
     p = pool.Pool()
     pool.install_pool(p)
     try:
@@ -477,24 +490,62 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
         record_before = deepcopy(world.state)
         with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
             assert owned
-            assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+            assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is None
             assert g(world.repo, "rev-parse", "feature/x") == branch_tip
             assert world.state == record_before
-            assert not any(
-                "orch: merge develop into feature/x" in line
-                for line in g(world.repo, "log", "--format=%s", "feature/x").splitlines()
-            )
-        assert logs == ["db-1.1: feature/x is merging; base merge left to its merges"]
-        assert created == ["feature/x"]
+        assert logs == ["db-1.1: feature/x is merging; dispatch deferred until the base is synced"]
+        assert created == []
 
         assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
-        assert created == ["feature/x", "feature/x"]
+        assert created == ["feature/x"]
         assert (
             g(world.repo, "rev-parse", "develop")
             in g(world.repo, "log", "--format=%H", "feature/x").splitlines()
         )
     finally:
         pool.uninstall_pool()
+
+
+def test_rerun_of_a_member_with_an_existing_worktree_syncs_the_moved_base(world):
+    """beads-orch-v09gp: the base moved after the member's worktree was made; a rerun brings
+    the new base commit into the integration branch and the member checkout."""
+    world.record["integration_branch"] = "feature/x"
+    path, _ = gitops.worktree("db", {"id": "db-1.1"}, world.state, base="feature/x")
+    assert path.exists()
+    advance_base(world)
+    new = g(world.repo, "rev-parse", "develop")
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
+    assert new in g(world.repo, "log", "--format=%H", "feature/x").splitlines()
+    assert (world.wt_root / "db" / "db-1.1" / "b.py").exists()
+    assert g(world.wt_root / "db" / "db-1.1", "merge-base", "--is-ancestor", new, "HEAD") == ""
+
+
+def test_rerun_of_a_member_whose_worktree_is_gone_but_branch_is_stale_gets_the_moved_base(world):
+    """beads-orch-v09gp: the member worktree was removed, its branch kept; the base moved."""
+    world.record["integration_branch"] = "feature/x"
+    path, br = gitops.worktree("db", {"id": "db-1.1"}, world.state, base="feature/x")
+    g(world.repo, "worktree", "remove", "--force", str(path))
+    assert not path.exists()
+    advance_base(world)
+    new = g(world.repo, "rev-parse", "develop")
+    got = gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state)
+    assert got is not None
+    assert g(got[0], "merge-base", "--is-ancestor", new, "HEAD") == ""
+    assert (got[0] / "b.py").exists()
+
+
+def test_rerun_of_a_member_with_a_dirty_worktree_is_deferred_and_keeps_its_work(world, monkeypatch):
+    world.record["integration_branch"] = "feature/x"
+    path, _ = gitops.worktree("db", {"id": "db-1.1"}, world.state, base="feature/x")
+    (path / "README.md").write_text("my work\n")
+    head = g(path, "rev-parse", "HEAD")
+    advance_base(world)
+    logs: list[str] = []
+    monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is None
+    assert (path / "README.md").read_text() == "my work\n"
+    assert g(path, "rev-parse", "HEAD") == head
+    assert any(str(path) in line and "rerun deferred" in line for line in logs)
 
 
 def test_req105_unit_hold_clears_once_base_is_an_ancestor(world, monkeypatch):
@@ -584,8 +635,8 @@ def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypa
     try:
         with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
             assert owned
-            assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is not None
-            # the skipped dispatch sync merged nothing untested into the integration branch
+            assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is None
+            # the deferred dispatch merged nothing untested into the integration branch
             assert g(world.repo, "rev-parse", "feature/x") == tip
         assert gitops.do_merge("db", "db-1.1", world.state, "feature/x")[0] is True
     finally:

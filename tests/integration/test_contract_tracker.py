@@ -17,6 +17,8 @@ from beads_orch.platform.config import C
 from beads_orch.ports.tracker import Issue, Tracker
 from tests.fakes.tracker import MemoryTracker
 
+pytestmark = pytest.mark.contract("tracker")
+
 
 @pytest.fixture(params=["beads", "memory"])
 def port(request, monkeypatch, tmp_path):

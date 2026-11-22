@@ -171,23 +171,25 @@ The bundled tester, worker, proposer and planner prompts SHALL say where a new t
 - **THEN** each contains the "Where tests go" block exactly once, the three blocks are identical, and each says that e2e is only for loop behaviour no lower tier can show
 
 ### Requirement: The suite can select affected tests for the integration gate
-With `--orch-affected`, the suite SHALL read the paths in the file named by `ORCH_GATE_CHANGED`. It SHALL select every test in any of these cases:
+With `--orch-affected`, the suite SHALL narrow only when `ORCH_GATE_SCOPE` is `attempt`, `integration` or `standalone`, reading the paths in the file named by `ORCH_GATE_CHANGED`. It SHALL select every test in any of these cases:
 - the variable is missing;
 - the file holds `*`;
-- a path lies outside `src/beads_orch/**/*.py`, `tests/{unit,integration,e2e}/**/*.py` and the documentation paths.
+- a path lies outside `src/beads_orch/**/*.py`, `tests/{unit,integration,e2e}/**/*.py` and the documentation paths;
+- a path is a contract module, `tests/components.py`, or a source module in no component.
 
 The documentation paths are `docs/**`, `openspec/**`, `changelog.d/**` and a `*.md` file at the repository root.
 
 Otherwise the suite SHALL select:
 - all unit tests;
 - the changed test files;
-- every integration or e2e module that directly imports a changed `beads_orch` module;
+- every integration or e2e module that directly imports any module of a component of a changed `beads_orch` module;
+- every test marked `contract` for such a component;
 - every integration or e2e module listed as a reader of a changed documentation path.
 
 A documentation path SHALL select no other test. Every integration or e2e module that locates the checkout from its own file SHALL be listed in the readers table with the documentation paths it reads, which may be none.
 
 #### Scenario: Source module changed
-- **WHEN** only `src/beads_orch/journal.py` changed, and `tests/integration/test_j.py` imports `beads_orch.journal` while `tests/integration/test_k.py` does not
+- **WHEN** only `src/beads_orch/platform/journal.py` changed, it is no contract module, `tests/integration/test_j.py` imports a module of its component while `tests/integration/test_k.py` imports none
 - **THEN** all unit tests and `test_j.py` are selected, and `test_k.py` is deselected
 
 #### Scenario: Shared test infrastructure changed
@@ -203,8 +205,8 @@ A documentation path SHALL select no other test. Every integration or e2e module
 - **THEN** all unit tests are selected and every integration and e2e test is deselected
 
 #### Scenario: Changelog fragment keeps its reader
-- **WHEN** the changed paths are `src/beads_orch/journal.py` and `changelog.d/+x.added.md`, and `tests/integration/test_extending.py` is listed as a reader of `changelog.d/`
-- **THEN** the importers of `beads_orch.journal` and `test_extending.py` are selected, and no other integration or e2e test is
+- **WHEN** the changed paths are `src/beads_orch/platform/journal.py` and `changelog.d/+x.added.md`, and `tests/integration/test_extending.py` is listed as a reader of `changelog.d/`
+- **THEN** the importers of the component of `beads_orch.platform.journal`, its marked contract tests and `test_extending.py` are selected, and no other integration or e2e test is
 
 #### Scenario: Prompts and other non-Python files under src are not documentation
 - **WHEN** `src/beads_orch/prompts/worker.md`, `orch.toml` or `tests/fakes/README.md` is among the changed paths
@@ -217,6 +219,18 @@ A documentation path SHALL select no other test. Every integration or e2e module
 #### Scenario: A module that reads the checkout is listed
 - **WHEN** an integration or e2e module uses `__file__` or imports `TESTS` from `tests.conftest` or `ROOT` from a test module, and it is not a key of the readers table, or a key of the table names no existing module
 - **THEN** a unit test fails and names the module
+
+#### Scenario: A contract module changed
+- **WHEN** a changed path is a contract module of a component, such as `src/beads_orch/ports/vcs.py`, or `tests/components.py`
+- **THEN** every test is selected
+
+#### Scenario: Full scope is never narrowed
+- **WHEN** `ORCH_GATE_SCOPE` is `full`, missing or any value other than `attempt`, `integration` and `standalone`, and the changed-paths file names one non-contract module
+- **THEN** every test is selected
+
+#### Scenario: Contract tests of the changed component
+- **WHEN** only a non-contract module of component `gate` changed and a unit or integration module carries `contract("gate")` without importing any module of `gate`
+- **THEN** that module is selected
 
 ### Requirement: The e2e template workspace is built once per session
 The e2e `workspace` fixture SHALL build its template workspace (git repos, fake `bd` database, `orch init`) at most once per test session per variant and give each test its own copy. A test SHALL NOT see changes another test made to its copy.
@@ -275,23 +289,23 @@ The finding text, the 20-id cap and the attempt count of a plan with tickets out
 - **THEN** it holds two of the five e2e tests that `change-ticket-tree` added, and `pytest --req-report` lists every REQ id it listed before
 
 ### Requirement: Requirement ids of tests resolve
-A unit test SHALL read `docs/security/security-requirements.md` and the test sources as text, in process, and SHALL fail naming the id when a `test_req<n>` or `req("REQ-n")` id has neither a REQ row nor a "Requirement index" line, when a `merged` line names a REQ without a row, or when a `spec` line names a capability without a spec file. It SHALL fail naming the file when another Markdown file of `docs/security/` holds a REQ row or index line.
+A unit test SHALL read the register `docs/security/requirements/README.md`, the requirement files and the test sources as text, in process, and SHALL fail naming the id when a `test_req<n>` or `req("REQ-n")` id has no register line, when a `merged` line names a REQ without a file, or when a `spec` line names a capability without a spec file. It SHALL fail naming the file when another Markdown file directly in `docs/security/` holds a REQ row or register line.
 
 #### Scenario: Test id without row or index line
-- **WHEN** a test named `test_req999_x` exists and REQ-999 has no row and no index line
+- **WHEN** a test named `test_req999_x` exists and REQ-999 has no register line
 - **THEN** the guard test fails and names REQ-999
 
 #### Scenario: Moved id
-- **WHEN** a row is replaced by a `spec` index line for an existing capability
+- **WHEN** a requirement file is replaced by a `spec` register line for an existing capability
 - **THEN** the guard test passes and the tests of that id keep their `req` marker
 
 #### Scenario: Index line to a missing target
-- **WHEN** an index line says `merged` into a REQ that has no row, or `spec` with a capability that has no spec file
-- **THEN** the guard test fails and names the index line's id
+- **WHEN** a register line says `merged` into a REQ that has no file, or `spec` with a capability that has no spec file
+- **THEN** the guard test fails and names the register line's id
 
 #### Scenario: Row outside the requirements file
-- **WHEN** `docs/security/threat-model.md` holds a line `| **REQ-999** | … |` or `| REQ-999 | spec | … |`
-- **THEN** the guard test fails and names `threat-model.md`
+- **WHEN** `docs/security/threat-model.md` or the stub `security-requirements.md` holds a line `| **REQ-999** | … |` or `| REQ-999 | spec | … |`
+- **THEN** the guard test fails and names that file
 
 ### Requirement: Helper processes are released by the test
 A helper process that a test races against, such as one holding a lock, a file or a port while the test starts `orch`, SHALL hold its state until the test releases it, for example by closing the helper's stdin. It SHALL NOT release it after a fixed time. The test SHALL release the helper after the checked command has returned, also when an assertion fails, and SHALL wait for the helper's exit within the suite's process deadline.
@@ -340,3 +354,14 @@ The proposal ticket's field and its `TEST:` line fallback SHALL be tested in pro
 #### Scenario: E2e count of the gate command field
 - **WHEN** `tests/e2e` is collected after this change
 - **THEN** it holds one of the seven e2e tests that `gate-command-field` added, and `pytest --req-report` lists every REQ id it listed before
+
+### Requirement: Contract tests are marked
+REQ-747: A test of either side of a component's contract SHALL carry the marker `contract(<name>)`, registered in `pyproject.toml`, with `<name>` a component of `tests/components.py`. The port contract tests `tests/integration/test_contract_gate.py`, `test_contract_tracker.py` and `test_contract_vcs.py` SHALL carry it. A unit test SHALL fail for an unknown name and name the test module.
+
+#### Scenario: Port contract tests are marked
+- **WHEN** the suite is collected
+- **THEN** every test of `tests/integration/test_contract_gate.py` carries `contract("gate")`, and the tracker and vcs contract tests carry the name of their port's component
+
+#### Scenario: Unknown component name
+- **WHEN** a test module sets `pytestmark = pytest.mark.contract("nowhere")`
+- **THEN** the marker check fails and names the module and `nowhere`

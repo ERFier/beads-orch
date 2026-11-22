@@ -85,6 +85,8 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
         e.filed.update(title=title, lbls=list(lbls))
         return e.adopt or f"epic.{8 + len(e.calls)}"
 
+    e.all_rows = []
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: e.all_rows)
     monkeypatch.setattr("beads_orch.app.specs.issue", issue)
     monkeypatch.setattr("beads_orch.adapters.specs.issue", issue)
     monkeypatch.setattr("beads_orch.app.specs.ensure_ticket", ensure)
@@ -152,6 +154,43 @@ def test_req706_first_round_filed(review):
         "status": "open",
         "rejected": 0,
     }
+
+
+@pytest.mark.req("REQ-705")
+def test_req705_review_scope_lists_replan_children(review):
+    e = review
+    e.all_rows = [
+        {
+            "id": "epic.1.4",
+            "title": "Child of epic.1",
+            "description": "Covers REQ-777.",
+            "labels": ["security-sensitive"],
+        },
+        {"id": "epic.7", "title": "Filed later", "description": "Covers REQ-779."},
+        {"id": "other.1", "title": "Elsewhere", "description": "REQ-888"},
+    ]
+    specs.sync_specs(e.s)
+    [(_k, _t, desc, *_rest)] = _created(e)
+    assert "epic.1.4 Child of epic.1" in desc and "REQ-777" in desc
+    assert "epic.7 Filed later" in desc and "REQ-779" in desc
+    assert "other.1" not in desc and "REQ-888" not in desc
+
+
+@pytest.mark.req("REQ-705")
+def test_req705_member_listing_fails_then_filed_complete(review, monkeypatch):
+    e = review
+    rows = [{"id": "epic.1.4", "title": "Child", "description": "REQ-777"}]
+
+    def boom(db):
+        raise RuntimeError("bd list failed")
+
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", boom)
+    specs.sync_specs(e.s)
+    assert _unit(e).node == "tickets" and _created(e) == []
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: rows)
+    specs.sync_specs(e.s)
+    [(_k, _t, desc, *_rest)] = _created(e)
+    assert "epic.1.4 Child" in desc and "REQ-777" in desc
 
 
 @pytest.mark.req("REQ-706")
@@ -797,6 +836,7 @@ def _scene705(monkeypatch, *, tickets, branch="feature/x", member_labels=("secur
         "epic": {"id": "epic", "labels": []},
         "m.1": {"id": "m.1", "labels": [*member_labels, "role:impl-simple"]},
         "solo": {"id": "solo", "labels": ["security-sensitive", "change:x", "role:impl-simple"]},
+        "m.1.4": {"id": "m.1.4", "labels": ["security-sensitive", "role:impl-simple"]},
     }
     rec = {
         "epic": "epic",
@@ -823,8 +863,19 @@ def _scene705(monkeypatch, *, tickets, branch="feature/x", member_labels=("secur
         ("solo", "feature/x", ("m.1",), False),  # standalone, label change:x does not count
         ("m.1", "", ("m.1",), False),  # repo without an integration branch
         ("epic", "feature/x", ("m.1",), False),  # the epic keeps the swap
+        ("m.1.4", "feature/x", ("m.1",), True),  # a replan child of a member
+        ("m.2.4", "feature/x", ("m.1",), False),  # a child of a non-member
+        ("epic.7", "feature/x", ("m.1",), True),  # filed later below the epic, not recorded
     ],
-    ids=["change-ticket", "standalone", "no-integration-branch", "epic"],
+    ids=[
+        "change-ticket",
+        "standalone",
+        "no-integration-branch",
+        "epic",
+        "replan-child",
+        "other",
+        "later-filed",
+    ],
 )
 def test_req705_change_review_due(monkeypatch, tid, branch, tickets, due):
     s = _scene705(monkeypatch, tickets=tickets, branch=branch)
@@ -865,8 +916,9 @@ def test_req705_late_ticket_after_the_change_review_keeps_the_swap(monkeypatch, 
         ("m.1", "feature/x", "review"),  # ticket of a reviewed change
         ("solo", "feature/x", "security-review"),  # standalone, label change:x does not count
         ("m.1", "", "security-review"),  # repo without integration branches
+        ("m.1.4", "feature/x", "review"),  # replan child of a member
     ],
-    ids=["change-ticket", "standalone", "no-integration-branch"],
+    ids=["change-ticket", "standalone", "no-integration-branch", "replan-child"],
 )
 def test_req705_review_role_of_a_security_sensitive_ticket(monkeypatch, tid, branch, expected):
     s = _scene705(monkeypatch, tickets=("m.1",), branch=branch)

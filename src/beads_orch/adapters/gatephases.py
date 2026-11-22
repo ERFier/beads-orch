@@ -76,6 +76,9 @@ class Reader:
 RERUN_BOUND_FLOOR_S = 60  # a rerun is never stopped for its estimate before this many seconds
 
 QUIET_CPU_PER_S = 0.01  # growth below 1 % of one CPU counts as no activity (ADR-0108 D7)
+# with no new output and no new phase line, growth below 25 % of one CPU is a hang too: a hung
+# xdist run still ticks at ~2 % per worker (ADR-0108 D7, beads-orch-tyxhq)
+QUIET_CPU_NO_PROGRESS_PER_S = 0.25
 
 
 class HangWatch:
@@ -91,8 +94,10 @@ class HangWatch:
         clock: Callable[[], float] = time.monotonic,
         *,
         rerun: bool = False,
+        progress: Callable[[], int] | None = None,
     ) -> None:
         self.rerun = rerun
+        self.progress = progress
         self.idle_s = idle_s
         self.factor = factor
         self.estimate = estimate
@@ -103,7 +108,7 @@ class HangWatch:
         self._off = idle_s <= 0
         self._prev: dict[int, float] | None = None
         self._total = 0.0
-        self._samples: list[tuple[float, float]] = []
+        self._samples: list[tuple[float, float, int]] = []
         self._quiet_since: float | None = None
         self._last: tuple[float, float] | None = None
 
@@ -147,16 +152,26 @@ class HangWatch:
         self._last = (now, self._total)
         stretch = 0 if self._quiet_since is None else int(now - self._quiet_since)
         self.idle_max_s = max(self.idle_max_s, stretch)
-        self._samples.append((now, self._total))
+        seen = 0
+        if self.progress is not None:
+            try:
+                seen = int(self.progress())
+            except Exception:  # noqa: BLE001 - a measurement never changes a result
+                self.progress = None
+        self._samples.append((now, self._total, seen))
         while len(self._samples) > 1 and self._samples[1][0] <= now - self.idle_s:
             self._samples.pop(0)
-        base_t, base_total = self._samples[0]
+        base_t, base_total, base_seen = self._samples[0]
         if base_t > now - self.idle_s:
             return
         ran = now - self.started
         if self.estimate and ran <= self.factor * self.estimate:
             return
-        if self._total - base_total < QUIET_CPU_PER_S * self.idle_s:
+        grown = self._total - base_total
+        no_output = self.progress is not None and seen == base_seen
+        if grown < QUIET_CPU_PER_S * self.idle_s or (
+            no_output and grown < QUIET_CPU_NO_PROGRESS_PER_S * self.idle_s
+        ):
             raise util.GateHung(
                 "gate", self.idle_s, idle_s=max(stretch, self.idle_s), after_s=int(ran)
             )

@@ -45,6 +45,7 @@ from ...store.state import (
 )
 from .. import (
     archreview,
+    basegate,
     pool,
     specs,
 )
@@ -307,10 +308,10 @@ def run(once=False, max_tickets=None):
             nonlocal release
             drain()
             if restarts:
-                release = _exec_restart(s, restarts.pop(0), release, lambda: stop_requested[0])
-                # the exec returned (stop or failure): recover every other collected restart too
-                recover_restarts(s, restarts, lambda: stop_requested[0])
+                first, rest = restarts[0], restarts[1:]
                 restarts.clear()
+                # the exec returned (stop or failure): `rest` shares its outcome (wo9pm.4)
+                release = _exec_restart(s, first, release, lambda: stop_requested[0], rest=rest)
 
         serial_waiting = [False]
 
@@ -471,6 +472,8 @@ def run(once=False, max_tickets=None):
                                     log(f"merge {db} -> {target}: queue job waits, {why}")
                             else:
                                 merge_refused.pop((db, target), None)
+                        if basegate.due_dbs():  # a job: a full gate must not stall the loop
+                            offer("merge", {"base-gate"}, lambda job, s=s: basegate.run_due(s))
                     pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     app_debt.run_pass(s)
                     archreview.file_reviews(s)
@@ -632,6 +635,8 @@ def run(once=False, max_tickets=None):
             abort_registered()
             jobs.stop(JOIN_S)
             s = load_state()
+            recover_restarts(s, restarts, lambda: True)
+            restarts.clear()
             for job in running:
                 if job.kind == "ticket" and job.db and job.tid:
                     set_status(job.db, job.tid, "open")

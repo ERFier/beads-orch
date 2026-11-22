@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
+from pathlib import Path
+
+import pytest
 
 from tests.e2e.test_openspec import CHANGE, add_change
 
@@ -32,10 +36,21 @@ RESOLVER = '[roles.merge-resolve]\nlevel = "repo"\nkind = "work"\ntool = "fake"\
 RESOLVER += 'prompt = "merge-resolver.md"\nreview_role = "review"\n'
 
 
-def _configure(ws, *, integration=True, approval=True, gate="true", resolver=False):
+def _configure(
+    ws,
+    *,
+    integration=True,
+    approval=True,
+    gate="true",
+    resolver=False,
+    record_checkout: Path | None = None,
+    record_merge_head: Path | None = None,
+):
     """integration_branches on, and the fake agent wrapped to save each prompt it receives.
     With resolver, a resolver role (reviewed by the fake code reviewer) is the repo's
-    integration_conflict_role."""
+    integration_conflict_role. With record_checkout, each agent start appends the agent's cwd
+    and whether landed.txt exists there to that file; record_merge_head does the same for
+    its cwd and MERGE_HEAD (or none)."""
     path = ws.sys / "orch.toml"
     text = path.read_text(encoding="utf-8")
     key = "integration_branches = true\n" if integration else ""
@@ -50,7 +65,18 @@ def _configure(ws, *, integration=True, approval=True, gate="true", resolver=Fal
     )
     prompts = ws.root / "prompts"
     prompts.mkdir(exist_ok=True)
-    script = f'printf %s "$1" > "{prompts}/$$.txt"; exec agent -p "$1"'
+    record = ""
+    if record_checkout is not None:
+        record = (
+            'printf \'%s %s\\n\' "$PWD" "$(test -f landed.txt && echo yes || echo no)" '
+            f">> {shlex.quote(str(record_checkout))}; "
+        )
+    if record_merge_head is not None:  # cwd and MERGE_HEAD (or none) of each agent start
+        record += (
+            'printf \'%s %s\\n\' "$PWD" "$(git rev-parse -q --verify MERGE_HEAD || echo none)" '
+            f">> {shlex.quote(str(record_merge_head))}; "
+        )
+    script = f'printf %s "$1" > "{prompts}/$$.txt"; {record}exec agent -p "$1"'
     for tool in ("fake", "qwen"):
         text = text.replace(
             f'[tools.{tool}]\ncmd = ["agent", "-p", "{{prompt}}"]',
@@ -572,3 +598,98 @@ def test_base_conflict_at_the_archive_files_the_merge_resolve_unit_and_waits(
     assert not _contains_develop(ws)
     assert "-add-json-export/proposal.md" not in _git(ws, "ls-tree", "-r", "--name-only", BRANCH)
     assert _rev(ws, BRANCH) == branch
+
+
+def test_rerun_of_a_member_with_a_kept_worktree_gets_the_moved_base(workspace, tmp_path):
+    """beads-orch-v09gp: a member whose gate failed keeps its worktree; when the base moved
+    before the rerun, the dispatcher syncs it into the integration branch and the agent's
+    checkout starts from it."""
+    ok = tmp_path / "gate-ok"
+    record = tmp_path / "checkouts.txt"
+    ws = workspace()
+    _configure(ws, gate=f"test -f {ok}", record_checkout=record)
+    _plan(ws)
+    member = "csaf-toolkit-001.2"
+    failed = ""
+    for _ in range(6):  # until the merge gate failed; the rerun starts in the same pass
+        failed = ws.orch("run", "--once", "--max", "1")
+        if "Reproduce with" in failed:
+            break
+    assert f"{member} (csaf-toolkit): starting" not in failed.split("Reproduce with")[0]
+    _land_on_develop(ws, "landed.txt")
+    assert not _contains_develop(ws)
+    assert [p for p in ws.root.parent.rglob(member) if (p / ".git").exists()]
+    start = f"{member} (csaf-toolkit): starting"
+    seen = False
+    for _ in range(6):  # the rerun of the member, whose worktree still exists
+        if start in ws.orch("run", "--once", "--max", "1"):
+            seen = True
+            break
+    if not seen:
+        pytest.fail("the member rerun was never dispatched")
+    assert _contains_develop(ws)
+    assert _git(ws, "show", f"{BRANCH}:landed.txt") == "landed"
+    lines = [
+        x for x in record.read_text(encoding="utf-8").splitlines() if x.split()[0].endswith(member)
+    ]
+    assert lines
+    assert lines[-1].endswith(" yes"), lines
+
+
+def _land_on_integration_once(ws, tmp_path, member, path):
+    """A FAKE_HOOK file: once, while `member`'s agent runs, the integration branch gets `path`
+    with other content than the member's (git plumbing on a temporary index)."""
+    marker = tmp_path / "landed-once"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import os, subprocess\n"
+        f"repo, ref, path = {str(ws.root / REPO)!r}, {BRANCH!r}, {path!r}\n"
+        f"marker = {str(marker)!r}\n"
+        f"if tid == {member!r} and not os.path.exists(marker):\n"
+        "    open(marker, 'w').close()\n"
+        "    env = {**os.environ, 'GIT_INDEX_FILE': repo + '/.git/orch-test-index',\n"
+        "           'GIT_AUTHOR_NAME': 'T', 'GIT_AUTHOR_EMAIL': 't@example.com',\n"
+        "           'GIT_COMMITTER_NAME': 'T', 'GIT_COMMITTER_EMAIL': 't@example.com'}\n"
+        "    def git(*a, **k):\n"
+        "        return subprocess.run(['git', *a], cwd=repo, check=True, text=True,\n"
+        "                              capture_output=True, env=env, **k).stdout.strip()\n"
+        "    git('read-tree', ref)\n"
+        "    blob = git('hash-object', '-w', '--stdin', input='integration\\n')\n"
+        "    git('update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + path)\n"
+        "    commit = git('commit-tree', git('write-tree'), '-p', ref, '-m', 'Integration side')\n"
+        "    git('update-ref', 'refs/heads/' + ref, commit)\n",
+        encoding="utf-8",
+    )
+    desc = ws.issues(REPO)[member]["description"]
+    ws.bd(REPO, "update", member, "--description", f"{desc}\nFAKE_HOOK: {hook}")
+
+
+def test_member_sent_back_for_an_integration_conflict_reruns_in_the_merge(workspace, tmp_path):
+    """beads-orch-c3pex.4: a member the merge service sent back for a conflict with its
+    integration branch is rerun with that merge in progress and the note in its prompt."""
+    heads = tmp_path / "merge-heads.txt"
+    ws = workspace()
+    _configure(ws, approval=False, record_merge_head=heads)
+    _plan(ws)
+    out = ""
+    while not _titled(ws, "Implement spec task"):  # the plan ticket creates the members
+        out += ws.orch("run", "--once", "--max", "1")
+    member = sorted(_titled(ws, "Implement spec task"))[0]
+    path = f"fake-change-{member}.txt"
+    _land_on_integration_once(ws, tmp_path, member, path)
+    start = f"{member} (csaf-toolkit): starting"
+    for _ in range(12):
+        out += ws.orch("run", "--once", "--max", "1")
+        if out.count(start) >= 2:
+            break
+    assert out.count(start) >= 2, out
+    assert "rerun deferred" not in out
+    findings = _state(ws)["tickets"][f"{REPO}:{member}"]["findings"] or ""
+    assert f"Merging {BRANCH} into" in findings
+    assert path in findings
+    lines = heads.read_text(encoding="utf-8").splitlines()
+    mine = [x.split()[1] for x in lines if x.split()[0].endswith(member)]
+    assert mine[-1] == _rev(ws, BRANCH), lines
+    note = f"A merge of `{BRANCH}` into your branch is in progress with conflicts in: {path}"
+    texts = [p.read_text(encoding="utf-8") for p in (ws.root / "prompts").glob("*.txt")]
+    assert any(note in t for t in texts)

@@ -18,6 +18,7 @@ from beads_orch.core.units import (
     UnitKind,
     UnitRef,
 )
+from beads_orch.platform.config import C
 
 DB = "repo"
 PATH = Path("/wt/t-2")
@@ -32,6 +33,7 @@ def _found(key, blocked=False):
 def stub(monkeypatch):
     """gitops lookups for a ticket `t-2`; `found` is the (key, record) of its change."""
     box = {"found": None, "mini": None, "decision": False}
+    monkeypatch.setattr(C, "repos", {DB: {"test_command": "pytest"}}, raising=False)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
@@ -287,3 +289,93 @@ def test_change_merge_holds_while_the_folder_is_unarchived_without_an_archive_ti
     found["id"] = None
     on_branch["rc"] = 1  # the folder is archived on the branch
     assert effects.check(spec) is None
+
+
+def _standalone(monkeypatch):
+    repo = {"test_command": "pytest", "standalone_test_command": "pytest --orch-affected"}
+    monkeypatch.setattr(C, "repos", {DB: repo}, raising=False)
+
+
+def test_req748_ticket_of_no_change_is_standalone(stub, monkeypatch):
+    _standalone(monkeypatch)
+    spec = app_merge.ticket_spec(DB, "t-2", {}, None, decided=None, approved=False)
+    assert (spec.kind, spec.gate_scope) == (MergeKind.TICKET_INTO_BASE, "standalone")
+
+
+def test_req748_unset_or_empty_key_keeps_full(stub, monkeypatch):
+    for repo in ({"test_command": "pytest"}, {"standalone_test_command": ""}):
+        monkeypatch.setattr(C, "repos", {DB: repo}, raising=False)
+        spec = app_merge.ticket_spec(DB, "t-2", {}, None, decided=None, approved=False)
+        assert (spec.kind, spec.gate_scope) == (MergeKind.TICKET_INTO_BASE, "full")
+
+
+def test_req748_member_of_a_change_stays_integration(stub, monkeypatch):
+    _standalone(monkeypatch)
+    stub["found"] = _found(f"{DB}:openspec/changes/x")
+    i = {"id": "t-2", "description": "scope: standalone", "labels": ["standalone"]}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: i)
+    spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/x", decided=None, approved=False)
+    assert spec.gate_scope == "integration"
+
+
+def test_req748_mini_change_stays_full(stub, monkeypatch):
+    _standalone(monkeypatch)
+    stub["mini"] = MiniChangeRecord(UnitRef(UnitKind.MINI_CHANGE, DB, "replan/x-7"), epic="x-7")
+    spec = app_merge.ticket_spec(DB, "x-7", {}, None, decided=None, approved=False)
+    assert (spec.kind, spec.gate_scope) == (MergeKind.MINI_CHANGE, "full")
+
+
+def test_req748_bug_batch_stays_full(main, monkeypatch):
+    _standalone(monkeypatch)
+    rec = _change(UnitKind.BUG_BATCH, "bug-batch/b", integration_branch="fix/bugs-b")
+    spec = app_merge.change_spec(DB, "e-2", {}, rec, decided=None, approved=False)
+    assert spec.gate_scope == "full"
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_change_merge_stays_full(main, monkeypatch):
+    _standalone(monkeypatch)
+    rec = _change(integration_branch="feature/c")
+    spec = app_merge.change_spec(DB, "e-1", {}, rec, decided=None, approved=False)
+    assert spec.kind == MergeKind.CHANGE_MERGE
+    assert spec.gate_scope == "full"
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_release_specs_keep_no_gate_scope(monkeypatch):
+    from beads_orch.app.pipeline import release
+
+    _standalone(monkeypatch)
+    monkeypatch.setattr(release, "_is_ancestor", lambda db, old, new: False)
+    for kind, source, target in (
+        (MergeKind.RELEASE_INTO_RELEASE_BRANCH, "chore/release-1.2.0", "main"),
+        (MergeKind.RELEASE_MERGE_BACK, "chore/release-1.2.0", "develop"),
+    ):
+        spec = app_merge.release_spec(_release_ctx(), {}, kind, source, target)
+        assert spec.gate_scope == "none"
+
+
+@pytest.mark.req("REQ-748")
+def test_req748_whitespace_only_standalone_command_is_unset(stub, monkeypatch):
+    for blank in (" ", "\t\n", "   "):
+        repo = {"test_command": "pytest", "standalone_test_command": blank}
+        monkeypatch.setattr(C, "repos", {DB: repo}, raising=False)
+        spec = app_merge.ticket_spec(DB, "t-2", {}, None, decided=None, approved=False)
+        assert spec.gate_scope == "full", repr(blank)
+
+
+@pytest.mark.req("REQ-748")
+@pytest.mark.parametrize(
+    "target",
+    ["feature/c", "develop"],
+)
+def test_req748_resolution_ticket_never_gets_standalone(stub, monkeypatch, target):
+    _standalone(monkeypatch)
+    spec = app_merge._ticket_spec(
+        DB, {}, target, "fix/t-2", None, f"{DB}:openspec/changes/c",
+        decided=None, approved=False, resolution=True,
+    )  # fmt: skip
+    if target == "feature/c":
+        assert spec.kind is MergeKind.RESOLUTION and spec.gate_scope == "integration"
+    else:
+        assert (spec.kind, spec.gate_scope) == (MergeKind.TICKET_INTO_BASE, "full")

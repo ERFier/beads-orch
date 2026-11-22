@@ -468,6 +468,9 @@ def test_queued_merge_of_a_label_only_member_goes_to_the_integration_branch(monk
 
 
 def test_undispatched_label_only_member_holds_completion_and_joins_the_review(monkeypatch):
+    from beads_orch.app import specs
+    from beads_orch.app.specs import changesecurity
+
     s = {
         "specs": {
             "db:openspec/changes/x": {
@@ -480,25 +483,29 @@ def test_undispatched_label_only_member_holds_completion_and_joins_the_review(mo
         },
         "tickets": {},
     }
-    row = {"id": "db-90", "labels": ["change:x"]}
+    row = {"id": "db-90", "title": "adopted by label", "labels": ["change:x"]}
     closed = {"t1"}
-    fired = []
-    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid in closed)
-    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda *a: [])
-    monkeypatch.setattr("beads_orch.app.specs.pool.slot0_leased", lambda: False)
+    filed: list[str] = []
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid in closed)
+    monkeypatch.setattr(specs, "_late_children", lambda *a: [])
+    monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
+    monkeypatch.setattr(specs, "_security_role", lambda: "security-review")
+    monkeypatch.setattr(specs, "all_issues", lambda db: [])
+    monkeypatch.setattr(specs, "_folder_texts", lambda *a: [])
+    monkeypatch.setattr(specs, "_archive_priority", lambda *a: 2)
+    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "title": f"title of {tid}"})
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [row])
     monkeypatch.setattr(gitops, "finish_closed_replans", lambda *a: None)
-    monkeypatch.setattr(
-        "beads_orch.app.specs.changeflow.fire",
-        lambda s, ref, ev, flags=(): fired.append((ev, flags, dict(record(s_, KEY).tickets))),
-    )
-    s_ = s
-    from beads_orch.app import specs
+    monkeypatch.setattr(changesecurity, "keyed_row_ok", lambda *a, **k: True)
 
+    def ensure(repo, key, title, desc, *a, **k):
+        filed.append(desc)
+        return "rv-1"
+
+    monkeypatch.setattr(specs, "ensure_ticket", ensure)
     specs.sync_specs(s)
-    assert "db-90" in record(s).tickets and fired == []  # held while the member is open
+    assert "db-90" in record(s).tickets and filed == []  # held while the member is open
     closed.add("db-90")
     specs.sync_specs(s)
-    assert [f[0] for f in fired] == ["tickets-done"]
-    assert "db-90" in fired[0][2]
+    assert len(filed) == 1 and "db-90" in filed[0] and "t1" in filed[0]

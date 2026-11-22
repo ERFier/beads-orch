@@ -566,9 +566,12 @@ def _fake_run(monkeypatch, ticks):
 
     def reap(_run):
         left[0] -= 1
-        return 0.0 if left[0] <= 0 else -1.0
+        if left[0] <= 0:
+            util.unregister(_run)  # as the real _reap does: no registry leak into other tests
+            return 0.0
+        return -1.0
 
-    def drain(stream, buf):
+    def drain(stream, buf, count=None):
         buf.append("out")
 
     killed: list[object] = []
@@ -641,6 +644,72 @@ def test_group_scan_sums_cpu_of_the_group(tmp_path, monkeypatch):
     assert util.group_scan(10, tmp_path / "missing") is None
 
 
+def test_group_scan_skips_a_process_that_leaves_the_group_between_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+    d = tmp_path / "20"
+    d.mkdir()
+    stat = d / "stat"
+    stat.write_text("20 (a) S 1 10 1 0 0 0 0 0 0 0 1 1 0 0 20\n")
+    (d / "statm").write_text("10 5 0 0 0 0 0\n")
+    real = pathlib.Path.read_text
+
+    def read_text(self, *a, **kw):
+        out = real(self, *a, **kw)
+        if self.name == "statm":  # the child calls setsid() right after statm is read
+            stat.write_text("20 (a) S 1 20 20 0 0 0 0 0 0 0 1 1 0 0 20\n")
+        return out
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert util.group_scan(10, tmp_path) == (0, {})
+
+
+def _reused_pgid_root(tmp_path, pgid):
+    """A fake /proc where an unrelated 100-page process leads group `pgid`."""
+    d = tmp_path / str(pgid)
+    d.mkdir()
+    (d / "stat").write_text(f"{pgid} (new) S 1 {pgid} 1 0 0 0 0 0 0 0 1 1 0 0 20\n")
+    (d / "statm").write_text("100 100 0 0 0 0 0\n")
+    return tmp_path
+
+
+def test_sample_ignores_a_run_that_was_reaped_and_whose_pgid_was_reused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(util, "_sampler", SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+    run = util.register(SimpleNamespace(pid=4242), tmp_path)  # empty root: nothing in group
+    assert (run.latest, run.peak) == (0, 0)
+    util.unregister(run)  # as _reap does after wait4: the pgid is free
+    _reused_pgid_root(tmp_path, 4242)
+    run.sample()
+    assert (run.latest, run.peak) == (0, 0)
+
+
+def test_sampler_loop_skips_a_run_unregistered_after_the_list_copy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(util, "_sampler", SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+    run = util.register(SimpleNamespace(pid=4243), tmp_path)
+    _reused_pgid_root(tmp_path, 4243)
+
+    calls = []
+    real_sample = util._Run.sample
+
+    def sample(self):
+        util.unregister(self)  # the reap lands between the list copy and the sample
+        real_sample(self)
+        calls.append(self)
+        raise SystemExit
+
+    monkeypatch.setattr(util._Run, "sample", sample)
+    monkeypatch.setattr(util.time, "sleep", lambda _s: None)
+    with pytest.raises(SystemExit):
+        util._sample_loop()
+    assert calls == [run]
+    assert (run.latest, run.peak) == (0, 0)
+
+
 def test_sh_input_reaches_stdin_only_in_binary_mode(monkeypatch, tmp_path):
     seen = {}
 
@@ -653,3 +722,28 @@ def test_sh_input_reaches_stdin_only_in_binary_mode(monkeypatch, tmp_path):
     assert seen["input"] == b"abc\n"
     with pytest.raises(ValueError, match="input= needs binary=True"):
         util.git("cat-file", "--batch", cwd=tmp_path, input=b"abc\n")
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_drain_counts_output_before_eof():
+    import io
+    import threading
+    import time
+
+    r, w = os.pipe()
+    stream = io.TextIOWrapper(os.fdopen(r, "rb"), encoding="utf-8", errors="replace")
+    count = util.OutputCount()
+    buf: list[str] = []
+    t = threading.Thread(target=util._drain, args=(stream, buf, count), daemon=True)
+    t.start()
+    try:
+        os.write(w, b"hi\n")  # the writer stays open and silent
+        deadline = time.monotonic() + 10
+        while count.n == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert count.n == 3 and t.is_alive()
+        assert "".join(buf) == "hi\n"
+    finally:
+        os.close(w)
+        t.join(5)
+        stream.close()

@@ -3,7 +3,7 @@ Features: `questions`
 
 ## What it does
 
-An agent that cannot go on without a decision asks one question and stops. The ticket it blocks waits until the question is answered, by an answerer agent or by you.
+An agent that cannot go on without a decision asks one question and stops. The ticket it blocks is not started while the question is open. The question is answered by an answerer agent or by you.
 
 ## When it acts
 
@@ -13,6 +13,7 @@ When an agent runs `orch-agent ask`. A question addressed to a human goes first 
 
 - `orch questions` lists the open questions for a human.
 - An answer resolves the question and normally lets its ticket continue. When the answer adds dependencies, the ticket stays blocked until those tickets close.
+- If the question's own ticket is closed without an answer (for example merged or closed by hand), orch withdraws the question: it records the answer `withdrawn: its question ticket was closed without an answer`, and the blocked ticket continues. The log shows `<id> withdrawn: ...` once.
 - The same question on the same ticket is not filed twice.
 
 ## What you can decide

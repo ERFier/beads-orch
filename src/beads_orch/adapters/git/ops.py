@@ -101,6 +101,40 @@ def merge_base_into(
     return "conflict", paths
 
 
+def update_checkout(path: str | Path, ref: str) -> str:
+    """Bring the existing checkout at `path` up to `ref`, without removing anything.
+
+    Returns "" when the checkout is current: `ref` is an ancestor of HEAD, or `merge_base_into`
+    merged `ref` (a fast-forward when HEAD has no own commits, a merge commit otherwise).
+    Otherwise returns a one-line reason and leaves the checkout as it was:
+    "<ref> does not exist", "no HEAD", "dirty: <up to 5 paths>" (tracked changes),
+    "conflict: <up to 5 paths>" (merge aborted, unmerged paths exist), "merge refused: ..."
+    (git refused the merge without a conflict, e.g. an untracked file would be overwritten),
+    "git merge-base failed: <stderr>", or the text of an OSError/SubprocessError. Never raises
+    for a git failure. Never removes a worktree or a branch, never resets or cleans; the merge
+    runs through `merge_base_into` (hooks and rerere off)."""
+    try:
+        if git("rev-parse", "--verify", "--quiet", ref, cwd=path, check=False).returncode:
+            return f"{one_line(ref)} does not exist"
+        if git("rev-parse", "--verify", "--quiet", "HEAD", cwd=path, check=False).returncode:
+            return "no HEAD"
+        anc = git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False)
+        if anc.returncode == 0:
+            return ""
+        if anc.returncode != 1:
+            return f"git merge-base failed: {one_line(anc.stderr)}"
+        state, paths = merge_base_into(path, ref)
+        if state == "merged":
+            return ""
+        if state == "dirty":
+            return "dirty: " + ", ".join(one_line(p) for p in paths[:5])
+        if not paths:
+            return "merge refused: git created no merge (e.g. an untracked file is in the way)"
+        return "conflict: " + ", ".join(one_line(p) for p in paths[:5])
+    except (OSError, subprocess.SubprocessError) as exc:
+        return one_line(exc) or type(exc).__name__
+
+
 def sync_with_base(
     db: str, path: str, *, base: str | None = None, leave_conflict: bool = False
 ) -> bool | str:

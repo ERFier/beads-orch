@@ -132,3 +132,15 @@ def test_open_recorded_or_prefix_member_of_finished_change_is_held(env, how):
     ok, _why, kind = gitops.do_merge("db", "db-5", s)
     assert (ok, kind) == (False, "change")
     assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []
+
+
+@pytest.mark.parametrize("lbls", [[], ["role:work"]])
+def test_recorded_member_of_finished_change_without_parent_or_change_label_is_held(env, lbls):
+    s = state(done=True, tickets={"db-5": []})
+    env.rows["db-5"] = row(parent=None, labels=lbls)
+    for _ in range(2):
+        assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is not None
+        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
+    ok, _why, kind = gitops.do_merge("db", "db-5", s)
+    assert (ok, kind) == (False, "change")
+    assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []

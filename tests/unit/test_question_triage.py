@@ -9,7 +9,7 @@ import pytest
 
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import questions as app_questions
-from beads_orch.app.loop import housekeeping
+from beads_orch.app.loop import housekeeping, order
 from beads_orch.platform import util
 from beads_orch.platform.config import C
 from beads_orch.store import state as S
@@ -679,3 +679,145 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     assert made[-1][1] == ["question", "role:answer-opus"]
     assert f"t-1: too many, triaged to answer-opus as q{len(made)}" in logs
     assert kinds.triage_stop(*stop) is False
+
+
+def test_unanswered_question_keeps_asker_from_dispatch(qs, monkeypatch):
+    _q("q1", "Waiting?")
+    monkeypatch.setattr(C, "roles", {"implementer": {"kind": "work"}}, raising=False)
+    rows = [{"id": "t-1", "status": "open", "labels": ["role:implementer"], "issue_type": "task"}]
+    skipped: list[tuple[str, str, str]] = []
+    result = order.dispatchable(
+        "r", rows, frozenset(), None, None, list, quiet=True, skipped=skipped
+    )
+    assert result == []
+    assert skipped == [("t-1", "question", "waiting for an answer")]
+    # answered: the ticket is no longer held back for a question
+    _q("q1", "Waiting?", answer="A) yes")
+    skipped.clear()
+    order.dispatchable("r", rows, frozenset(), None, None, list, quiet=True, skipped=skipped)
+    assert all(reason != "question" for _, reason, _ in skipped)
+
+
+def test_question_closed_without_answer_is_withdrawn_once(qs, monkeypatch):
+    """A question whose ticket closed unanswered is withdrawn, not left for the asker to hit."""
+    _, logs = qs
+    status = {"q1": "closed", "q2": "open"}
+    monkeypatch.setattr(housekeeping, "issue", lambda db, tid: {"id": tid, "status": status[tid]})
+    _q("q1", "Closed?")
+    _q("q2", "Still open?")
+    for _ in range(2):
+        housekeeping.notify_human_tasks({"notified": []}, {})
+    got = {q["id"]: q for q in _all()}
+    assert got["q1"]["answer"].startswith("withdrawn:") and got["q1"]["answered_by"] == "orch"
+    assert not got["q2"].get("answer")
+    assert got["q1"]["mirror_settled"] is True  # no mirror: settled at once
+    assert not got["q2"].get("mirror_settled")
+    assert [ln for ln in logs if "q1 withdrawn" in ln] == [
+        "q1 withdrawn: its question ticket was closed without an answer"
+    ]
+    assert app_questions.router().open_for("r", "t-1")[0].id == "q2"
+
+
+def test_question_unanswered_keeps_asker_from_dispatch_even_if_withdrawal_fails(qs, monkeypatch):
+    """A failing lookup of the closed question ticket must not let the asker start again."""
+    from beads_orch.app.loop import order
+
+    def boom(db, tid):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(housekeeping, "issue", boom)
+    _q("q1", "Closed?")
+    housekeeping.notify_human_tasks({"notified": []}, {})
+    assert not _all()[0].get("answer")
+    monkeypatch.setattr(C, "roles", {"implementer": {"kind": "work"}}, raising=False)
+    skipped: list = []
+    row = {"id": "t-1", "status": "open", "labels": ["role:implementer"], "issue_type": "task"}
+    cands = order.dispatchable(
+        "r", [row], frozenset(), None, None, list, quiet=True, skipped=skipped
+    )
+    assert cands == [] and skipped == [("t-1", "question", "waiting for an answer")]
+
+
+def _mirrored_withdrawal(monkeypatch, close_fails_first, mode="close"):
+    """A closed unanswered question with a mirror; returns the lookup/close counters."""
+    from beads_orch.app import questions as aq
+
+    n = {"issue": 0, "get": 0, "close": 0, "failed": 0}
+
+    def issue(db, tid):
+        n["issue"] += 1
+        # "reopen": the question ticket is open again once the first pass is over
+        return {"id": tid, "status": "open" if mode == "reopen" and n["get"] else "closed"}
+
+    class Tracker:
+        def get(self, tid):
+            n["get"] += 1
+            if mode == "missing" and n["get"] == 1:  # transient: the mirror cannot be read
+                return None
+            return {"id": tid, "status": "open" if n["close"] == 0 else "closed"}
+
+        def close(self, tid, reason):
+            if (close_fails_first or mode == "reopen") and n["failed"] == 0:
+                n["failed"] += 1
+                raise RuntimeError("bd down")
+            n["close"] += 1
+
+    monkeypatch.setattr(housekeeping, "issue", issue)
+    tracker = Tracker()
+    router = aq.router()
+    monkeypatch.setattr(router, "_trackers", lambda db: tracker)
+    monkeypatch.setattr(aq, "router", lambda: router)
+    _q("q1", "Closed?", mirror={"db": "r", "id": "m1"})
+    return n
+
+
+@pytest.mark.parametrize(
+    ("close_fails_first", "mode"),
+    [(False, "close"), (True, "close"), (False, "missing"), (False, "reopen")],
+)
+def test_withdrawn_question_mirror_settled_needs_no_more_lookups(
+    qs, monkeypatch, close_fails_first, mode
+):
+    """A failed or unreadable mirror close is retried (even if the ticket reopened), then settled."""
+    n = _mirrored_withdrawal(monkeypatch, close_fails_first, mode)
+    housekeeping.notify_human_tasks({"notified": []}, {})
+    if close_fails_first or mode != "close":  # marker stays unset: retried next pass
+        assert n["close"] == 0 and not _all()[0].get("mirror_settled")
+        housekeeping.notify_human_tasks({"notified": []}, {})
+    assert n["close"] == 1 and _all()[0]["mirror_settled"] is True
+    before = dict(n)
+    for _ in range(2):
+        housekeeping.notify_human_tasks({"notified": []}, {})
+    assert n == before
+
+
+@pytest.mark.parametrize("case", ["extra", "real_answer"])
+def test_withdraw_settlement_keeps_concurrent_record_changes(qs, monkeypatch, case):
+    """A change written to the record while the mirror closes survives the settlement."""
+    from beads_orch.app import questions as aq
+
+    monkeypatch.setattr(housekeeping, "issue", lambda db, tid: {"id": tid, "status": "closed"})
+
+    def concurrent(cur):
+        if case == "extra":
+            return cur.evolve(extra={**cur.extra, "note": "kept"})
+        return cur.evolve(answer="B) real", answered_by="human")
+
+    class Tracker:
+        def get(self, tid):
+            return {"id": tid, "status": "open"}
+
+        def close(self, tid, reason):
+            FileQuestions().update("r", "q1", concurrent)
+
+    router = aq.router()
+    monkeypatch.setattr(router, "_trackers", lambda db: Tracker())
+    monkeypatch.setattr(aq, "router", lambda: router)
+    _q("q1", "Closed?", mirror={"db": "r", "id": "m1"})
+    housekeeping.notify_human_tasks({"notified": []}, {})
+    got = _all()[0]
+    if case == "extra":
+        assert got["note"] == "kept" and got["mirror_settled"] is True
+    else:
+        assert got["answer"] == "B) real" and got["answered_by"] == "human"
+        assert "mirror_settled" not in got

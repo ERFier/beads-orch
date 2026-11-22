@@ -49,7 +49,9 @@ def test_scope_is_cut(jd):
 
 
 def test_scopes_reexported():
-    assert gitops.SCOPES is journal.SCOPES == ("attempt", "integration", "full")
+    assert gitops.SCOPES is journal.SCOPES == (
+        "attempt", "integration", "standalone", "full",
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -60,6 +62,8 @@ def test_scopes_reexported():
         ({"scope": 3, "stage": "attempt"}, "attempt"),
         ({"stage": "release"}, "full"),
         ({"stage": "merge"}, "full"),
+        ({"stage": "base"}, "full"),
+        ({"stage": "base", "scope": "standalone"}, "standalone"),
         ({"stage": "rerun", "rerun_of": "attempt"}, "attempt"),
         ({"stage": "rerun", "rerun_of": "merge"}, "full"),
         ({"stage": "rerun"}, "full"),

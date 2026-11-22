@@ -248,6 +248,65 @@ def test_ensure_base_uses_branch_not_tag(repo):
     assert not is_ancestor(repo, "refs/tags/develop")
 
 
+def head(repo: Path) -> str:
+    return g(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_update_checkout_already_current(repo):
+    commit(repo, "own.txt", "own\n", "own")
+    before = head(repo)
+    assert ops.update_checkout(repo, "develop") == ""
+    assert head(repo) == before
+
+
+def test_update_checkout_fast_forwards_without_own_commits(repo):
+    advance_develop(repo, "b.txt", "b\n")
+    assert ops.update_checkout(repo, "develop") == ""
+    assert head(repo) == g(repo, "rev-parse", "develop").stdout.strip()
+    assert len(parents(repo)) == 1
+
+
+def test_update_checkout_merges_with_own_commit(repo):
+    commit(repo, "own.txt", "own\n", "own")
+    advance_develop(repo, "b.txt", "b\n")
+    assert ops.update_checkout(repo, "develop") == ""
+    assert is_ancestor(repo, "develop")
+    assert len(parents(repo)) == 2
+
+
+def test_update_checkout_dirty_tracked_file_changes_nothing(repo):
+    advance_develop(repo, "b.txt", "b\n")
+    (repo / "README.md").write_text("local edit\n")
+    before = head(repo)
+    reason = ops.update_checkout(repo, "develop")
+    assert reason.startswith("dirty: ") and "README.md" in reason
+    assert head(repo) == before
+    assert (repo / "README.md").read_text() == "local edit\n"
+
+
+def test_update_checkout_conflict_aborts_and_keeps_head(repo):
+    conflict_setup(repo)
+    before = head(repo)
+    reason = ops.update_checkout(repo, "develop")
+    assert reason.startswith("conflict: ") and "README.md" in reason
+    assert not has_merge_head(repo)
+    assert head(repo) == before
+
+
+def test_update_checkout_keeps_untracked_file_the_ref_adds(repo):
+    advance_develop(repo, "b.txt", "develop\n")
+    (repo / "b.txt").write_text("mine\n")
+    before = head(repo)
+    assert ops.update_checkout(repo, "develop").startswith("merge refused")
+    assert (repo / "b.txt").read_text() == "mine\n"
+    assert head(repo) == before
+    assert not has_merge_head(repo)
+
+
+def test_update_checkout_missing_ref(repo):
+    assert ops.update_checkout(repo, "no-such-ref") == "no-such-ref does not exist"
+
+
 def start_conflict(repo: Path) -> None:
     conflict_setup(repo)
     assert ops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"

@@ -140,7 +140,7 @@ def run_answer(env, monkeypatch):
 
     monkeypatch.setattr(QuestionRouter, "answer", record)
 
-    def run(tid, res, db=DB, stop=None):
+    def run(tid, res, db=DB, stop=None, ans="ans-1"):
         q = QuestionRecord(db=db, id="q-1", blocks=tid, question="?", stop=stop)
         monkeypatch.setattr(
             "beads_orch.app.kinds.answer.question_repo",
@@ -162,7 +162,7 @@ def run_answer(env, monkeypatch):
             "beads_orch.app.kinds.summary.run_agent", lambda *a, **k: (True, res, {})
         )
         s = {"index": {}, "tickets": {}, "reviews": {}}
-        kinds_answer.process_answer(db, {"id": "ans-1"}, "answerer", {"kind": "answer"}, s)
+        kinds_answer.process_answer(db, {"id": ans}, "answerer", {"kind": "answer"}, s)
         return s, q, recorded, labels
 
     return run
@@ -269,14 +269,15 @@ def test_escalate_ignores_depends_on(env, run_answer, stop):
     other = _create(ws, "Other", "-l", "change:x")
     ws.bdlog.unlink(missing_ok=True)
     res = {"status": "done", "escalate": True, "reason": "human", "depends_on": [other]}
-    s, _q, recorded, labels = run_answer(tid, res, stop=stop)
+    ans = _create(ws, "Answer", "-l", "role:answerer")
+    s, _q, recorded, labels = run_answer(tid, res, stop=stop, ans=ans)
     assert dep_adds(ws) == []
     assert ws.issues(DB)[tid]["deps"] == []
     assert s["tickets"].get(f"{DB}:{tid}", {}).get("history", []) == []
     if stop:
         assert recorded == ["escalated to the human: human"]
     else:
-        assert ("add", DB, "ans-1", "answer:human") in labels
+        assert ("add", DB, ans, "answer:human") in labels
         assert recorded == []
 
 

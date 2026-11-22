@@ -55,6 +55,7 @@ from ..adapters.git.ops import (
     remove_worktree,
     replanned_refs,
     throwaway_clone,
+    update_checkout,
     wt_path,
 )
 from ..adapters.notify import event as notify_event
@@ -1143,22 +1144,29 @@ def hold_human(
     text: str | None = None,
     label: bool = True,
     subject: str | None = None,
+    log_why: str | None = None,
 ) -> None:
-    """The one way to hold a ticket for a human: label, notification and `needs_human` event."""
+    """The one way to hold a ticket for a human: label, notification and `needs_human` event.
+
+    `log_why`, when given, is the shortened text of the one-line log and of the notification; the
+    event keeps `why` in full.
+    """
     if label:
         label_add(db, tid, "needs-human")
     if text is None:
-        text = f"{ticket_text(db, tid, _title_of(db, tid))}: {core_approval.clean(why)}"
+        shown = why if log_why is None else log_why
+        text = f"{ticket_text(db, tid, _title_of(db, tid))}: {core_approval.clean(shown)}"
     notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
-    log(f"{tid}: needs human — {why}")
+    log(f"{tid}: needs human — {why if log_why is None else log_why}")
     emit("needs_human", db=db, tid=tid, why=why)
 
 
-def needs_human(db, tid, why, title: str | None = None):
+def needs_human(db, tid, why, title: str | None = None, *, log_why: str | None = None):
     text = None
     if title is not None:
-        text = f"{ticket_text(db, tid, title)}: {core_approval.clean(why)}"
-    hold_human(db, tid, why, text=text)
+        shown = why if log_why is None else log_why
+        text = f"{ticket_text(db, tid, title)}: {core_approval.clean(shown)}"
+    hold_human(db, tid, why, text=text, log_why=log_why)
 
 
 #: What the effect of a send-back edge needs: the issue row, the state, the finding, the path.
@@ -1460,6 +1468,17 @@ def _is_replan(rec: ChangeUnit) -> bool:
     return isinstance(rec, MiniChangeRecord) or getattr(rec, "format", None) == "replan"
 
 
+def is_member(rec: ChangeUnit, tid: str) -> bool:
+    """True when `tid` is a recorded ticket of `rec`, below its epic, or a sub-ticket of a member
+    (a replan creates `<member>.N`; a replanned bug-batch member keeps its id, ADR-0097 D7)."""
+    epic = rec.epic
+    members = rec.tickets
+    if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
+        return True
+    parts = tid.split(".")
+    return any(".".join(parts[:i]) in members for i in range(1, len(parts)))
+
+
 def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | None:
     """The open integration record that `tid` belongs to, else None.
 
@@ -1473,12 +1492,7 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | No
         if tid in rec.tickets:
             return rec
     for rec in open_recs:
-        epic = rec.epic
-        if epic and (root_of(tid) == epic or tid.startswith(epic + ".")):
-            return rec
-        # a sub-ticket of a member (a replanned bug-batch member keeps its id, ADR-0097 D7)
-        parts = tid.split(".")
-        if any(".".join(parts[:i]) in rec.tickets for i in range(1, len(parts))):
+        if is_member(rec, tid):
             return rec
     return None
 
@@ -1653,7 +1667,7 @@ def held_change(db: str, tid: str, s: dict, row: dict | None = None) -> ChangeUn
             row = issue(db, tid)
         except Exception:  # noqa: BLE001 - bd down: the recorded membership alone decides
             row = None
-    if isinstance(row, dict) and (row.get("parent") or labels(row)):
+    if isinstance(row, dict):
         rec, problem = adopt_member(db, row, s, hold=True)
         if problem is not None and rec is not None:
             return rec
@@ -1771,6 +1785,19 @@ def _held_problem(
     return rec, why
 
 
+def _finished_member(db: str, i: dict, s: dict, hold: bool) -> tuple[ChangeUnit | None, str | None]:
+    """An open ticket recorded in (or below a member of) a finished change, with no current
+    parent or label naming another change, is held like any ticket that change cannot take.
+    The change's epic and the tickets orch files for it are not members here."""
+    tid = i["id"]
+    if _orch_own(i, s):
+        return None, None
+    for r in change_repo(s).changes(db):
+        if r.integration and r.done and tid != r.epic and is_member(r, tid):
+            return _held_problem(db, i, s, hold, r, f"change {r.epic or r.key} is finished")
+    return None, None
+
+
 def adopt_member(
     db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True
 ) -> tuple[ChangeUnit | None, str | None]:
@@ -1785,11 +1812,14 @@ def adopt_member(
     it. `by_label` false ignores the label."""
     tid = i["id"]
     if i.get("parent") is None and not labels(i):
-        return change_of(db, tid, s), None
+        found = change_of(db, tid, s)
+        return (found, None) if found is not None else _finished_member(db, i, s, hold)
     recorded = change_of(db, tid, s, held=True)
     rec, problem = _target_change(db, i, s, by_label=by_label)
     if rec is None:
         if problem is None:
+            if recorded is None:
+                return _finished_member(db, i, s, hold)
             return recorded, None
         return _held_problem(db, i, s, hold, None, problem)
     if rec.done:  # an open recorded or prefix member of a finished change is held as well
@@ -1889,8 +1919,8 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
                 if not ok:
                     log(f"{tid}: {branch} is merging; base merge left to its merges")
                 return _worktree_of(s, db, i, branch)
-    if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
-        if not ensure_integration(db, found, s):
+    if found is not None and resolution_of(db, tid, s) is None:
+        if not wt_path(db, tid).exists() and not ensure_integration(db, found, s):
             return None
         found = _current(s, found)
         branch = ticket_base(db, i, s)
@@ -1898,7 +1928,20 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
             if ok and sync_integration(db, found, s)[0] in ("conflict", "retry"):
                 return None
         if not ok:
-            log(f"{tid}: {branch} is merging; base merge left to its merges")
+            log(f"{tid}: {branch} is merging; dispatch deferred until the base is synced")
+            return None
+        path, br = _worktree_of(s, db, i, branch)
+        why = update_checkout(path, f"refs/heads/{branch}")
+        if why.startswith("conflict:"):
+            # the conflict is the agent's to resolve: dispatch's sync_with_base leaves it in place
+            return path, br
+        if why:
+            log(
+                f"{tid}: rerun deferred, worktree {path} not updated from {branch} ({why}); "
+                "its work is kept: commit or discard it, or remove the worktree, then rerun"
+            )
+            return None
+        return path, br
     return _worktree_of(s, db, i, ticket_base(db, i, s))
 
 

@@ -1644,13 +1644,12 @@ def _kill_orch_after_bd(monkeypatch, tmp_path, text):
     wrapper.parent.mkdir()
     wrapper.write_text(
         f"#!{sys.executable}\n"
-        "import os, subprocess, sys\n"
+        "import os, subprocess, sys, ctypes, signal\n"
+        "if sys.platform == 'linux': ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PDEATHSIG: dies with orch\n"
         f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
         f"done = {str(tmp_path / 'killed')!r}\n"
         f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
-        "    open(done, 'w').close()\n"
-        "    os.kill(os.getppid(), 9)\n"
-        "    os._exit(r.returncode)  # no interpreter teardown: this process must end before orch is reaped\n"
+        "    open(done, 'w').close(); os.kill(os.getppid(), 9); os.kill(os.getpid(), 9)\n"
         "sys.exit(r.returncode)\n"
     )
     wrapper.chmod(0o755)
@@ -4074,7 +4073,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 58 (was 50): beads-orch-s624l.8, the merge transition saves each merged ticket's record
     # (REQ-585: history line and new version) via tickets.commit -> shared.write ->
     # beads.set_metadata, two bd show per ticket merge (4 merges)
-    assert names.count("show") <= 67, names.count("show")  # was 59: 6w797.4 fresh epilogue reads
+    assert names.count("show") <= 68, names.count("show")  # 68: +1 jekid.4.5
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row

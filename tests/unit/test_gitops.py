@@ -318,6 +318,14 @@ def tw(tmp_path, monkeypatch):
         out["synced"].append(rec.key)
         return out["sync_result"], []
 
+    out["update_why"] = ""
+    out["updated"] = []
+
+    def update(path, ref):
+        out["updated"].append(ref)
+        return out["update_why"]
+
+    monkeypatch.setattr(gitops, "update_checkout", update)
     monkeypatch.setattr(gitops, "ensure_integration", ensure)
     monkeypatch.setattr(gitops, "sync_integration", sync)
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
@@ -356,6 +364,44 @@ def test_ticket_worktree_existing_worktree_skips_ensure(tw, tmp_path):
     (tmp_path / "db" / "db-1.1").mkdir(parents=True)
     assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is not None
     assert tw["ensured"] == [] and tw["worktrees"] == ["feature/x"]
+    assert tw["synced"] == [TW_KEY] and tw["updated"] == ["refs/heads/feature/x"]
+
+
+def test_ticket_worktree_update_checkout_reason_defers_and_logs(tw, tmp_path, monkeypatch):
+    (tmp_path / "db" / "db-1.1").mkdir(parents=True)
+    tw["update_why"] = "dirty: f.py"
+    logs: list[str] = []
+    monkeypatch.setattr(gitops, "log", logs.append)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is None
+    assert len(logs) == 1 and "rerun deferred" in logs[0] and "dirty: f.py" in logs[0]
+    assert str(tmp_path) in logs[0] and "its work is kept" in logs[0]
+
+
+def test_ticket_worktree_update_checkout_conflict_returns_worktree_for_the_agent(
+    tw, tmp_path, monkeypatch
+):
+    # a member sent back for an integration-branch conflict: dispatch's sync_with_base
+    # (leave_conflict=True) puts the conflict in front of the agent, so no deferral here
+    (tmp_path / "db" / "db-1.1").mkdir(parents=True)
+    tw["update_why"] = "conflict: tests/unit/test_x.py"
+    logs: list[str] = []
+    monkeypatch.setattr(gitops, "log", logs.append)
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) == (tmp_path, "b")
+    assert logs == []
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_ticket_worktree_deferred_while_integration_branch_is_claimed(
+    tw, tmp_path, monkeypatch, exists
+):
+    if exists:
+        (tmp_path / "db" / "db-1.1").mkdir(parents=True)
+    logs: list[str] = []
+    monkeypatch.setattr(gitops, "log", logs.append)
+    monkeypatch.setattr(gitops.pool, "claim", lambda *a, **k: nullcontext(False))
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"]()) is None
+    assert tw["worktrees"] == [] and tw["synced"] == []
+    assert logs == ["db-1.1: feature/x is merging; dispatch deferred until the base is synced"]
 
 
 def test_ticket_worktree_without_change_uses_base(tw):

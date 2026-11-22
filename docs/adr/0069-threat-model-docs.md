@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidates `beads-orch-mynt`, `beads-orch-1nt1` · Spec `openspec/changes/threat-model-docs` · Amends ADR-0044 (the repo model in four files; REQ-91 and REQ-254 moved into specs) · Builds on ADR-0044 Decision 5 (functional rules go to OpenSpec specs), Decision 8 (requirement index; ids and test names stay) and Decision 11 (the unit guard), ADR-0051 (id allocation scans `security_dir`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0177](0177-security-docs-split.md) (D1, D4, D5).
+
 ## Context
 
 - **The threat model is one file that keeps growing.** After threat-model-scope (ADR-0044, archive `2026-10-26-threat-model-scope`), `docs/security/threat-model.md` was 1,218,242 bytes. Measured on `develop` at `c9c8abc` on 2026-10-29, it is 1,458,092 bytes and 5,554 lines: 240 KB more in three days. The parts are:

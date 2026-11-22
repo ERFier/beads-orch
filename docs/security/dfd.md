@@ -2146,3 +2146,87 @@ Trust-boundary crossings that matter:
 - **P129 → F600 and P131 (the token).** Resolved per use; `secrets.references` yields the token so `child_env_drop` removes its variable from the agent, gate and tool environments of the Secret-reference section (F501..F503).
 
 Data classes: the provider token is TLP:RED on F600, F605 and F609; the git credentials on F604. The pushed commits, the description and the request metadata take the repo's TLP (TLP:CLEAR for this public repo, TLP:AMBER for a private workspace); publishing them to the configured host is the purpose of the feature. Log lines and doctor lines are TLP:CLEAR here and TLP:AMBER in a private workspace.
+
+## Gate-selection surfaces (ADR-0175)
+
+### Data flow of the standalone scope, the attempt gate's changed-paths file and the base gate
+
+This section refines the [gate-scope surfaces](#gate-scope-surfaces-adr-0028); the elements P5, P6, P43, P92, P93, P97, P98, D2, D4, D7, D8, D18, D23, D32, D40, E1, E2 and E9 are the ones defined there and in the main diagram. New are the base gate job (P154), its worktree (D49) and the flows F611–F626.
+
+The operator (E2) sets `standalone_test_command` and `base_gate_every` in `orch.toml` (D7). Config load and reload (P98) validate both and hand them to the scope choice (P92) and the base gate job (P154) (F611). At a ticket merge P92 builds the scope from orch's merge spec only: kind `TICKET_INTO_BASE` and a non-empty `standalone_test_command` give `standalone`. It hands `run_gate` (P5) the scope, `standalone_test_command`, `changed_base = refs/heads/<base>` and the fingerprint with the suffix `standalone` (F612). After a passed standalone merge P92 counts it in `base_gate.<db>` in state (D4, F613); a full gate on the base tip (change merge, release, base gate) resets the count.
+
+Attempt gates now also get the changed-paths file: P5 calls `gate_files` (P93) with scope `attempt` and `changed_base = refs/heads/<ticket_base>` (the integration branch of a member, else the base branch) and no report directory (F626). P93 then runs the same argv-list `git diff` (F357–F359) and writes D40 (F360), `*` on a failure; P6 reads it as data (F364), and this repo's selector (P97) narrows the `attempt`, `integration` and `standalone` scopes by component, never `full`.
+
+When the count reaches `base_gate_every`, the loop's pass after the merge pass starts P154. It reads the count, the counted ticket ids and the commit of the last full gate from D4 (F614). It creates a worktree detached at `refs/heads/<base>` under orch's worktree root by `git worktree add --detach` as an argument list (E9, F615), which checks out the base tip (D18 → D49, F616). It asks P5 for one gate with scope `full`, `test_command`, `changed_base` = the recorded commit (else `*`), a report directory, stage `base` and ticket `base:<db>`, admitted like a merge gate (F617). P5 runs the gate shell (P6) on the base-tip code in D49 (F618) and journals the line through P43 into D23 (F369, F370). The outcome and output tail come back to P154 (F619). P154 resets the count and records the gated commit in D4 (F620). On a code failure or timeout it lists the repo's open issues with the label `base-gate` (D2, F621); if there is none, it creates one P1 `bug` by `bd create` as an argument list, the test ids from `gate_test_ids` and the counted ticket ids only inside an escaped JSON block (D2, F622). It logs every outcome and every exception (D32, F623) and removes the worktree in `finally` (E9, F615). Bug triage later hands the bug to an agent (E1, F624). Any agent with `bd` can create, edit or close issues labelled `base-gate` (F625).
+
+```mermaid
+flowchart LR
+  subgraph OPZ["Operator zone (trusted)"]
+    E2[/"E2 Operator: edits orch.toml"/]
+    E9[/"E9 git (operator-installed; argv list, untrusted output)"/]
+    D7[("D7 orch.toml: standalone_test_command, base_gate_every, test_command")]
+    D4[("D4 state.json: gate_ok (fingerprint with scope suffix), base_gate.db: count, since, last full commit")]
+    D23[("D23 runs.jsonl: gate lines, scope standalone, stage base")]
+    D32[("D32 orch log: base gate lines")]
+    P98["P98 config load and reload: both keys checked"]
+    P92["P92 scope choice from orch's merge spec: integration / standalone / full; base_gate counter"]
+    P5["P5 app.gate composition: run_gate, classify_gate, gate_test_ids"]
+    P93["P93 gate_files / remove_gate_files (git diff argv, mkstemp)"]
+    P43["P43 journal.append_gate"]
+    P154["P154 app/basegate.py base gate job: trigger, detached worktree, bug filing (every exception caught)"]
+  end
+  subgraph REPOZ["Reviewed repo content (git; trusted as far as review goes)"]
+    D18[("D18 base branch ref refs/heads/base")]
+    D49[("D49 wt_root/db base-gate worktree: detached at the base tip, orch-owned, removed after the run")]
+  end
+  subgraph TMPZ["Gate temp dir (operator uid · 0600 · writable by the gate)"]
+    D40[("D40 orch-gate-changed-*: NUL-separated paths or *")]
+  end
+  subgraph GZ["Gate zone (untrusted command and code · operator rights)"]
+    P6["P6 gate shell process"]
+    P97["P97 tests/affected.py --orch-affected: by component, attempt / integration / standalone only"]
+    D8[("D8 attempt or merge worktree: agent-written code and tests")]
+  end
+  subgraph AOZ["Agent zone (untrusted)"]
+    E1[/"E1 Agent CLI: bug triage and fix agents; any agent with bd"/]
+    D2[("D2 Beads DB: base-gate bugs, tickets")]
+  end
+
+  E2 -->|"edits keys · CLEAR"| D7
+  D7 -->|"F611 standalone_test_command (str), base_gate_every (int ≥ 1) · validated, else ConfigError / old config kept"| P98
+  P98 -->|"F611 validated keys"| P92
+  P98 -->|"F611"| P154
+  P92 -->|"F612 scope standalone, standalone_test_command, refs/heads/base, fingerprint(+standalone)"| P5
+  P92 -->|"F613 count + 1, since += ticket id (orch's merge spec); reset on a full base gate"| D4
+  P5 -->|"F626 attempt: gate_files(scope attempt, refs/heads/ticket_base), no report dir"| P93
+  P93 -->|"F357 git diff --name-only -z ... base...HEAD -- · argv"| E9
+  P93 -->|"F360 names or *"| D40
+  D40 -->|"F364 read as data"| P6
+  P6 --- P97
+  D8 -->|"F364 sources, ast.parse only; tests/components.py"| P97
+  D4 -->|"F614 count, since, last full commit (orch-written)"| P154
+  P154 <-->|"F615 git worktree add --detach path refs/heads/base; rev-parse; worktree remove · argv"| E9
+  D18 -->|"F616 base tip checked out"| D49
+  P154 -->|"F617 gate: scope full, test_command, changed_base = recorded commit or *, stage base, ticket base:db"| P5
+  P5 <-->|"F618 argv [*gate_shell, script] in D49 · runs reviewed base code"| P6
+  P6 <-->|"F618"| D49
+  P5 -->|"F369 gate line stage base, scope full"| P43
+  P43 -->|"F370"| D23
+  P5 -->|"F619 outcome, output tail → gate_test_ids (≤ 10 checked ids) · untrusted"| P154
+  P154 -->|"F620 reset count and since, record gated commit"| D4
+  D2 -->|"F621 bd list: open issues labelled base-gate · argv"| P154
+  P154 -->|"F622 bd create title -t bug -p 1 -l base-gate -d fixed text + json.dumps block · argv · AMBER"| D2
+  P154 -->|"F623 started, filed, failed again; open bug id, env reason, exception (cut)"| D32
+  D2 -->|"F624 bug text (ids inside escaped JSON) · AMBER to the provider"| E1
+  E1 -. "F625 bd create / update / close with label base-gate · untrusted" .-> D2
+```
+
+Trust-boundary crossings that matter:
+
+- **F612 (state and merge spec → the merge gate's command).** The `standalone` scope comes only from orch's merge spec and the operator's key; ticket text, labels and agent output never choose it, and the fingerprint suffix keeps a standalone pass from standing in for a full gate (REQ-169 (a)–(e), R-130).
+- **F626 → F357 → F360 → F364 (agent-written tree → the attempt gate).** The attempt gate gets the same data file as merge gates: agent-chosen names cross into orch as git output and leave only as file bytes, never in the command string or an argv (REQ-170 (g)). Gate code may rewrite the file; that only narrows its own attempt gate, whose pass never stands in for a merge gate.
+- **D18 → F616 → D49 → F618 (reviewed base code → the gate zone).** The base gate runs code already on the base branch, the release gate's class, in a checkout orch creates and removes (ADR-0019); it moves no ref (REQ-169 (g)).
+- **F619 → F622 → F624 (gate output → Beads → an agent prompt).** Test ids from the output and ticket ids from state reach the bug only as checked ids inside escaped JSON, so no `TEST:` line or option forms (REQ-95 (k)). Prompt injection through test names is the accepted R-135 class.
+- **F625 → F621 (agent → the dedupe check).** An open decoy issue labelled `base-gate` suppresses a second bug; the log, the journal and the next full gates still show the failure (R-215 residual, accepted in the band).
+
+Data classes: test ids, ticket ids, commit ids and path names are project data, TLP:AMBER in a private workspace and TLP:CLEAR in this public repo. They stay local (D4, D23, D32, D40) except in the base-gate bug (D2), which reaches the Beads sync remote and the agent's provider like any ticket text (F622, F624). The gate environment is TLP:AMBER as before (F617, F618).
