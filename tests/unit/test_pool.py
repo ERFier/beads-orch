@@ -6,10 +6,12 @@ import contextlib
 import json
 import os
 import threading
+from dataclasses import replace
 
 import pytest
 
 from beads_orch.app import pool
+from beads_orch.core.admission import rule_work
 from beads_orch.platform import estimates, journal
 from beads_orch.platform import estimates as platform_estimates
 
@@ -107,6 +109,70 @@ def test_command_step_never_uses_the_gate_estimate(
         assert entered.wait(5), h.logs
         assert h.logs == []
         waits, _ = h.start(_need(cores=gate_need.cores), "B: gate with the gate estimate")
+        h.waiting()
+        assert not waits.is_set()
+
+
+def test_rule_work_key_is_bounded_and_covers_names_and_command():
+    long = tuple(f"documentation-rule-number-{n}-" + "x" * 40 for n in range(8))
+    key = rule_work("merge", long, "mkdocs build")
+    assert len(key) < 40 and key.startswith("merge:rule:")
+    assert key != rule_work("merge", long[:-1], "mkdocs build")  # every name counts
+    assert key != rule_work("merge", long, "pytest")  # the whole command counts
+    assert rule_work("merge", (), "pytest") == "merge"
+
+
+@pytest.mark.parametrize(
+    ("history", "light", "cores"),
+    [
+        ("own", True, 0.3125),  # small own history: light, no slot
+        ("heavy", False, 6.25),  # a rule that runs a test suite keeps its slot and its estimate
+        ("none", False, 6.25),  # no history: the full gate's need, a slot
+        ("docs-only", False, None),  # only rule history: a full gate borrows nothing from it
+    ],
+)
+def test_rule_gate_admission_uses_its_own_estimate(tmp_path, monkeypatch, history, light, cores):
+    """A gate keyed `merge:rule:<digest>` is admitted on its own history; without a small one it
+    is conservative; a full gate never inherits a rule gate's estimate (beads-orch-sm5bo)."""
+    work = rule_work("merge", ("docs", "web"), "mkdocs build")
+    full = _gate(stage="merge", peak_rss_mb=3000, cpu_s=40, duration_s=8)
+    small = _gate(stage="merge", rules=["docs"], admission=work, peak_rss_mb=100, cpu_s=2)
+    big = _gate(stage="merge", rules=["docs"], admission=work, peak_rss_mb=3000, cpu_s=40)
+    other_cmd = rule_work("merge", ("docs", "web"), "pytest")
+    stale = _gate(stage="merge", rules=["docs"], admission=other_cmd, peak_rss_mb=1, cpu_s=1)
+    for line in (small, big, stale):
+        line["duration_s"] = 8
+    lines = {
+        "own": [full, stale, small],
+        "heavy": [full, stale, big],
+        "none": [full, stale],
+        "docs-only": [stale],  # another command's rule history only
+    }[history]
+    path = _write(tmp_path, lines)
+    monkeypatch.setattr(pool, "_admission", object())
+    monkeypatch.setattr(journal, "path", lambda: path)
+    monkeypatch.setattr(pool, "_estimates", platform_estimates.Estimates(path))
+    need = pool.pool_need(work, "app", "", gate=True)
+    assert need.light is light
+    if history == "docs-only":  # nothing to borrow: no estimate at all, a slot
+        assert need.cores is None
+        assert pool.pool_need("merge", "app", "", gate=True).cores is None
+    else:
+        assert round(need.cores, 4) == cores
+        assert pool.pool_need("merge", "app", "", gate=True).cores == 6.25
+
+
+def test_light_gate_passes_while_full_gates_hold_the_slots(harness):
+    h = harness(cpu_target=90, gate_cpu_target=80, max_gates=2)
+    h.reading = pool.Readings(1800, 0, 0, 10)
+    light = replace(_need(cores=0.3), light=True)
+    with (
+        h.adm.admit(_need(cores=3.0), "A: merge gate"),
+        h.adm.admit(_need(cores=3.0), "B: merge gate"),
+    ):
+        entered, _ = h.start(light, "C: docs gate")
+        assert entered.wait(5), h.logs
+        waits, _ = h.start(_need(cores=3.0), "D: full gate")
         h.waiting()
         assert not waits.is_set()
 

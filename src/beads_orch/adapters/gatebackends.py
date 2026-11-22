@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from ..core.admission import rule_work
 from ..platform import hooks
 from ..platform.util import log
 
@@ -74,6 +75,7 @@ class Request:
     run_dir: str
     options: Mapping[str, Any]
     rerun_tests: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()  # the gate rules that chose the command (admission key)
 
 
 class Backend:
@@ -306,6 +308,7 @@ def run_local(
     gate_adapter.gate_hang.value = None
     gate_adapter.gate_profile.value = None
     gate_adapter.gate_started.value = None
+    gate_adapter.gate_admission.value = None
     run_dir = util.make_run_temp(gate_adapter.run_root(), "gate")
     status = ""
     reader: gatephases.Reader | None = None
@@ -481,6 +484,11 @@ def stage_fingerprints(db: str, stage: str, request: Request) -> list[str] | Non
     return parts
 
 
+def _effective(request: Request) -> str:
+    """The complete command a gate runs: the attempt check, then the selector."""
+    return f"{request.check} && {request.selector}" if request.check else request.selector
+
+
 def _run_once(
     db: str,
     name: str,
@@ -509,7 +517,7 @@ def _run_once(
             log(f"gate: backend {name} unavailable: {reason}")
         else:
             work = {"attempt": "attempt", "release": "release"}.get(request.stage, "merge")
-            stage = "rerun" if rerun else work
+            stage = "rerun" if rerun else rule_work(work, request.rules, _effective(request))
             admitted = stage if admit else ""  # no stage: no admission slot (orch gate run)
             if isinstance(backend, LocalBackend):
                 run = run_local(backend, request, db=db, stage=admitted, ticket=ticket)
@@ -530,6 +538,7 @@ def _run_once(
     peak_rss_mb, cpu_s, phases = gate_adapter.take_readings() if local else (None, None, None)
     workers, nice, cpus = gate_adapter.take_profile() if local else (None, 0, None)
     idle_max_s, hung = gate_adapter.take_hang() if local else (None, None)
+    admission = gate_adapter.take_admission() if local else None
     outcome = _outcome(result.status)
     if outcome != "timeout":
         hung = None
@@ -556,6 +565,7 @@ def _run_once(
                 gate_adapter.hang_dict(hung),
                 idle_max_s,
                 flaky_tests=tuple(request.rerun_tests) if rerun else (),
+                admission=admission,
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result

@@ -297,6 +297,9 @@ def append_gate(
     hang: dict | None = None,
     idle_max_s: int | None = None,
     flaky_tests: Sequence[str] = (),
+    admission: str | None = None,
+    est_mem_mb: float | None = None,
+    est_cores: float | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -327,6 +330,11 @@ def append_gate(
     }
     if rules is not None:
         line["rules"] = [_cut(n, _NAME) for n in rules]
+    if admission is not None:  # the key and the need the gate was admitted on (beads-orch-sm5bo)
+        line["admission"] = _cut(admission, _NAME)
+        for key, value in (("est_mem_mb", est_mem_mb), ("est_cores", est_cores)):
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                line[key] = round(value, 2)
     if flaky:
         ids = [
             _cut(t, _NAME)

@@ -12,9 +12,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..adapters import gate as gate_adapter
 from ..adapters import gatebackends
+from ..core.admission import RULE_MARK, ResourceLimits, ResourceNeed, is_rule_work
 from ..core.admission import Readings as CoreReadings
-from ..core.admission import ResourceLimits, ResourceNeed
 from ..platform import hooks, journal, util
 from ..platform.estimates import COMMAND_DEFAULT_CORES, COMMAND_DEFAULT_MB, COMMAND_STAGE, Estimates
 
@@ -337,6 +338,8 @@ SWAP_GROWTH_MB = 64
 
 
 Need = ResourceNeed
+LIGHT_CORES = 1.0  # a rule gate whose own history stays below both takes no `max_gates` slot
+LIGHT_MB = 512.0
 Readings = CoreReadings
 
 
@@ -857,7 +860,15 @@ def pool_need(
             act.nice or 0,
         )
     mem, cores, source = _estimates.estimate(work, db, tool, profile)
-    if gate and tool == "" and work == COMMAND_STAGE and (mem is None or cores is None):
+    light = False
+    if gate and tool == "" and is_rule_work(work):
+        if mem is None or cores is None:  # a rule gate with no history: the full gate's need
+            mem, cores, source = _estimates.estimate(
+                work.partition(RULE_MARK)[0], db, tool, profile
+            )
+        else:  # its own history: light only when that history is small
+            light = cores <= LIGHT_CORES and mem <= LIGHT_MB
+    elif gate and tool == "" and work == COMMAND_STAGE and (mem is None or cores is None):
         mem, cores = COMMAND_DEFAULT_MB, COMMAND_DEFAULT_CORES
     return Need(
         work=work,
@@ -869,15 +880,15 @@ def pool_need(
         source=source,
         expedited=expedited,
         ticket=ticket,
+        light=light,
     )
 
 
 def _gate_admission(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]:
     """The admission of one gate run: its pool need, expedited when an expedite mark covers it."""
-    return admit(
-        pool_need(stage, db, "", gate=True, ticket=ticket, expedited=gate_expedited(db, ticket)),
-        label=f"{ticket or db}: {stage} gate",
-    )
+    need = pool_need(stage, db, "", gate=True, ticket=ticket, expedited=gate_expedited(db, ticket))
+    gate_adapter.gate_admission.value = (stage, need.mem_mb, need.cores)  # for the journal line
+    return admit(need, label=f"{ticket or db}: {stage} gate")
 
 
 # The gate backends wait for this admission (adapters may not import app).

@@ -58,8 +58,8 @@ lines = 1816
 reason = "beads-orch-sm5bo.4 light check in _check_gate_rules (cannot move in this change); bdpnz.9 key checks; boundary-debt keys share size-debt validator; l5r2j.8 _check_path_debt; x7qd5.6 gate_trend_pct; reduce via size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
-lines = 1499
-reason = "recorded at ratchet start; raised by beads-orch-qhd0x (append_agent findings parameter) and beads-orch-x7qd5.5 (debt_windows, REQ-752, beside debt_window; it cannot leave the gate readers in this change)"
+lines = 1507
+reason = "recorded at ratchet start; raised by qhd0x (append_agent), x7qd5.5 (debt_windows) and beads-orch-sm5bo.5 (append_gate admission fields; the gate line writer cannot move in this change)"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1237
