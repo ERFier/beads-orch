@@ -297,7 +297,7 @@ def test_update_checkout_keeps_untracked_file_the_ref_adds(repo):
     advance_develop(repo, "b.txt", "develop\n")
     (repo / "b.txt").write_text("mine\n")
     before = head(repo)
-    assert ops.update_checkout(repo, "develop") != ""
+    assert ops.update_checkout(repo, "develop").startswith("merge refused")
     assert (repo / "b.txt").read_text() == "mine\n"
     assert head(repo) == before
     assert not has_merge_head(repo)

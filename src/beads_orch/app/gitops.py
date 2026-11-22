@@ -1701,6 +1701,9 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
             return None
         path, br = _worktree_of(s, db, i, branch)
         why = update_checkout(path, f"refs/heads/{branch}")
+        if why.startswith("conflict:"):
+            # the conflict is the agent's to resolve: dispatch's sync_with_base leaves it in place
+            return path, br
         if why:
             log(
                 f"{tid}: rerun deferred, worktree {path} not updated from {branch} ({why}); "
