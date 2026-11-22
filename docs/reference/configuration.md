@@ -138,6 +138,10 @@ key. `gate_trend_pct` has no effect without `gate_target_s`; `orch doctor` warns
 | `gate_trend_pct` | unset | Integer from 1 to 1000: files the candidate while the median is at most the target when it rises by more than this percentage over the window before it. Unset: the trend is off. |
 | `gate_debt_role` | `"test"` | Ignored since the debt framework (ADR-0166); `orch doctor` warns when it is set. |
 
+### `[[repos.<db>.gate_rules]]`
+
+The gate rules of one repo choose the gate command by the paths a gate's diff changes ([ADR-0061](../adr/0061-path-gates.md); full syntax in [Gate rules](../extending.md#gate-rules-reposdbgate_rules-adr-0061)). Each rule has `name`, `paths`, `command` and the optional `stages`. The optional `light` key (boolean, default `false`) declares that the rule runs no test suite, such as a linter or a docs build. A gate that only such rules choose, with no history of its own, is admitted at 256 MB and 0.5 core and takes no `max_gates` slot; otherwise it is admitted like a full gate. Set `light = true` only on a rule that runs no test suite, because it lowers the admission need. Admission is described in [Admission of rule gates](../extending.md#admission-of-rule-gates).
+
 ### `repos.<db>.size_budget` and `repos.<db>.size_debt_target`
 
 The size-debt detector of one repo ([ADR-0169](../adr/0169-size-debt.md), REQ-730). It is off unless
