@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -169,3 +170,48 @@ def test_req755_head_lines_are_not_rows() -> None:
     head = "\n".join(text.splitlines()[:-1]) + "\n"
     assert check_register(head, head) == []
     assert len(check_register(text, head)) == 1
+
+
+# The regex that parse_register used before REQ-755 (copied here as the reference).
+_OLD_REGISTER_ROW = re.compile(r"^\|\s*([A-Z]+-\d+)\s*\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|\s*$")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "| REQ-1 | security | [x](REQ-1.md) |",
+        "|   REQ-12   |  spec  |   a | b |   ",
+        "| REQ-3 | spec | x |\t",
+        " | REQ-4 | spec | x |",
+        "| REQ-5 | a | b | c |",
+        "| REQ-6 |  | x |",
+        "| REQ-7 | spec |",
+        "| req-8 | spec | x |",
+        "| REQ- 9 | spec | x |",
+        "|",
+        "||",
+        "| |",
+        "| REQ-10 | spec | x | |",
+        "| REQ-11 | |  |",
+        MOVED,
+        "",
+    ],
+)
+def test_req755_register_row_matches_old_pattern(line: str) -> None:
+    old = _OLD_REGISTER_ROW.match(line)
+    expected = [(old.group(1), old.group(2), old.group(3))] if old else []
+    assert parse_register(line) == expected
+
+
+def test_req755_whitespace_line_parses_in_linear_time() -> None:
+    spaces = " " * 100_000
+    cases = [
+        ("| REQ-1 | x | " + spaces + "x", []),
+        ("| REQ-1 |" + spaces + "|" + spaces + "x", []),
+    ]
+    for line, expected in cases:
+        start = time.perf_counter()
+        rows = parse_register(line)
+        elapsed = time.perf_counter() - start
+        assert rows == expected
+        assert elapsed < 1.0
