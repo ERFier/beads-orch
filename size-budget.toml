@@ -66,8 +66,8 @@ lines = 1237
 reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-pdej8 (machine=False switch for the agent channel, ADR-0045 D8, cannot move in this change); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/util.py"]
-lines = 1038
-reason = "raised by beads-orch-tyxhq: the chunked output drain and OutputCount for the hang watch belong with util.sh in this file and cannot move in this change; reduce through the size-debt candidate"
+lines = 1042
+reason = "raised by beads-orch-g2lcb.3: the stat re-read in group_scan (escaped child not counted) cannot move out of it in this change; earlier raise by beads-orch-tyxhq (output drain); reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
 lines = 4710
