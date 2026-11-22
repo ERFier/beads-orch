@@ -187,17 +187,33 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
     # child left the group and holds 150 MB -> ready; the test sampled the registered group
     # -> sampled; then the parent exits and the child is released (marker).
     ready, sampled, marker = tmp_path / "ready", tmp_path / "sampled", tmp_path / "go"
-    wait = "t0 = time.monotonic()\nwhile not os.path.exists({p!r}) and time.monotonic() - t0 < 60: time.sleep(0.02)\n"
+    # a wait that expires is a failure: it records "timeout" and exits non-zero
+    wait = (
+        "def wait(p):\n"
+        "    t0 = time.monotonic()\n"
+        "    while not os.path.exists(p):\n"
+        "        if time.monotonic() - t0 > 60:\n"
+        "            return False\n"
+        "        time.sleep(0.02)\n"
+        "    return True\n"
+    )
     child = (
-        "import os, time\n"
-        "os.setsid()\n"
+        "import os, time\n" + wait + "os.setsid()\n"
         "b = bytearray(150 * 1024 * 1024)\n"
         "for i in range(0, len(b), 4096): b[i] = 1\n"
-        f"open({str(ready)!r}, 'w').close()\n" + wait.format(p=str(marker))
+        f"open({str(ready)!r} + '.tmp', 'w').write(str(os.getpid()))\n"
+        f"os.rename({str(ready)!r} + '.tmp', {str(ready)!r})\n"
+        f"ok = wait({str(marker)!r})\n"
+        f"open({str(tmp_path / 'child.status')!r}, 'w').write('ok' if ok else 'timeout')\n"
+        "raise SystemExit(0 if ok else 3)\n"
     )
     parent = (
         "import subprocess, sys, os, time\n"
-        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n" + wait.format(p=str(sampled))
+        + wait
+        + f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        f"ok = wait({str(sampled)!r})\n"
+        f"open({str(tmp_path / 'parent.status')!r}, 'w').write('ok' if ok else 'timeout')\n"
+        "raise SystemExit(0 if ok else 4)\n"
     )
     seen: dict = {}
     before = set(util._groups)
@@ -216,8 +232,13 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
             else:
                 seen["error"] = f"not ready: child={ready.exists()} registered={len(runs)}"
                 return
+            child_pid = int(ready.read_text())
             for run in runs:
                 run.sample()
+            # parent and escaped child must still be alive after the sample, i.e. the
+            # sample saw a live escaped allocation, not an empty group
+            seen["child_alive"] = _pid_alive(child_pid) and not (tmp_path / "child.status").exists()
+            seen["parent_alive"] = not (tmp_path / "parent.status").exists()
             seen["groups"] = len(runs)
             seen["latest"] = [run.latest for run in runs]
         except BaseException as e:  # noqa: BLE001 - reported to the main thread
@@ -231,12 +252,23 @@ def test_req273_pd2_child_leaving_the_group_is_not_counted(tmp_path):
     t = threading.Thread(target=release, daemon=True)
     t.start()
     try:
-        r = sh([sys.executable, "-c", parent], cwd=str(tmp_path), group=True)
+        r = sh([sys.executable, "-c", parent], cwd=str(tmp_path), group=True, check=False)
     finally:
         marker.touch()
         t.join(timeout=90)
     assert not t.is_alive()
     assert "error" not in seen, seen["error"]
+    assert seen["child_alive"], "escaped child was gone before/at the sample"
+    assert seen["parent_alive"], "parent exited before the sample"
+    # the parent must not wait for the child (a reaped child's peak would count in the
+    # group's rusage), so the child reports its own outcome; wait for it, bounded
+    t0 = time.monotonic()
+    while not (tmp_path / "child.status").exists() and time.monotonic() - t0 < 90:
+        time.sleep(0.02)
+    assert (tmp_path / "child.status").exists(), "escaped child never finished"
+    assert (tmp_path / "child.status").read_text() == "ok"
+    assert (tmp_path / "parent.status").read_text() == "ok"
+    assert r.returncode == 0  # a wait expiry in either process exits non-zero
     assert seen["groups"] == 1  # the sample really covered the registered group
     assert all(x is not None and x < 100 * 1048576 for x in seen["latest"])
     assert r.peak_rss_mb is not None  # type: ignore[attr-defined]
