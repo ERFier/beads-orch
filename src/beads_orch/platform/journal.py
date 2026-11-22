@@ -300,6 +300,7 @@ def append_gate(
     admission: str | None = None,
     est_mem_mb: float | None = None,
     est_cores: float | None = None,
+    est_source: str | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -335,6 +336,8 @@ def append_gate(
         for key, value in (("est_mem_mb", est_mem_mb), ("est_cores", est_cores)):
             if isinstance(value, int | float) and not isinstance(value, bool):
                 line[key] = round(value, 2)
+        if est_source:
+            line["est_source"] = _cut(est_source, _NAME)
     if flaky:
         ids = [
             _cut(t, _NAME)

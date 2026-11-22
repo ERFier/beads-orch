@@ -14,6 +14,7 @@ from beads_orch.app import pool
 from beads_orch.core.admission import rule_work
 from beads_orch.platform import estimates, journal
 from beads_orch.platform import estimates as platform_estimates
+from beads_orch.platform.estimates import COMMAND_DEFAULT_CORES, COMMAND_DEFAULT_MB
 
 
 def _gate(**overrides):
@@ -160,6 +161,112 @@ def test_rule_gate_admission_uses_its_own_estimate(tmp_path, monkeypatch, histor
     else:
         assert round(need.cores, 4) == cores
         assert pool.pool_need("merge", "app", "", gate=True).cores == 6.25
+
+
+def _rule_need(tmp_path, monkeypatch, lines, *, declared):
+    work = rule_work("merge", ("docs",), "mkdocs build")
+    path = _write(tmp_path, lines)
+    monkeypatch.setattr(pool, "_admission", object())
+    monkeypatch.setattr(journal, "path", lambda: path)
+    monkeypatch.setattr(pool, "_estimates", platform_estimates.Estimates(path))
+    return work, pool.pool_need(work, "app", "", gate=True, declared_light=declared)
+
+
+def test_rule_gate_admission_estimate_declared_light_without_history(
+    tmp_path, monkeypatch, harness
+):
+    full = _gate(stage="merge", peak_rss_mb=3000, cpu_s=40, duration_s=8)
+    _, need = _rule_need(tmp_path, monkeypatch, [full], declared=True)
+    assert (need.mem_mb, need.cores, need.light, need.source) == (
+        COMMAND_DEFAULT_MB,
+        COMMAND_DEFAULT_CORES,
+        True,
+        "declared-light",
+    )
+    assert (COMMAND_DEFAULT_MB, COMMAND_DEFAULT_CORES) == (256, 0.5)
+    h = harness(cpu_target=90, gate_cpu_target=80, max_gates=2)
+    h.reading = pool.Readings(1800, 0, 0, 10)
+    with (
+        h.adm.admit(_need(cores=3.0), "A: merge gate"),
+        h.adm.admit(_need(cores=3.0), "B: merge gate"),
+    ):
+        entered, _ = h.start(need, "C: docs gate")
+        assert entered.wait(5), h.logs
+
+
+def test_rule_gate_admission_estimate_undeclared_without_history_is_full(tmp_path, monkeypatch):
+    full = _gate(stage="merge", peak_rss_mb=3000, cpu_s=40, duration_s=8)
+    _, need = _rule_need(tmp_path, monkeypatch, [full], declared=False)
+    assert need.light is False
+    assert need.cores == 6.25
+    assert need.source == "full-gate fallback"
+
+
+@pytest.mark.parametrize(
+    ("peak", "cpu", "declared", "light", "source"),
+    [
+        (3000, 40, True, False, "history"),  # heavy history: a slot although declared
+        (100, 2, False, True, "history"),  # light history: no slot although undeclared
+    ],
+)
+def test_rule_gate_admission_own_history_beats_declaration(
+    tmp_path, monkeypatch, peak, cpu, declared, light, source
+):
+    work = rule_work("merge", ("docs",), "mkdocs build")
+    own = _gate(stage="merge", rules=["docs"], admission=work, peak_rss_mb=peak, cpu_s=cpu)
+    own["duration_s"] = 8
+    _, need = _rule_need(tmp_path, monkeypatch, [own], declared=declared)
+    assert need.light is light
+    assert need.source == source
+    assert round(need.cores, 4) == round(cpu / 8 * 1.25, 4)
+
+
+@pytest.mark.parametrize(
+    ("names", "flags", "declared"),
+    [
+        (("a", "b"), (True, True), True),
+        (("a", "b"), (True, None), False),
+        (("a",), (False,), False),
+        ((), (), False),
+    ],
+)
+def test_rule_gate_admission_light_passed_only_when_all_rules_declare_it(
+    monkeypatch, names, flags, declared
+):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from beads_orch.adapters import gate as gate_adapter
+    from beads_orch.app import gate as gates
+
+    rules = [
+        {"name": n, **({} if f is None else {"light": f})}
+        for n, f in zip(names, flags, strict=True)
+    ]
+    monkeypatch.setattr(gates.C, "repos", {"db": {"gate_rules": rules}}, raising=False)
+    plan = SimpleNamespace(
+        scope="full", selected="x", check="", cmd="x", stage="merge", paths=(),
+        by_rules=bool(names), names=names, note="",
+    )  # fmt: skip
+    monkeypatch.setattr(gates, "gate_plan", lambda *a, **k: plan)
+    monkeypatch.setattr(gates, "log", lambda *a, **k: None)
+    monkeypatch.setattr(gate_adapter, "gate_tree", lambda path: "T")
+    monkeypatch.setattr(gate_adapter, "head", lambda path, rev="HEAD": "H")
+    monkeypatch.setattr(gate_adapter, "gate_files", lambda *a, **k: SimpleNamespace(report=None))
+    monkeypatch.setattr(gate_adapter, "remove_gate_files", lambda files: None)
+    monkeypatch.setattr(gate_adapter, "stage_backends", lambda db, stage: ["shell"])
+    seen = []
+
+    def execute(db, cmd, path, report, **k):
+        seen.append(k.get("light"))
+        now = datetime.now(UTC)
+        report(gate_adapter.GateRun(False, cmd, now, now, 0.0, "passed", False))
+        return [True, "", "code", None]
+
+    monkeypatch.setattr(gate_adapter, "execute", execute)
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: True)
+    gates.run_gate("db", {"id": "t"}, "/tmp/wt", merge=True, scope="full")
+    assert seen == [declared]
 
 
 def test_light_gate_passes_while_full_gates_hold_the_slots(harness):

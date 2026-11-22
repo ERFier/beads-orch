@@ -1,0 +1,1 @@
+A gate that `gate_rules` narrowed is admitted on the estimate of its own earlier runs and takes no `max_gates` slot when that history is small; without history a rule declared `light = true` is admitted at 256 MB / 0.5 core without a slot, any other rule like a full gate.
