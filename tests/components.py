@@ -256,6 +256,7 @@ COMPONENTS: dict[str, Component] = {
             "beads_orch.adapters.strategies",
             "beads_orch.adapters.skills",
             "beads_orch.app.agents",
+            "beads_orch.app.reqs",
         ),
         contract=(
             "beads_orch.ports.agent_runner",
@@ -263,12 +264,14 @@ COMPONENTS: dict[str, Component] = {
             "beads_orch.adapters.skills",
             "beads_orch.adapters.strategies",
             "beads_orch.app.agents",
+            "beads_orch.app.reqs",
         ),
         reasons={
             "beads_orch.adapters.agents": "imported by change, dispatch; The process side of an agent run: strategy call, classification, journal line, wrappers",
             "beads_orch.adapters.skills": "imported by ops; Agent skills: the bundled set, workspace overrides and installation (ADR-0091)",
             "beads_orch.adapters.strategies": "imported by dispatch, ops; Agent strategies: the CLI-specific parts of an agent run (ADR-0015)",
             "beads_orch.app.agents": "imported by change, dispatch, ops; Prompt rendering, ticket context and agent runs",
+            "beads_orch.app.reqs": "imported by ops; `orch reqs`: read, index and split the requirement files below a security directory (ADR-0177)",
         },
     ),
     "change": Component(
