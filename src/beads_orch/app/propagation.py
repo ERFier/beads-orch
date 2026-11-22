@@ -18,6 +18,7 @@ from ..adapters.beads.bd import (
     read_back_metadata,
     set_metadata,
     set_priority,
+    show_many,
 )
 from ..core.candidates import id_ok
 from ..core.events import Event
@@ -136,8 +137,23 @@ def merge_parent(
     """
     from .gitops import change_expedited  # inside: gitops imports app
 
+    epic = rec.epic or None
+    ids = [str(t) for t in rec.tickets if t != epic]
+    rows: dict[str, dict] = {}
+    safe = list(dict.fromkeys(i for i in [epic, *ids] if i and id_ok(i)))
+    if reader is None and ids and safe:
+        # one `bd show` for all members instead of one per member (REQ-569 call volume)
+        try:
+            for r in show_many(db, safe, check=False):
+                if isinstance(r, dict) and isinstance(r.get("id"), str):
+                    rows[r["id"]] = r
+        except Exception:  # noqa: BLE001 - fall back to the single reads below
+            rows = {}
+
     def read(tid: str | None) -> dict | None:
         try:
+            if reader is None and tid in rows:
+                return rows[tid]
             if reader is None or not tid:
                 return _read(db, tid)
             row = reader(db, tid)
@@ -147,8 +163,6 @@ def merge_parent(
                 return None
             raise
 
-    epic = rec.epic or None
-    ids = [str(t) for t in rec.tickets if t != epic]
     prios = [(read(t) or {}).get("priority") for t in ids]
     marks = s.get("expedited") if s is not None else None
     facts = ((read(epic) or {}).get("priority"), prios, change_expedited(marks, db, name, epic))
