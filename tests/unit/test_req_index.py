@@ -158,3 +158,29 @@ def test_requirement_line_outside_the_requirements_file(tmp_path, name, line):
     found = misplaced(tmp_path)
     assert len(found) == 1
     assert found[0].startswith(f"{name}:")
+
+
+def _slug(heading: str) -> str:
+    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", heading.strip().lower()))
+
+
+def test_threat_model_split_scenarios():
+    root = Path(__file__).resolve().parents[2]
+    security = root / "docs/security"
+    model = (security / "threat-model.md").read_text(encoding="utf-8")
+    # Reading the model files: the other files are listed; no REQ row, R- row or Mermaid block.
+    for name in ("requirements/README.md", "risk-register.md", "dfd.md"):
+        assert f"]({name})" in model
+    assert not re.search(r"^\| \*\*(REQ|R)-\d+\*\*", model, re.M)
+    assert "```mermaid" not in model and "~~~mermaid" not in model
+    # Link to a moved diagram: every dfd.md anchor resolves to a heading of dfd.md.
+    dfd = (security / "dfd.md").read_text(encoding="utf-8")
+    anchors = {_slug(h) for h in re.findall(r"^#+ (.+)$", dfd, re.M)}
+    linked = re.findall(r"\]\(dfd\.md#([^)]+)\)", model)
+    assert linked
+    assert [a for a in linked if a not in anchors] == []
+    # Docs site: the Architecture navigation lists the four model pages.
+    index = (root / "docs/index.md").read_text(encoding="utf-8")
+    architecture = index.split(":caption: Architecture", 1)[1].split("```", 1)[0]
+    for page in ("threat-model", "requirements/README", "risk-register", "dfd"):
+        assert f"/docs/security/{page}\n" in architecture
