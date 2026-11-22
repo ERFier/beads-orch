@@ -4708,3 +4708,26 @@ def test_plan_ticket_waits_for_an_in_flight_change_over_the_same_files(workspace
     console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
     assert f"{kids[0]['id']}: waits for in-flight change {flying}" in console
     assert "shares src/beads_orch/gitops.py" in console
+
+
+@pytest.mark.parametrize("prefix", ["TEST:", "  test:"])
+def test_description_gate_prefix_line_is_never_run(workspace, prefix):
+    """ADR-0181: a `TEST:` description line is plain text; the attempt command runs instead."""
+    ws = workspace()
+    _set_toolkit_keys(ws, 'attempt_test_command = "true"')
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        f"{prefix} touch pwned-marker",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--once")
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    assert not list(ws.root.rglob("pwned-marker"))

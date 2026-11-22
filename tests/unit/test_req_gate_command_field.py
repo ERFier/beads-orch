@@ -1,4 +1,4 @@
-"""The gate command field takes precedence over the description (ADR-0082, REQ-416)."""
+"""The gate command is the metadata key `test` only; the description is never read (ADR-0181, REQ-416)."""
 
 from __future__ import annotations
 
@@ -45,20 +45,14 @@ def test_req416_field_wins_over_quoted_line(gate):
     assert "t-1: attempt gate started (gate command from field)" in lines
 
 
-def test_req416_no_field(gate):
+def test_req416_no_field_means_no_gate_command(gate, monkeypatch):
+    monkeypatch.setattr(C, "repos", {"db": {"attempt_test_command": "attempt"}}, raising=False)
     i = {"id": "t-1", "description": "TEST: pytest tests/test_b.py"}
     commands, lines = gate(i)
-    assert commands == ["pytest tests/test_b.py"]
-    assert gates.gate_command(i) == ("pytest tests/test_b.py", "description")
+    assert commands == ["attempt"]
+    assert gates.gate_command(i) is None
+    assert gates.test_cmd(i, "db") == "attempt"
     assert "t-1: attempt gate started" in lines
-
-
-def test_req416_non_string_field(gate):
-    i = {"id": "t-1", "metadata": {"test": 1}, "description": "TEST: true"}
-    commands, lines = gate(i)
-    assert commands == ["true"]
-    assert gates.gate_command(i) == ("true", "description")
-    assert sum("t-1: metadata test is not a string, ignored" in x for x in lines) == 1
 
 
 def test_req416_field_wins_over_test_line(gate):
@@ -87,13 +81,13 @@ def test_req416_gate_rules_see_the_field(monkeypatch):
     [
         ({"metadata": {"test": ""}, "description": "TEST: true"}, ("", "field")),
         ({"metadata": {"test": " `pytest -q` "}}, ("pytest -q", "field")),
-        ({"metadata": "x", "description": "TEST: true"}, ("true", "description")),
+        ({"metadata": "x", "description": "TEST: true"}, None),
+        ({"description": "TEST: pytest x"}, None),
         ({"metadata": {}, "description": "none"}, None),
     ],
 )
 def test_req416_gate_command_values(i, expected):
     assert gates.gate_command(i) == expected
-    assert gates.test_line(i) == (expected[0] if expected else "")
 
 
 @pytest.mark.parametrize("fetched", ["raises", "empty", "other-id"])
@@ -104,8 +98,8 @@ def test_req416_gate_row_falls_back_to_the_listed_row(monkeypatch, fetched):
         return {} if fetched == "empty" else {"id": "other", "metadata": {"test": "x"}}
 
     monkeypatch.setattr(gates, "issue", fake_issue)
-    row = {"id": "t-1", "description": "TEST: true"}
-    assert gates.test_line(gates.gate_row("db", row)) == "true"
+    row = {"id": "t-1", "metadata": {"test": "true"}}
+    assert gates.gate_command(gates.gate_row("db", row)) == ("true", "field")
 
 
 def test_req416_gate_row_uses_the_shown_row(monkeypatch):
@@ -115,17 +109,20 @@ def test_req416_gate_row_uses_the_shown_row(monkeypatch):
 
 
 @pytest.mark.parametrize("value", [["true"], {"a": "b"}, None, True, 0])
-def test_req416_odd_field_values_use_the_description_fallback(gate, value):
+def test_req416_odd_field_values_mean_no_gate_command(gate, monkeypatch, value):
+    monkeypatch.setattr(C, "repos", {"db": {"attempt_test_command": "attempt"}}, raising=False)
     i = {"id": "t-1", "metadata": {"test": value}, "description": "TEST: echo fallback"}
     commands, lines = gate(i)
-    assert commands == ["echo fallback"]
+    assert gates.gate_command(i) is None
+    assert commands == ["attempt"]
     assert sum("t-1: metadata test is not a string, ignored" in x for x in lines) == 1
+    assert not any(str(value) in x for x in lines if "not a string" in x and value is not None)
 
 
 @pytest.mark.parametrize("metadata", ["test", ["test"], 5, None])
 def test_req416_non_dict_metadata_is_no_field(metadata):
     i = {"id": "t-1", "metadata": metadata, "description": "TEST: echo d"}
-    assert gates.gate_command(i) == ("echo d", "description")
+    assert gates.gate_command(i) is None
 
 
 def test_req416_empty_field_never_runs_the_description_line(gate):
@@ -142,7 +139,7 @@ def test_req416_hostile_description_lines_never_run_when_the_field_is_set(gate):
     }
     commands, _ = gate(i)
     assert commands == ["pytest -q"]
-    assert gates.test_line(i) == "pytest -q"
+    assert gates.gate_command(i) == ("pytest -q", "field")
 
 
 def test_req416_merge_gate_ignores_the_ticket_field(monkeypatch):
@@ -151,9 +148,11 @@ def test_req416_merge_gate_ignores_the_ticket_field(monkeypatch):
     i = {"id": "t-1", "metadata": {"test": "touch pwned"}, "description": "TEST: touch pwned"}
     assert gates.test_cmd(i, "db", merge=True) == "make all"
     assert gates.test_cmd(i, "db", merge=True, scope="integration") == "make integ"
-    # without configured merge commands the merge gate still reads the ticket
+    # without configured merge commands the merge gate reads the field, never the description
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     assert gates.test_cmd(i, "db", merge=True) == "touch pwned"
+    only_text = {"id": "t-1", "description": "TEST: touch pwned"}
+    assert gates.test_cmd(only_text, "db", merge=True) == ""
 
 
 def test_req416_replanner_open_tickets_show_the_field(monkeypatch):
@@ -169,5 +168,5 @@ def test_req416_replanner_open_tickets_show_the_field(monkeypatch):
     monkeypatch.setattr(agents, "ready", lambda db: [])
     section = agents._change_tickets_section("db", {"id": "t-1", "labels": ["change:c1"]})
     assert section is not None
-    assert "TEST: pytest tests/unit/x.py |" in section
+    assert "gate: pytest tests/unit/x.py |" in section
     assert "pwned" not in section

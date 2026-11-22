@@ -128,26 +128,24 @@ def test_req95_h_finding_test_ids(why, expected):
 
 
 @pytest.mark.parametrize(
-    "description, expected",
+    "ticket, expected",
     [
-        ("Other\n  tEsT: `pytest a.py::t`\nTEST: ignored", "pytest a.py::t"),
-        ("TEST: ``\nTEST: ignored", ""),
-        ("No test line", ""),
-        (None, ""),
+        ({"metadata": {"test": " `pytest a.py::t` "}}, "pytest a.py::t"),
+        ({"metadata": {"test": "``"}}, ""),
+        ({"description": "Other\n  tEsT: `pytest a.py::t`\nTEST: ignored"}, None),
+        ({"description": None}, None),
     ],
 )
-def test_test_line_matches_test_cmd(monkeypatch, description, expected):
+def test_gate_command_matches_test_cmd(monkeypatch, ticket, expected):
     monkeypatch.setattr(
         C,
         "repos",
         {"db": {"attempt_test_command": "attempt", "test_command": "full"}},
         raising=False,
     )
-    ticket = {"description": description}
-    assert gates.test_line(ticket) == expected
-    assert gates.test_cmd(ticket, "db") == (
-        expected if description and "TEST:" in description.upper() else "attempt"
-    )
+    found = gates.gate_command(ticket)
+    assert (found[0] if found else None) == expected
+    assert gates.test_cmd(ticket, "db") == ("attempt" if expected is None else expected)
 
 
 def test_req95_h_huge_first_line_is_linear():
