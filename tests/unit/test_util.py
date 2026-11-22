@@ -568,7 +568,7 @@ def _fake_run(monkeypatch, ticks):
         left[0] -= 1
         return 0.0 if left[0] <= 0 else -1.0
 
-    def drain(stream, buf):
+    def drain(stream, buf, count=None):
         buf.append("out")
 
     killed: list[object] = []
@@ -653,3 +653,28 @@ def test_sh_input_reaches_stdin_only_in_binary_mode(monkeypatch, tmp_path):
     assert seen["input"] == b"abc\n"
     with pytest.raises(ValueError, match="input= needs binary=True"):
         util.git("cat-file", "--batch", cwd=tmp_path, input=b"abc\n")
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_drain_counts_output_before_eof():
+    import io
+    import threading
+    import time
+
+    r, w = os.pipe()
+    stream = io.TextIOWrapper(os.fdopen(r, "rb"), encoding="utf-8", errors="replace")
+    count = util.OutputCount()
+    buf: list[str] = []
+    t = threading.Thread(target=util._drain, args=(stream, buf, count), daemon=True)
+    t.start()
+    try:
+        os.write(w, b"hi\n")  # the writer stays open and silent
+        deadline = time.monotonic() + 10
+        while count.n == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert count.n == 3 and t.is_alive()
+        assert "".join(buf) == "hi\n"
+    finally:
+        os.close(w)
+        t.join(5)
+        stream.close()
