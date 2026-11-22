@@ -161,3 +161,85 @@ def test_req539_hung_rerun_fails_the_gate_and_frees_a_pending_install(tmp_path, 
     assert "rerun still running after" in why and "past its bound" in why
     assert "no CPU for" not in why
     assert pipeline._agent_hold_wait("db", entry, lambda: False) is False  # install proceeds
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_sh_stops_a_silent_gate_with_a_heartbeat_child(tmp_path):
+    mark = tmp_path / "pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time\\nwhile True:\\n    time.sleep(0.05)'])\n"
+        f"open({str(mark)!r}, 'w').write(str(child.pid))\n"
+        "print('start', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    count = util.OutputCount()
+    started = time.monotonic()
+
+    def scan():  # the whole tree grows 10 % of one CPU: above the 1 % rule, below 25 %
+        return {1: (time.monotonic() - started) * 0.1}
+
+    hang = gatephases.HangWatch(2, 1.0, None, started, scan, progress=lambda: count.n)
+    with pytest.raises(util.GateHung) as e:
+        util.sh(
+            [sys.executable, "-c", script],
+            tmp_path,
+            timeout=40,
+            group=True,
+            watch=hang.check,
+            count=count,
+        )
+    assert e.value.idle_s >= 2
+    assert hang.idle_max_s == 0  # the 1 % rule alone never saw an idle stretch
+    assert time.monotonic() - started < 30
+    assert "start" in str(e.value.stdout)
+    pid = int(mark.read_text())
+    for _ in range(100):
+        if not _alive(pid):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the heartbeat child survived")
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_gate_path_stops_a_silent_gate_and_wires_progress(tmp_path, monkeypatch):
+    """Through run_gate: a gate that prints once then blocks, with 10 % tree CPU, is reported as
+    a hang by the no-output rule; a gate that keeps printing under the same CPU is not."""
+    from beads_orch.platform import progress
+    from beads_orch.platform.config import C
+
+    def git(*a):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@e", *a],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "-q")
+    (tmp_path / "a.txt").write_text("a\n")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    monkeypatch.setattr(C, "gate_hang_idle_s", 2, raising=False)
+    monkeypatch.setattr(C, "gate_hang_factor", 1.0, raising=False)
+    monkeypatch.setattr(progress, "estimate", lambda *a, **k: 0.5)
+    started = time.monotonic()
+    monkeypatch.setattr(util, "current_group_cpu", lambda: {1: (time.monotonic() - started) * 0.1})
+
+    def run(cmd: str):
+        t = {"id": "t-1", "description": f"TEST: {cmd}"}
+        return gates.run_gate("db", t, str(tmp_path))
+
+    ok, why, _kind = run("echo start; sleep 60")
+    assert ok is False
+    assert "no CPU for" in why, why  # the hang report, not a plain failure
+    assert time.monotonic() - started < 40
+
+    ok, why, _kind = run("for i in 1 2 3 4 5; do echo line $i; sleep 1; done")
+    assert ok is True, why
