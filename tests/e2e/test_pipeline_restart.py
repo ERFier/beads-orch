@@ -904,6 +904,22 @@ def _install_fixed(admission):
 
 
 _pool.install = _install_fixed
+
+# The pass-wide summary job counts as an agent run while it runs, and a command step waits for
+# agent runs (REQ-154 (i)). Whether it is still running when the pipeline ticks look depends on
+# thread scheduling. Join it right after it started (outside the pool lock), so it has ended
+# before any pipeline job is offered; the two command jobs stay asynchronous.
+_start = _pool.Pool.start
+
+
+def _start_summary_first(self, kind, *args, **kwargs):
+    job = _start(self, kind, *args, **kwargs)
+    if job is not None and kind == "summary":
+        job.thread.join()
+    return job
+
+
+_pool.Pool.start = _start_summary_first
 """
 )
 
@@ -960,14 +976,10 @@ def test_command_step_is_admitted_on_its_own_need_while_the_host_is_loaded(
         for row in rows:
             f.write(json.dumps({"v": 1, **row}) + "\n")
 
-    # The pass-wide summary job counts as an agent run for a moment, and a command step waits for
-    # agent runs (REQ-154 (i)): on a busy host a pass can end before either step started. Such a
-    # pass admitted nothing, so run the next one until both steps are done (an event, not a timing
-    # guess). A step that waits for the summary job and then starts still joins the other's pass.
-    for _ in range(5):
-        out = _orch(ws, "run", "--once")
-        if out.count("command:setup done") == len(repos):
-            break
+    # LOADED_PLUGIN ends the summary job before the pipeline jobs are offered, so one pass admits
+    # both command steps (no retry on a timing-dependent outcome).
+    out = _orch(ws, "run", "--once")
+    assert out.count("command:setup done") == len(repos), out
 
     logs = "".join(
         f.read_text(encoding="utf-8")
