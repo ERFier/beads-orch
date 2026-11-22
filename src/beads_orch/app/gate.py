@@ -18,6 +18,7 @@ from ..adapters.beads.bd import flaky_note, issue
 from ..adapters.gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
 from ..adapters.notify import event as notify_event
 from ..adapters.notify import ticket_text
+from ..core.admission import is_rule_work
 from ..platform import hooks, journal
 from ..platform.config import GATE_STAGES, C, base_of, key
 from ..platform.hooks import emit
@@ -234,7 +235,9 @@ def journal_run(
     rules: Sequence[str] | None = None,
 ) -> None:
     """Journal one gate run: the one rule for every gate, a rerun is stage "rerun" with
-    `rerun_of` the stage it reruns."""
+    `rerun_of` the stage it reruns. Only a rule key is journalled as `admission`; a full gate
+    keeps its historic line."""
+    adm = run.admission if run.admission and is_rule_work(run.admission[0]) else None
     journal_gate(
         ticket=ticket,
         repo=db,
@@ -261,9 +264,9 @@ def journal_run(
         hang=run.hang,
         idle_max_s=run.idle_max_s,
         flaky_tests=run.flaky_tests,
-        admission=run.admission[0] if run.admission else None,
-        est_mem_mb=run.admission[1] if run.admission else None,
-        est_cores=run.admission[2] if run.admission else None,
+        admission=adm[0] if adm else None,
+        est_mem_mb=adm[1] if adm else None,
+        est_cores=adm[2] if adm else None,
     )
 
 
