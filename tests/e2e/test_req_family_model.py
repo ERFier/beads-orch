@@ -75,8 +75,10 @@ def _run_one(ws, tmp_path, monkeypatch, tag):
     hook.write_text(HOOK.format(log=str(tmp_path / "rec.jsonl")), encoding="utf-8")
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     tid = ws.bd(
-        DB, "create", "Update readme", "-t", "task", "-l", "role:impl-simple", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+        DB, "create", "Update readme", "-t", "task", "-l", "role:impl-simple", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}", "-p", "1",
     )["id"]  # fmt: skip
     out = ws.orch("run", "--once")
     records = [json.loads(x) for x in rec.read_text(encoding="utf-8").splitlines()]
@@ -316,8 +318,10 @@ def test_req164_h_security_review_role_decides_cross_family(workspace, tmp_path,
 
     def run(labels):
         ws.bd(
-            DB, "create", "Update readme", "-t", "task", "-l", labels, "-d",
-            f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+            DB, "create", "Update readme", "-t", "task", "-l", labels, "--metadata",
+            '{"test": "true"}',
+            "-d",
+            f"FAKE_HOOK: {hook}", "-p", "1",
         )["id"]  # fmt: skip
         out = ws.orch("run", "--once")
         return [m for m in re.findall(r"starting (t-[a-z]+)", out)]

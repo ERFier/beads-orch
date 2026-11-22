@@ -67,7 +67,7 @@ def _ticket(ws, tmp_path, test="true", role="arch"):
     hook.write_text(UNIQUE)
     return ws.bd(
         REPO, "create", "Update readme", "-t", "docs", "-l", f"role:{role}",
-        "-d", f"TEST: {test}\nFAKE_HOOK: {hook}", "-p", "1",
+        "--metadata", json.dumps({"test": test}), "-d", f"FAKE_HOOK: {hook}", "-p", "1",
     )["id"]  # fmt: skip
 
 
@@ -257,7 +257,7 @@ def test_req99_e_post_run_conflict_counts_as_a_conflict_send_back(workspace, tmp
     )
     tid = ws.bd(
         REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+        "--metadata", '{"test": "true"}', "-d", f"FAKE_HOOK: {hook}", "-p", "1",
     )["id"]  # fmt: skip
     _cycle(ws, tid)  # a merge-gate send-back: 1
     assert _st(ws, tid)["sendbacks"] == 1

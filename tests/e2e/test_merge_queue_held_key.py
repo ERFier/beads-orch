@@ -56,7 +56,7 @@ def test_base_merge_runs_while_a_member_merge_holds_the_integration_branch(
     add_change(ws)
     base = ws.bd(
         REPO, "create", "Update readme (base)", "-t", "docs", "-l", "role:arch",
-        "-d", "TEST: true",
+        "--metadata", '{"test": "true"}',
     )["id"]  # fmt: skip
     held, log = tmp_path / "held", tmp_path / "order.log"
     script = tmp_path / "wrap_agent.py"

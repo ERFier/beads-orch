@@ -211,8 +211,8 @@ def test_req82_b_merge_continues_during_a_pause(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        '{"test": "true"}',
         "-p",
         "0",
     )["id"]
@@ -225,7 +225,15 @@ def test_req82_b_merge_continues_during_a_pause(workspace):
     )
     toml.write_text(text.replace("[tools.fake]\n", '[tools.fake]\nagent = "claude-code"\n', 1))
     waiting = ws.bd(
-        DB, "create", "Waiting", "-t", "task", "-l", "role:impl-complex", "-d", "TEST: true"
+        DB,
+        "create",
+        "Waiting",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     _seed(ws, {"anthropic": _entry(60)})
     out = ws.orch("run", "--once")
