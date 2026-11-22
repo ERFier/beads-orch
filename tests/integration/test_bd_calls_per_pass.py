@@ -125,31 +125,29 @@ def log(ws, monkeypatch, tmp_path):
     return path
 
 
-@pytest.mark.parametrize("members", [2, 12])
-def test_req569_bd_calls_per_pass_do_not_grow_with_the_members(ws, log, members):
-    ids, arc, per_pass = _two_passes(ws, log, members)
-    for n, calls in enumerate(per_pass, 1):
-        shows = [a for a in calls if a[0] == "show"]
-        assert len(shows) <= SHOW_BOUND, (n, _verbs(calls), shows)
-        assert len(calls) <= CALL_BOUND, (n, _verbs(calls), calls)
-        # the members are read in one batch, never one by one: at most one `show` names a single
-        # member, the one allowed member read, specs._closed's per-change completion check
-        # (short-circuits on the first member; authorized by beads-orch-2hx91.7). A per-member
-        # read gives N of them, and the equality test below pins it to the same member at any N.
-        single = _single_positions(calls, ids)
-        assert len(single) <= 1, (n, single)
-    assert _prio(ws, arc) == 1  # the flag still reaches the archive ticket
-
-
-def test_req569_bd_calls_per_pass_are_equal_at_2_and_12_members(ws, log):
+def test_req569_bd_calls_per_pass_do_not_grow_with_the_members(ws, log):
     counts = {}
     singles = {}
     for members in (2, 12):
-        _ids, _arc, per_pass = _two_passes(ws, log, members)
+        ids, arc, per_pass = _two_passes(ws, log, members)
+        for n, calls in enumerate(per_pass, 1):
+            shows = [a for a in calls if a[0] == "show"]
+            assert len(shows) <= SHOW_BOUND, (members, n, _verbs(calls), shows)
+            assert len(calls) <= CALL_BOUND, (members, n, _verbs(calls), calls)
+            # the members are read in one batch, never one by one: at most one `show` names a
+            # single member, the one allowed member read, specs._closed's per-change completion
+            # check (short-circuits on the first member; authorized by beads-orch-2hx91.7)
+            single = _single_positions(calls, ids)
+            assert len(single) <= 1, (members, n, single)
+            # merge_parent reads the epic and all members with one `show` naming them all
+            batched = [a for a in calls if a[0] == "show" and set(ids) <= set(a[1:])]
+            assert len(batched) == 1, (members, n, calls)
+        assert _prio(ws, arc) == 1  # the flag still reaches the archive ticket
         counts[members] = [_verbs(p) for p in per_pass]
-        # the one allowed single-member read (specs._closed, beads-orch-2hx91.7) is the same
-        # member (by position) on the same pass at both sizes; N per-member reads would differ
-        singles[members] = [_single_positions(p, _ids) for p in per_pass]
+        # the one allowed single-member read is the same member (by position) on the same pass at
+        # both sizes; N per-member reads would differ
+        singles[members] = [_single_positions(p, ids) for p in per_pass]
+    # the same bd calls per pass at any change size
     assert counts[2] == counts[12], counts
     assert singles[2] == singles[12], singles
 

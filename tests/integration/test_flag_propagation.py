@@ -748,28 +748,3 @@ def test_req672_a_pass_with_requests_only_writes_priority_metadata_and_state(
             ), a
     state = _state(ws)
     assert state["carries"] == {}
-
-
-@pytest.mark.parametrize("members", [2, 12])
-def test_req569_merge_parent_reads_members_with_one_show(ws, monkeypatch, tmp_path, members):
-    epic = _ticket(ws, 2)
-    ids = [_ticket(ws, 3, epic) for _ in range(members)]  # open members
-    arc = _ticket(ws, 3, epic)
-    _seed(
-        ws,
-        specs=_change(epic, tickets={t: [] for t in [epic, *ids]}),
-        carries=_request("app", arc, "archive", epic),
-    )
-    ws.bd("app", "update", epic, "--priority", "1")  # the change is flagged
-    log = _bdlog(monkeypatch, tmp_path)
-    ws.orch("run", "--once")
-    calls = _calls(log)
-    # no per-member read: at most one `show` names exactly one member. That one is the
-    # specs._closed completion check (specs.py, short-circuit on the first open member), a
-    # constant per-change read outside this ticket; merge_parent itself reads members in a batch.
-    single = [a for a in calls if a[0] == "show" and len(a) == 2 and a[1] in ids]
-    assert len(single) <= 1, calls
-    # the members are read with one `show` naming all of them
-    batched = [a for a in calls if a[0] == "show" and set(ids) <= set(a[1:])]
-    assert len(batched) == 1, calls
-    assert _prio(ws, arc) == 1  # the flag still reaches the archive ticket
