@@ -1076,7 +1076,9 @@ def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | 
         if not isinstance(rid, str) or not rid or rid.startswith("-") or related(tid, rid):
             continue
         d = gates.gate_row(db, row)
-        cands.append(FixCandidate(rid, gates.test_line(d), d.get("description") or ""))
+        cands.append(
+            FixCandidate(rid, (gates.gate_command(d) or ("",))[0], d.get("description") or "")
+        )
     ready_order = [r["id"] for r in ready(db)]
     while True:
         fix = shared_failure_fix(failing, changed, cands, ready_order)

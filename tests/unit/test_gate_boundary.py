@@ -82,7 +82,6 @@ MOVED: dict[str, str] = {
             "selected_cmd",
             "attempt_check",
             "gate_command",
-            "test_line",
             "gate_row",
             "note_gate_commit",
             "gate_result",
@@ -325,20 +324,17 @@ def test_req694_tree_clean():
     assert imports_of("adapters.gatebackends", modules["adapters.gatebackends"], "app.gitops") == []
 
 
-# --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the TEST: line are used ---
+# --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the gate command are used ---
 
 # Modules (besides adapters.gate and gatebackends) that mention `gate_shell` in a list display
 # without running a gate: services.gate hashes it into the fingerprint (REQ-46), doctor probes the
-# configured shell (`gate-shell` check). Neither runs the TEST: line or a gate stage.
+# configured shell (`gate-shell` check). Neither runs a gate command or a gate stage.
 SHELL_NOT_A_GATE_COMMAND = {"services.gate", "app.doctor"}
 SHELL_OWNERS = {"adapters.gate", "adapters.gatebackends"}
-# pipeline refuses a description with a second TEST: line; it never reads the command.
-TEST_LINE_NOT_A_READER = {
-    "app.pipeline.run",
-    "app.pipeline.human",
-    "app.pipeline.propose",
-    "app.pipeline.release",
-}
+# ADR-0181: no module reads a gate command from a description. The one remaining
+# `.startswith("TEST:")` is pipeline.propose's refusal of a second TEST: line, which the write
+# ticket removes; it never reads the command.
+TEST_LINE_REMAINING_SITES = {"app.pipeline.propose"}
 
 
 def _mentions_gate_shell(node: ast.AST) -> bool:
@@ -409,16 +405,9 @@ def prefix_reads(module: str, source: str) -> list[str]:
     ]
 
 
-def test_req693_test_line_read_only_by_app_gate():
+def test_req693_no_module_reads_a_gate_command_from_a_description():
     modules = sources()
-    allowed = {"app.gate"} | TEST_LINE_NOT_A_READER
-    bad = [
-        hit
-        for name, text in modules.items()
-        if name not in allowed
-        for hit in prefix_reads(name, text)
-    ]
-    assert bad == []
-    assert prefix_reads("app.gate", modules["app.gate"])
+    found = {name for name, text in modules.items() if prefix_reads(name, text)}
+    assert found == TEST_LINE_REMAINING_SITES
     snippet = "def f(d):\n    return [x for x in d.splitlines() if x.upper().startswith('TEST:')]\n"
     assert prefix_reads("elsewhere", snippet) == ["elsewhere:2"]

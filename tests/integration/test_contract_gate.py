@@ -121,7 +121,6 @@ def test_req693_gate_command_from_metadata_test():
     """The gate command is the string value of metadata `test`, stripped (ADR-0181)."""
     item = {"id": "t-1", "metadata": {"test": " `first one` "}, "description": "Intro"}
     assert gates.gate_command(item) == ("first one", "field")
-    assert gates.test_line(item) == "first one"
 
 
 @pytest.mark.req("REQ-693")

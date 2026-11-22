@@ -30,8 +30,8 @@ lines = 2305
 reason = "ratchet start 2141; REQ-736, REQ-742, gate_trend_pct, detached-checkout probe; beads-orch-tis1u.11 +11 gate wording; gate-selection probe merged from develop (beads-orch-tis1u.19); shares private helpers, cannot move; size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2175
-reason = "recorded at ratchet start (debt-size-detector); +4 beads-orch-8xg3x.4 is_member must sit above change_of; +3 beads-orch-c3pex.4 ticket_worktree returns the worktree on an update_checkout conflict, cannot move in this fix; reduce via size-debt candidate"
+lines = 2177
+reason = "ratchet start; +4 beads-orch-8xg3x.4 is_member above change_of; +3 beads-orch-c3pex.4 ticket_worktree conflict return; +2 beads-orch-tis1u.9 gate_command line in _shared_fix, cannot move in this change; size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034
@@ -70,8 +70,8 @@ lines = 1047
 reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4710
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-0bpgk.5 (member dependency test) and beads-orch-tis1u.5 (gate commands moved into metadata test; fixtures stay in this file); reduce through the size-debt candidate"
+lines = 4733
+reason = "ratchet start; raised by beads-orch-0bpgk.5 (member dependency test), beads-orch-tis1u.5 (gate commands in metadata), beads-orch-tis1u.9 (+23, ADR-0181 e2e test shares the flow fixtures, cannot move in this change); size-debt candidate"
 
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1785
