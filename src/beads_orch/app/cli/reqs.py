@@ -68,7 +68,7 @@ def _index(sec: Path, a: argparse.Namespace) -> int:
 def _show(sec: Path, rid: str) -> int:
     path = reqs.folder_of(sec) / f"{rid}.md"
     if reqs.is_id(rid):
-        if reqs.is_folder_layout(sec) and path.is_file():
+        if reqs.is_folder_layout(sec) and path.is_file() and not path.is_symlink():
             sys.stdout.write(_clean(path.read_text(encoding="utf-8")))
             return 0
         for line in reqs.register_rows(sec):
