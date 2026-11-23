@@ -12,6 +12,7 @@ the package and everything below it.
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -434,3 +435,33 @@ def is_contract(module: str) -> bool:
     return any(
         matches(entry, module) for component in COMPONENTS.values() for entry in component.contract
     )
+
+
+def component_marks(tree: ast.Module) -> list[str | None]:
+    """The first argument of each `pytest.mark.component(...)` in module-level `pytestmark`.
+
+    A string literal gives the name; a missing or non-literal argument gives None.
+    """
+    marks: list[str | None] = []
+    for node in tree.body:
+        if not (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)
+        ):
+            continue
+        items = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+        for mark in items:
+            if not (
+                isinstance(mark, ast.Call)
+                and isinstance(mark.func, ast.Attribute)
+                and mark.func.attr == "component"
+                and isinstance(mark.func.value, ast.Attribute)
+                and mark.func.value.attr == "mark"
+                and isinstance(mark.func.value.value, ast.Name)
+                and mark.func.value.value.id == "pytest"
+            ):
+                continue
+            arg = mark.args[0] if mark.args else None
+            literal = isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            marks.append(arg.value if isinstance(arg, ast.Constant) and literal else None)
+    return marks

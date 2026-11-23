@@ -18,6 +18,8 @@ from beads_orch.app.agents import render
 from beads_orch.platform.config import C
 from tests.conftest import PROC_DEADLINE
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = str(Path(beads_orch.__file__).parent.parent)
 PROMPT_DIR = Path(beads_orch.__file__).parent / "prompts"
 T = 'x "&calc&" %PATH% ^ | y'

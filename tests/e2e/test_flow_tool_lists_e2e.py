@@ -11,6 +11,10 @@ import json
 import re
 import subprocess
 
+import pytest
+
+pytestmark = pytest.mark.component("runner")
+
 DB = "csaf-toolkit"
 TOOLS = """
 [tools.t-claude]

@@ -23,7 +23,7 @@ from tests.integration.test_change_security_review import (
     result_of,  # noqa: F401
 )
 
-pytestmark = pytest.mark.usefixtures("orch_agent_on_path")
+pytestmark = [pytest.mark.usefixtures("orch_agent_on_path"), pytest.mark.component("change")]
 
 PLAN = "Plan fixes for the security findings"
 FINDING = {"severity": "High", "title": "fake finding", "detail": "x"}

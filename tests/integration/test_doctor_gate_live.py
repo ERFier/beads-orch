@@ -18,7 +18,10 @@ from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts"),
+    pytest.mark.component("gate"),
+]
 
 
 @pytest.fixture

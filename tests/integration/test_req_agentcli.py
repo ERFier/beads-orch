@@ -12,6 +12,8 @@ import pytest
 
 from beads_orch.app.cli import agent as agentcli
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 UNIT_SEP = "\x1f"
 

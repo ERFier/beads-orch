@@ -26,6 +26,8 @@ from beads_orch.ports.vcs import MergeOutcome
 from tests.pipeline_modules import having as pipeline_having
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture
 
+pytestmark = pytest.mark.component("change")
+
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
 NEVER = {"started_at": NOW, "halt": lambda: None}

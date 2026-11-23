@@ -32,6 +32,8 @@ from tests.integration.test_pipeline_release import run as release_run
 from tests.integration.test_req_merge_mechanics import env, g  # noqa: F401
 from tests.kinds_modules import patch_kinds
 
+pytestmark = pytest.mark.component("dispatch")
+
 
 def _entry(s, db, tid):
     """The stored entry of a ticket, created through the repository; it keeps its identity."""

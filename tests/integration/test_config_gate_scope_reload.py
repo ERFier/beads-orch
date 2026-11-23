@@ -11,6 +11,8 @@ import pytest
 from beads_orch.platform.config import Config
 from tests.unit.test_config import write
 
+pytestmark = pytest.mark.component("gate")
+
 
 @pytest.mark.parametrize(
     ("key", "valid", "invalid"),

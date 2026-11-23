@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 BODY = "TEST: true\n"
 

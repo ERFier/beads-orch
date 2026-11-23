@@ -23,7 +23,7 @@ from tests.conftest import (
 # install that may point to a different worktree.
 _SRC = str(Path(__file__).parents[2] / "src")
 
-pytestmark = pytest.mark.serial
+pytestmark = [pytest.mark.serial, pytest.mark.component("dispatch")]
 
 
 def _env_with_src():

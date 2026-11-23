@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import shutil
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
@@ -21,6 +23,8 @@ from tests.e2e.test_flow_change_integration import (
     _git as _repo_git,
 )
 from tests.e2e.test_req_base_sync import _branch, _git, _hook
+
+pytestmark = pytest.mark.component("git")
 
 
 def _gate_ticket(ws, marker, hook=""):

@@ -9,6 +9,8 @@ import pytest
 from tests.e2e.test_flow import _start_orch_bg, _wait_path
 from tests.e2e.test_flow_change_integration import REPO, _git
 
+pytestmark = pytest.mark.component("change")
+
 
 @pytest.fixture(autouse=True)
 def _python_bd(monkeypatch):

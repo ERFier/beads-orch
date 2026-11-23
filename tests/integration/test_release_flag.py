@@ -22,6 +22,8 @@ from beads_orch.services.events import EventBus
 from beads_orch.store import state
 from beads_orch.store.tickets import tickets
 
+pytestmark = pytest.mark.component("change")
+
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
 FLAG = {"release_after_merge": "true"}

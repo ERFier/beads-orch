@@ -8,6 +8,8 @@ import pytest
 
 from tests.integration.test_agentcli import run_agentcli
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 SPY = """
 import json

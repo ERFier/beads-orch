@@ -14,7 +14,10 @@ from beads_orch.adapters import gatephases
 from beads_orch.app import gate as gates
 from beads_orch.platform import util
 
-pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
+pytestmark = [
+    pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc"),
+    pytest.mark.component("gate"),
+]
 
 
 @pytest.mark.req("REQ-539")

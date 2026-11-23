@@ -16,6 +16,8 @@ from tests.e2e.test_flow import (
     log,
 )
 
+pytestmark = pytest.mark.component("git")
+
 DB = "csaf-toolkit"
 
 

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.component("runner")
+
 
 def test_unknown_strategy_exits_2(workspace):
     import subprocess

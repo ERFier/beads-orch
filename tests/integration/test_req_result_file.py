@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 NAME = ".orch-result.json"
 

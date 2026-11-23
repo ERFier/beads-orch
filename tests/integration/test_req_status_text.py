@@ -19,6 +19,8 @@ from beads_orch.platform import schedule
 from beads_orch.platform.config import C
 from beads_orch.store import state
 
+pytestmark = pytest.mark.component("ops")
+
 REPO = "csaf-toolkit"
 BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
 

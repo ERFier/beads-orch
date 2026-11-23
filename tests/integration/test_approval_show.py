@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+pytestmark = pytest.mark.component("tracker")
+
 REPO = "csaf-toolkit"
 DECISION = (
     "score 55/40; rules: adr-dir:docs/adr; top: contract-files 25, diff-size 18, review-rounds 10"

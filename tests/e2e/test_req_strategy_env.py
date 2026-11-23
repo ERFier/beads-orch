@@ -9,6 +9,8 @@ import uuid
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 # Records argv and a few env values of every agent run, then becomes the fake agent.
 RECORDER = """
 import json, os, sys

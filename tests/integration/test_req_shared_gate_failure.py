@@ -12,6 +12,8 @@ from beads_orch.app.loop import common as loop
 from beads_orch.app.loop import merges
 from beads_orch.store.tickets import tickets as ticket_repo
 
+pytestmark = pytest.mark.component("gate")
+
 _REAL_REOPEN = gitops.reopen_after_merge_failure
 KEY = "db:openspec/changes/x"
 FAIL = (

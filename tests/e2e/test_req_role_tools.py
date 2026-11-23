@@ -16,6 +16,8 @@ import pytest
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg, _wait_state_exists
 
+pytestmark = pytest.mark.component("runner")
+
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
 
 BAD_ROLE_TOOLS = [

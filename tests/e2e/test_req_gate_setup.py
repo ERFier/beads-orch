@@ -22,6 +22,8 @@ from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.platform import util
 
+pytestmark = pytest.mark.component("gate")
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 MARKER = "zz-status-marker-zz"
 

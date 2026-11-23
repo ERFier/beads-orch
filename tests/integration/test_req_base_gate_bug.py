@@ -13,6 +13,8 @@ from beads_orch.app.gitops import C
 from tests.integration.test_basegate import bg, standalone_merges  # noqa: F401, F811
 from tests.integration.test_gate_scope import env, g, merge_ticket  # noqa: F401, F811
 
+pytestmark = pytest.mark.component("change")
+
 
 def _file_bug(monkeypatch):
     """Run the due base gate with the real `ensure_ticket`; only `bd` is a recorder."""

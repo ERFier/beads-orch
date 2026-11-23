@@ -15,6 +15,8 @@ from beads_orch.app import gate as gates
 from beads_orch.app.gitops import C
 from beads_orch.platform import util
 
+pytestmark = pytest.mark.component("gate")
+
 
 def g(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

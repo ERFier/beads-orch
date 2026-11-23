@@ -39,6 +39,8 @@ from tests.integration.test_req_change_integration_sync import (  # noqa: F401
 from tests.kinds_modules import patch_kinds
 from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
+pytestmark = pytest.mark.component("dispatch")
+
 KEY = "db:openspec/changes/x"
 
 

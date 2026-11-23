@@ -23,6 +23,8 @@ from tests.integration.test_req_gate_reuse import (
     _state_ticket,
 )
 
+pytestmark = pytest.mark.component("gate")
+
 
 @pytest.fixture
 def cfg(monkeypatch):

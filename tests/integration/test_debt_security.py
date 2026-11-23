@@ -16,6 +16,8 @@ from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from beads_orch.services.debt import Detector, Finding
 
+pytestmark = pytest.mark.component("change")
+
 A = "csaf-toolkit"
 B = "csaf-pipeline"
 T0 = datetime(2026, 1, 1, tzinfo=UTC)

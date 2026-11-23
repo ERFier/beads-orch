@@ -15,6 +15,8 @@ from beads_orch.platform.config import C
 from beads_orch.platform.util import git
 from beads_orch.store import decisions
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 
 

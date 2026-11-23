@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+pytestmark = pytest.mark.component("change")
+
 
 def test_plan_ticket_of_the_older_change_does_not_wait_for_an_in_flight_later_change(
     workspace, monkeypatch

@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.req("REQ-159")
+pytestmark = [pytest.mark.req("REQ-159"), pytest.mark.component("change")]
 
 REPO = "csaf-toolkit"
 STEPS = ["close-candidates", "release", "propose", "approve-proposal", "plan"]

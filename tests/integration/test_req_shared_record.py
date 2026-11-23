@@ -12,6 +12,8 @@ from beads_orch.platform.config import C
 from beads_orch.store import shared, state
 from beads_orch.store.tickets import tickets
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 LOCAL = ("session", "last_gate", "gate_ok", "dispatch_pause", "paused", "runs")
 

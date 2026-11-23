@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from beads_orch.app.cli import main
 from beads_orch.app.loop import run
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
+
+pytestmark = pytest.mark.component("dispatch")
 
 DB = "csaf-toolkit"
 

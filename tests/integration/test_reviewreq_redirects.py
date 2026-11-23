@@ -12,6 +12,8 @@ from beads_orch.app import reviewreq as rr
 from beads_orch.platform.config import C
 from tests.fakes.review_host import ReviewHost
 
+pytestmark = pytest.mark.component("change")
+
 HEAD = "a" * 40
 TOKEN = "s3cr3t-redirect-token"  # noqa: S105
 REQ = reviewreq.Request(1, None, HEAD)

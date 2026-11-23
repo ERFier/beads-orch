@@ -22,6 +22,8 @@ from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 
+pytestmark = pytest.mark.component("dispatch")
+
 HEX40 = re.compile(r"[0-9a-f]{40}")
 ISSUE = {"id": "t-1", "title": "x", "labels": ["role:impl-simple"]}
 

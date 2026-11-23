@@ -17,6 +17,8 @@ from tests.e2e.test_flow_change_integration import (
     _titled,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 STATUS_COMPLETE = re.compile(r"^Drained since \d{4}-\d\d-\d\d \d\d:\d\d \(local\)$", re.M)
 
 

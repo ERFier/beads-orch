@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
+
+pytestmark = pytest.mark.component("git")
 
 NOTE = (
     "A merge of `develop` into your branch is in progress with conflicts in: README. "

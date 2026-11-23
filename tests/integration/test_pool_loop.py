@@ -31,6 +31,8 @@ from tests.e2e.test_flow import (
 )
 from tests.integration.test_pipeline_release import FAKE_TOWNCRIER, PYPROJECT
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 WAIT_S = 60  # fails a hang; nothing is timed
 

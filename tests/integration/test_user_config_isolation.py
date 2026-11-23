@@ -10,6 +10,8 @@ import pytest
 
 from tests.conftest import SRC, TESTS
 
+pytestmark = pytest.mark.component("foundation")
+
 
 @pytest.mark.parametrize("layout", ["xdg", "home-fallback"])
 def test_personal_user_toml_does_not_change_config_tests(tmp_path, layout):

@@ -14,6 +14,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 DB = "csaf-toolkit"
 TOOLS = """
 [tools.t-claude]

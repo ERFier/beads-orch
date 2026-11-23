@@ -8,6 +8,8 @@ from beads_orch.adapters.beads import bd as beads
 from beads_orch.app.kinds import plan
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 SHARED = "src/beads_orch/shared.py"
 

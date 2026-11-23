@@ -29,6 +29,8 @@ from tests.integration.test_review_requests_approval import (  # noqa: F401
 from tests.integration.test_review_requests_security import gitlog  # noqa: F401
 from tests.integration.test_review_requests_sync import entry, rr  # noqa: F401
 
+pytestmark = pytest.mark.component("dispatch")
+
 
 @pytest.fixture
 def gitlab(rr):

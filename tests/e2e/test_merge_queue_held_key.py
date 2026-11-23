@@ -14,7 +14,11 @@ from __future__ import annotations
 import stat
 import sys
 
+import pytest
+
 from tests.e2e.test_openspec import add_change, git
+
+pytestmark = pytest.mark.component("git")
 
 REPO = "csaf-toolkit"
 BRANCH = "feature/add-json-export"

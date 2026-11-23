@@ -14,6 +14,8 @@ import pytest
 import beads_orch
 from beads_orch.adapters.agents import agent_wrapper_files
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = Path(beads_orch.__file__).parent.parent
 WINDOWS = os.name == "nt"
 NAME = "orch-agent.cmd" if WINDOWS else "orch-agent"

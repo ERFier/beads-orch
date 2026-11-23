@@ -9,6 +9,8 @@ from beads_orch.app import decisions as app_decisions
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 
 

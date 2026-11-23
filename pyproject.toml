@@ -48,6 +48,7 @@ markers = [
     "serial: cannot run next to other tests; runs in the serial pass",
     "req(id): tests threat-model requirement REQ-<n>, set from `test_req<n>_` names",
     "contract(name): tests one side of the contract of component <name>",
+    "component(name): the home component of an integration or e2e test module",
 ]
 addopts = "--strict-markers"
 

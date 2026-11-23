@@ -45,6 +45,8 @@ from tests.integration.test_test_budget import (  # noqa: F401  (fixtures)
     written,
 )
 
+pytestmark = pytest.mark.component("gate")
+
 ESC = "\u001b[31m10"
 FORGED = [True, "4", 10**30, ESC]
 FIELDS = [(f, v) for f in ("gate_workers", "nice") for v in FORGED]

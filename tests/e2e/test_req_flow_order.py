@@ -10,6 +10,8 @@ import json
 import subprocess
 import time
 
+import pytest
+
 from tests.e2e.test_flow import (
     _next_ticket_in_process,
     _orch_state_path,
@@ -19,6 +21,8 @@ from tests.e2e.test_flow import (
     _wait_aborted,
     _wait_state_exists,
 )
+
+pytestmark = pytest.mark.component("dispatch")
 
 DB = "csaf-toolkit"
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}

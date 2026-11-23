@@ -11,6 +11,8 @@ from beads_orch.app import doctor, preflight
 from beads_orch.app.doctor import make_context
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("gate")
+
 WARN = "gate_target_s is set but [general] journal = false; the gate target has no data"
 
 

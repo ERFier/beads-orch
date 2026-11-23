@@ -23,6 +23,8 @@ from tests.integration.test_change_merge import env, g, replan  # noqa: F401
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_merge_service import published  # noqa: F401
 
+pytestmark = pytest.mark.component("change")
+
 K = "db:x"
 CHANGE = UnitRef(UnitKind.CHANGE, "db", "x")
 

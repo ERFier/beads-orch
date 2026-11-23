@@ -20,6 +20,8 @@ from tests.conftest import (
     run_with_deadline,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 # A parent that starts a grandchild in a session of its own (as orch does for agents), then hangs.
 HANG = (
     "import subprocess, sys, time\n"

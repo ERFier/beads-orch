@@ -18,7 +18,7 @@ from beads_orch.app import gitops
 from beads_orch.platform import config as config_module
 from beads_orch.platform import util
 
-pytestmark = pytest.mark.req("REQ-151")
+pytestmark = [pytest.mark.req("REQ-151"), pytest.mark.component("git")]
 
 
 def git(path: Path, *args: str) -> str:

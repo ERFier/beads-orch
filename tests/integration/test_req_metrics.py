@@ -27,6 +27,8 @@ from tests.integration.test_logs_metrics import (
     _write,
 )
 
+pytestmark = pytest.mark.component("telemetry")
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "orch_stats.py"
 NAMES = [f"metrics-{n}.csv" for n in ("change", "day", "role", "ticket", "tool")]
 

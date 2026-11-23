@@ -10,6 +10,8 @@ import pytest
 
 from tests.unit.test_req_install_check import HOOK, PLUGIN
 
+pytestmark = pytest.mark.component("foundation")
+
 # ---------------------------------------------------------------- (a) unit
 
 

@@ -13,6 +13,8 @@ from beads_orch.core import approval as core_approval
 from beads_orch.platform.config import C, key
 from beads_orch.store.tickets import tickets
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 SEC = "security-sensitive"
 

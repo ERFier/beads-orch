@@ -11,8 +11,12 @@ import json
 import os
 import re
 
+import pytest
+
 from tests.e2e.test_req_provider_pause import RECORD
 from tests.integration.test_manual_pause import _lines, _toolkit_ticket
+
+pytestmark = pytest.mark.component("tracker")
 
 REPO = "csaf-toolkit"
 

@@ -7,6 +7,8 @@ import pytest
 from beads_orch.app import state_text
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("tracker")
+
 REPO = "csaf-toolkit"
 
 

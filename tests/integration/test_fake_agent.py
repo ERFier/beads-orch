@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 FAKE = str(Path(__file__).parents[1] / "fakes" / "agent")
 
 

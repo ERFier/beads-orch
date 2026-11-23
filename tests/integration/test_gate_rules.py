@@ -20,6 +20,8 @@ from beads_orch.platform import journal
 from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
+pytestmark = pytest.mark.component("gate")
+
 
 def g(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

@@ -10,6 +10,8 @@ import pytest
 from beads_orch.adapters.git import ops
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("ops")
+
 
 def _load(ws):
     C.__init__()

@@ -24,6 +24,8 @@ from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import DB, _ticket, env, g  # noqa: F401
 
+pytestmark = pytest.mark.component("dispatch")
+
 TOKEN = "s3cr3t"  # noqa: S105
 
 

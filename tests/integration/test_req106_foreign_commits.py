@@ -12,6 +12,8 @@ import pytest
 from beads_orch.app import gitops
 from beads_orch.core import approval as core_approval
 
+pytestmark = pytest.mark.component("git")
+
 DB = "app"
 
 

@@ -33,6 +33,8 @@ from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import propagation
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("tracker")
+
 SHOW_BOUND = 4  # per pass: fixed sites only (target, epic+members batch, specs._closed)
 CALL_BOUND = 12  # per pass, every verb: the fixed sites plus a small margin
 

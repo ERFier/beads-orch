@@ -16,7 +16,10 @@ import pytest
 
 from tests.e2e.test_flow import _readme_ticket, _state_ticket
 
-pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
+pytestmark = [
+    pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc"),
+    pytest.mark.component("gate"),
+]
 
 WINDOW_S = 4
 

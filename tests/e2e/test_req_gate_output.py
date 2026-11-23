@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.integration.test_req_gate_output import (
     BIG,
     END,
@@ -24,6 +26,8 @@ from tests.integration.test_req_gate_output import (
     _state,
     _ticket,
 )
+
+pytestmark = pytest.mark.component("gate")
 
 
 @POSIX

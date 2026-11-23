@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.integration.test_req_gate_rerun import _docs_ticket, _once_fail
+
+pytestmark = pytest.mark.component("tracker")
 
 
 def _state_file(ws):

@@ -11,6 +11,8 @@ import pytest
 from beads_orch.adapters.agents import agent_wrapper_files
 from tests.unit.test_agent_wrapper import SRC, WINDOWS
 
+pytestmark = pytest.mark.component("runner")
+
 
 def test_run_writes_wrapper(workspace):
     ws = workspace()

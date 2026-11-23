@@ -13,7 +13,10 @@ import pytest
 
 from tests.conftest import PROC_DEADLINE
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc and SIGKILL semantics")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="needs /proc and SIGKILL semantics"),
+    pytest.mark.component("dispatch"),
+]
 
 ROOT = Path(__file__).resolve().parents[2]
 

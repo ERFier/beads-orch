@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 
 @pytest.fixture
 def ws(workspace, monkeypatch, tmp_path):

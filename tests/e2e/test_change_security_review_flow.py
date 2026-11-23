@@ -16,6 +16,8 @@ from tests.e2e.test_flow_change_integration import (
     _titled,
 )
 
+pytestmark = pytest.mark.component("change")
+
 
 def _members(ws):
     return _titled(ws, "Implement spec task")

@@ -11,6 +11,8 @@ import beads_orch
 from beads_orch.adapters import specs as adapters_specs
 from tests.e2e.test_openspec import TASKS, add_change, archives, change_tickets, git
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 NAME = "add-json-export"
 LABEL = f"change:{NAME}"
