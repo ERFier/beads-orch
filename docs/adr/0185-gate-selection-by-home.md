@@ -82,11 +82,18 @@ change measures gate durations before and after.
    `full` is never narrowed (REQ-175 (e), unchanged).
 4. **A unit test bounds the selection per component (REQ-762).** For each component with a
    non-contract module, the test runs the selector on the real tree for a change of only its largest
-   non-contract module by line count (ties by name) and fails when more than 25 % of the integration
-   and e2e test modules are kept, naming the component, the module and the count. A component of
-   contract modules only is skipped as "contract only", since any change of it selects everything. If
-   a component exceeds the bound after homes are assigned, the task asks a human instead of loosening
-   the bound or assigning homes against Decision 1.
+   non-contract module other than an `__init__.py` by line count (ties by name) and fails when more
+   than 25 % of the integration and e2e test modules are kept, naming the component, the module and
+   the count. A change to an `__init__.py` selects everything by design (for example
+   `adapters/git/__init__.py` of `git` and `adapters/beads/__init__.py` of `tracker`), so it is never
+   the sample. A component of contract modules only is skipped as "contract only", since any change
+   of it selects everything. If a component exceeds the bound after homes are assigned, the task asks
+   a human instead of loosening the bound or assigning homes against Decision 1.
+   Amended 2026-11-23 (beads-orch-mvcry.20): the `__init__.py` exclusion, after the human decision
+   on beads-orch-mvcry.16. The same task split the catch-all component `change` into `change`,
+   `debt` (the debt detectors) and `review-requests`, moved `app/reactions.py` from `dispatch` into
+   `change` (its subscribers are change behaviour) and re-homed the test modules to the component
+   whose behaviour each tests. The bound stays at 25 %.
 
 ## Rejected alternatives
 
