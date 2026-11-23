@@ -329,7 +329,8 @@ def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monk
     started = re.findall(rf"(\S+) \({REPO}\): starting", before)
     started = [x for x in started if x not in {f"{w}.1" for w in waiting}]
     assert len(started) == 2 and started[0] == tid and not set(started) & set(held)
-    assert all(f"{w}: merge waits (change)" in before for w in waiting)
+    # (the sync of the open changes finds the conflict before the merge queue is reached, so a
+    # waiting member's merge is held without a "merge waits" line)
     assert re.findall(r"(\S+): merged into", before) == [tid]
     assert _contains_develop(ws)
     assert "conflict" not in rec
@@ -492,13 +493,12 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     _plan(ws)
     _drive_one_member(ws)
     _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
-    # the first pass queues the member's merge, the second finds the conflict and files the
-    # resolution ticket and runs it once; a resolver that leaves the conflict makes that run
-    # fail the same way every time (a resolving one may finish it up to its review, depending on
-    # timing), and reopening the ticket makes it ready again for the final pass
+    # the first pass syncs the base into the branch (beads-orch-t0ato), finds the conflict, files
+    # the resolution ticket and runs it once; a resolver that leaves the conflict makes that run
+    # fail (a resolving one may finish it up to its review, depending on timing), and reopening
+    # the ticket makes it ready again for the final pass
     monkeypatch.setenv("FAKE_RESOLVER", "leave")
-    for _ in range(2):
-        ws.orch("run", "--once", "--max", "1")
+    ws.orch("run", "--once", "--max", "1")
     monkeypatch.setenv("FAKE_RESOLVER", "union")
     ((tid, ticket),) = _resolution(ws).items()
     assert "awaiting-review" not in ticket["labels"], ticket
@@ -645,6 +645,96 @@ def test_rerun_of_a_member_with_a_kept_worktree_gets_the_moved_base(workspace, t
     ]
     assert lines
     assert lines[-1].endswith(" yes"), lines
+
+
+# ------------------------------------------- beads-orch-t0ato: a base move syncs every open change
+
+
+def _open_change_b(ws, *, file: str | None = None) -> tuple[str, str]:
+    """An open change B with an epic but no member that could run, and its integration branch
+    (with `file` committed on it when given). Returns (epic, branch)."""
+    branch = "feature/other"
+    epic = ws.bd(REPO, "create", "Change B", "-t", "epic")["id"]
+    _git(ws, "branch", branch, "develop")
+    if file:
+        wt = ws.root / "b-wt"
+        _git(ws, "worktree", "add", "-q", str(wt), branch)
+        (wt / file).write_text("b\n", encoding="utf-8")
+        for args in (["add", "."], ["commit", "-qm", "B work"]):
+            subprocess.run(
+                ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+                cwd=wt,
+                check=True,
+                capture_output=True,
+            )
+        _git(ws, "worktree", "remove", "--force", str(wt))
+    sf = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(sf.read_text(encoding="utf-8")) if sf.exists() else {}
+    state.setdefault("specs", {})[f"{REPO}:openspec/changes/other"] = {
+        "integration": True,
+        "epic": epic,
+        "tickets": {},
+        "integration_branch": branch,
+    }
+    sf.parent.mkdir(exist_ok=True)
+    sf.write_text(json.dumps(state), encoding="utf-8")
+    return epic, branch
+
+
+def _merge_change_a_into_develop(ws) -> None:
+    """Change A (planned before B's ticket exists, so no tracked beads file is dirty) runs its
+    members; its change merge is approved and run."""
+    epic = _drive_to_epic(ws)
+    if epic["status"] != "closed":
+        ws.approve_and_run(epic["id"])
+    for _ in range(6):
+        if _state(ws)["specs"][KEY].get("change_merge") == "merged":
+            ws.orch("run", "--once")  # the sync of the other open changes is at the latest here
+            return
+        ws.orch("run", "--once")
+    raise AssertionError(f"change A never merged: {_state(ws)['specs'][KEY]} {ws.issues(REPO)}")
+
+
+def _contains(ws, branch):
+    return (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "develop", branch],
+            cwd=ws.root / REPO,
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def test_a_change_merge_syncs_the_other_open_change_before_any_of_its_members_run(workspace):
+    ws = workspace()
+    _configure(ws, approval=False)
+    _plan(ws)
+    _, branch = _open_change_b(ws)
+    before = _rev(ws, "develop")
+    _merge_change_a_into_develop(ws)
+    assert _rev(ws, "develop") != before
+    assert _contains(ws, branch)
+    console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+    assert f"{KEY.replace('add-json-export', 'other')}: synced develop" in console
+
+
+def test_a_change_merge_that_conflicts_with_another_open_change_files_the_resolution_ticket(
+    workspace, monkeypatch
+):
+    monkeypatch.setenv("FAKE_RESOLVER", "leave")
+    ws = workspace()
+    _configure(ws, approval=False, resolver=True)
+    # B edits a file that change A's merge brings into develop as well
+    _plan(ws)
+    _, branch = _open_change_b(ws, file="1.1.py")
+    tip = _rev(ws, branch)
+    _merge_change_a_into_develop(ws)
+    assert not _contains(ws, branch)
+    assert _rev(ws, branch) == tip
+    assert len(_titled(ws, f"Merge develop into {branch}")) == 1
+    assert _state(ws)["specs"][f"{REPO}:openspec/changes/other"]["conflict"]
 
 
 def _land_on_integration_once(ws, tmp_path, member, path):
