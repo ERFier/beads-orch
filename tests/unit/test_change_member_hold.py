@@ -71,19 +71,6 @@ def row(tid="db-5", parent="db-1", **kw) -> dict:
     return {"id": tid, "parent": parent, "labels": [], **kw}
 
 
-def test_reparented_ticket_of_finished_change_asks_once(env):
-    s = state(done=True)
-    i = row()
-    env.rows.update({"db-5": i, "db-1": {"id": "db-1", "parent": None}})
-    for _ in range(3):
-        assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is not None
-        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
-    assert len(env.asked) == 1
-    assert env.asked[0].answerer == "human"
-    assert env.asked[0].question.startswith("db-5 cannot join its change: ")
-    assert env.held == ["db-5"]
-
-
 def test_recorded_member_of_blocked_change_is_held_with_question(env):
     s = state(blocked="why", tickets={"db-5": []})
     env.rows.update({"db-5": row(), "db-1": {"id": "db-1", "parent": None}})
@@ -124,32 +111,25 @@ def test_cyclic_parent_chain_is_held_once(env):
 
 
 @pytest.mark.parametrize(
-    ("how", "tid", "row_kw"),
+    ("tid", "recorded", "row_kw"),
     [
-        ("recorded", "db-5", {}),
-        ("prefix", "db-1.5", {"parent": None}),
+        ("db-5", False, {}),  # reparented: parent is the change epic
+        ("db-5", True, {"parent": None}),  # recorded membership alone
+        ("db-5", True, {"parent": None, "labels": ["role:work"]}),
+        ("db-1.5", False, {"parent": None}),  # epic-prefixed id alone
     ],
 )
-def test_open_recorded_or_prefix_member_of_finished_change_is_held(env, how, tid, row_kw):
-    s = state(done=True, tickets={tid: []} if how == "recorded" else {})
+def test_open_member_of_finished_change_is_held_once(env, tid, recorded, row_kw):
+    s = state(done=True, tickets={tid: []} if recorded else {})
     env.rows.update({tid: row(tid=tid, **row_kw), "db-1": {"id": "db-1", "parent": None}})
     for _ in range(2):
+        assert gitops.held_change("db", tid, s, env.rows[tid]) is not None
         assert gitops.ticket_worktree("db", env.rows[tid], s) is None
     ok, _why, kind = gitops.do_merge("db", tid, s)
     assert (ok, kind) == (False, "change")
     assert len(env.asked) == 1 and env.held == [tid] and env.merged == []
-
-
-@pytest.mark.parametrize("lbls", [[], ["role:work"]])
-def test_recorded_member_of_finished_change_without_parent_or_change_label_is_held(env, lbls):
-    s = state(done=True, tickets={"db-5": []})
-    env.rows["db-5"] = row(parent=None, labels=lbls)
-    for _ in range(2):
-        assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is not None
-        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
-    ok, _why, kind = gitops.do_merge("db", "db-5", s)
-    assert (ok, kind) == (False, "change")
-    assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []
+    assert env.asked[0].answerer == "human"
+    assert env.asked[0].question.startswith(f"{tid} cannot join its change: ")
 
 
 @pytest.mark.parametrize("lbls", [[], ["role:work"]])
