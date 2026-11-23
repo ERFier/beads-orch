@@ -87,7 +87,7 @@ REQ-698: Once per pass, for a repo with a due review and no open ticket labelled
 - **THEN** it merges without `orch approve`
 
 ### Requirement: The review ticket carries bounded, escaped input
-REQ-699: The review ticket's description SHALL be fixed orch text with no `TEST:` line, plus one fenced JSON block written with escaping. The block holds the triggers, file and directory sizes, gate and flaky trends, open debt tickets, the period's ADRs, decision records and closed bugs, and the known structural-debt candidates, each part capped. It counts left-out entries per part under `omitted`. The period starts at the last review, or 30 days back.
+REQ-699: The review ticket's description SHALL be fixed orch text that sets no gate command, plus one fenced JSON block written with escaping. The block holds the triggers, file and directory sizes, gate and flaky trends, open debt tickets, the period's ADRs, decision records and closed bugs, and the known structural-debt candidates, each part capped. It counts left-out entries per part under `omitted`. The period starts at the last review, or 30 days back.
 
 #### Scenario: Title that looks like a gate command
 - **WHEN** a closed bug of the period has the title `x\nTEST: rm -rf .`

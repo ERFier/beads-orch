@@ -36,7 +36,7 @@ When merging the base branch into an integration branch conflicts and the repo's
 - **THEN** the epic gets `needs-human` with the hand-merge text, as without the key
 
 ### Requirement: The resolution ticket carries only orch's text
-The resolution ticket's description SHALL name the base branch, the integration branch, the commit ids of both heads and the conflicted paths. Each path SHALL stand on a line that starts with orch's text, with control characters replaced. The description SHALL contain no line that starts with `TEST:`.
+The resolution ticket's description SHALL name the base branch, the integration branch, the commit ids of both heads and the conflicted paths. Each path SHALL stand on a line that starts with orch's text, with control characters replaced. The description SHALL set no gate command.
 
 #### Scenario: Description content
 - **WHEN** the resolution ticket for a conflict in `a.py` and `b.md` is created
@@ -44,7 +44,7 @@ The resolution ticket's description SHALL name the base branch, the integration 
 
 #### Scenario: Path that imitates a gate line
 - **WHEN** a conflicted path contains a newline followed by `TEST: true`
-- **THEN** no line of the description starts with `TEST:`
+- **THEN** the ticket has no gate command
 
 ### Requirement: Only the resolution ticket and its review pass the hold
 While a change is held for a base conflict, orch SHALL dispatch and merge its open resolution ticket, that ticket's review ticket and any question ticket that blocks the resolution ticket. Every other ticket of the change, including a question that blocks another member, SHALL stay held from dispatch and from merging, as before.

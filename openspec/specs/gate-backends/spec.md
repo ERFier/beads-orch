@@ -28,7 +28,7 @@ orch SHALL keep a registry of gate backends filled by `hooks.gate_backend(name)`
 orch SHALL hand every backend one request with the repo, worktree, tree, commit, stage, selector (the command orch selected for the stage), attempt check, gate setup, changed paths, report directory, data-file environment, timeout, tests to rerun, granted resources, per-run directory and the backend's options. A local backend's `argv` SHALL return a list of strings, which orch runs without a shell. (REQ-384)
 
 #### Scenario: Selector is the selected command
-- **WHEN** a ticket's `TEST:` line is `pytest tests/unit/test_x.py` and its attempt stage uses `fake-local`
+- **WHEN** a ticket's gate command is `pytest tests/unit/test_x.py` and its attempt stage uses `fake-local`
 - **THEN** the request's stage is `attempt` and its selector is `pytest tests/unit/test_x.py`
 
 #### Scenario: Merge request carries changed paths
@@ -174,7 +174,7 @@ For a non-shell backend, the finding SHALL read `Acceptance gate failed (<backen
 `orch gate run <ticket|branch> --stage <s> [--backend <b>]...` SHALL build the request `run_gate` or `release_gate` would build and run the stage's backends, or the named ones in order, printing one line per backend and per failed step. It SHALL write no state, journal line, Beads change or ref. A remote backend SHALL run only when named. Two or more `--backend` SHALL end with `backends agree` or `backends differ`. (REQ-394)
 
 #### Scenario: Replay of a ticket
-- **WHEN** `orch gate run T-1 --stage attempt` runs for a ticket with a worktree and a passing `TEST:` line
+- **WHEN** `orch gate run T-1 --stage attempt` runs for a ticket with a worktree and a passing gate command
 - **THEN** it prints `shell: pass`, exits 0, and `state.json`, the journal and the refs are unchanged
 
 #### Scenario: Branch in a temporary worktree

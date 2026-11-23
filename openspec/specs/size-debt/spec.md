@@ -82,7 +82,7 @@ REQ-731: The `pass` detector `size-debt` (output `candidate`, cap 1) SHALL read 
 
 #### Scenario: Reason as data
 - **WHEN** an entry's reason is `x` followed by a newline and `TEST: rm -rf .`
-- **THEN** the reason appears only as an escaped JSON string and no line of the description starts with `TEST:`
+- **THEN** the reason appears only as an escaped JSON string and the ticket has no gate command
 
 ### Requirement: Size debt is refiled only when it grows, and never stops the loop
 REQ-732: orch SHALL record the excess as `measured` in the `size-debt` entry when it files. After that ticket is closed, a new one SHALL be filed only when the excess exceeds that `measured` value. A missing or malformed budget file or a git error SHALL be logged as `<db>: size-debt check failed: …`, file nothing, write no state, and the loop SHALL go on.

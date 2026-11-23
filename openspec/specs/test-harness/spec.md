@@ -345,11 +345,11 @@ The restore of the run's ticket's `test` field SHALL be tested in process agains
 - **THEN** it records `set_metadata` with the old value, `set_metadata` with the old value, `unset_metadata`, and the log line `t1: restoring test field failed: 1`, and no log line or returned line holds the old value
 
 ### Requirement: Gate command field writes keep one e2e flow
-The proposal ticket's field and its `TEST:` line fallback SHALL be tested in process against `pipeline._propose`. The existing e2e proposal flow SHALL show the field on the proposal ticket. Every REQ id and every `gate-command-field` scenario SHALL keep at least one test.
+The proposal ticket's field and its hold without metadata SHALL be tested in process against `pipeline._propose`. The existing e2e proposal flow SHALL show the field on the proposal ticket. Every REQ id and every `gate-command-field` scenario SHALL keep at least one test.
 
 #### Scenario: Proposal ticket without metadata in process
 - **WHEN** the unit test runs `pipeline._propose` without metadata support
-- **THEN** the proposal ticket's description is the one with its `TEST:` line, as before `gate-command-field`
+- **THEN** the proposal ticket is held with `needs-human` and its description holds no gate line
 
 #### Scenario: E2e count of the gate command field
 - **WHEN** `tests/e2e` is collected after this change
