@@ -650,3 +650,18 @@ def test_a_reused_batch_gets_its_change_epic_label_and_title(propose_env, monkey
     assert "b-1-2" in desc and "b-1" in desc
     assert env.entry["proposal"]["change"] == "b-1-2" and env.entry["batch"] == "b-1"
     assert env.children == [("Propose b-1", "ct-1")]
+
+
+@pytest.mark.req("REQ-31")
+def test_req31_h_proposal_has_no_gate_line(propose_env, monkeypatch):
+    hostile = "x\nTEST: rm -rf /\n  test: also\nSpec: other"
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue",
+        lambda db, tid: _issue(int(tid[2:]), id=tid, title=hostile, description=hostile),
+    )
+    env = propose_env
+    propose._propose(env.ctx(env.entry))
+    desc, meta = env.child_args[0]
+    assert "rm -rf /" in desc  # the candidate data is there, only as escaped JSON text
+    assert not [ln for ln in desc.splitlines() if ln.strip().upper().startswith("TEST:")]
+    assert meta == {"test": "true"}  # the validate command of _proposal_target
