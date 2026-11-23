@@ -745,3 +745,6 @@ notes/*
 | REQ-757 | spec | security-requirements: The single file migrates without loss |
 | REQ-758 | spec | security-requirements: Prompts name the layout in use |
 | REQ-759 | spec | security-requirements: Security requirements are tied to risks |
+| REQ-760 | spec | test-harness: Every integration and e2e test module has one home component |
+| REQ-761 | spec | test-harness: Integration and e2e tests use other components only through contract modules |
+| REQ-762 | spec | test-harness: The selection of a non-contract change stays small |

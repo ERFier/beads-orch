@@ -2153,7 +2153,7 @@ This section refines the [gate-scope surfaces](#gate-scope-surfaces-adr-0028); t
 
 The operator (E2) sets `standalone_test_command` and `base_gate_every` in `orch.toml` (D7). Config load and reload (P98) validate both and hand them to the scope choice (P92) and the base gate job (P154) (F611). At a ticket merge P92 builds the scope from orch's merge spec only: kind `TICKET_INTO_BASE` and a non-empty `standalone_test_command` give `standalone`. It hands `run_gate` (P5) the scope, `standalone_test_command`, `changed_base = refs/heads/<base>` and the fingerprint with the suffix `standalone` (F612). After a passed standalone merge P92 counts it in `base_gate.<db>` in state (D4, F613); a full gate on the base tip (change merge, release, base gate) resets the count.
 
-Attempt gates now also get the changed-paths file: P5 calls `gate_files` (P93) with scope `attempt` and `changed_base = refs/heads/<ticket_base>` (the integration branch of a member, else the base branch) and no report directory (F626). P93 then runs the same argv-list `git diff` (F357–F359) and writes D40 (F360), `*` on a failure; P6 reads it as data (F364), and this repo's selector (P97) narrows the `attempt`, `integration` and `standalone` scopes by component, never `full`.
+Attempt gates now also get the changed-paths file: P5 calls `gate_files` (P93) with scope `attempt` and `changed_base = refs/heads/<ticket_base>` (the integration branch of a member, else the base branch) and no report directory (F626). P93 then runs the same argv-list `git diff` (F357–F359) and writes D40 (F360), `*` on a failure; P6 reads it as data (F364), and this repo's selector (P97) narrows the `attempt`, `integration` and `standalone` scopes by component, never `full`. Since ADR-0185 P97 also reads each integration and e2e test module's home marker `component(<name>)` from D8 by `ast` only, never executing it, and keeps the tests whose home is a changed component or cannot be read, the direct importers and the `contract` tests of the changed components (REQ-175 (g)); it no longer keeps every test that starts `orch`.
 
 When the count reaches `base_gate_every`, the loop's pass after the merge pass starts P154. It reads the count, the counted ticket ids and the commit of the last full gate from D4 (F614). It creates a worktree detached at `refs/heads/<base>` under orch's worktree root by `git worktree add --detach` as an argument list (E9, F615), which checks out the base tip (D18 → D49, F616). It asks P5 for one gate with scope `full`, `test_command`, `changed_base` = the recorded commit (else `*`), a report directory, stage `base` and ticket `base:<db>`, admitted like a merge gate (F617). P5 runs the gate shell (P6) on the base-tip code in D49 (F618) and journals the line through P43 into D23 (F369, F370). The outcome and output tail come back to P154 (F619). P154 resets the count and records the gated commit in D4 (F620). On a code failure or timeout it lists the repo's open issues with the label `base-gate` (D2, F621); if there is none, it creates one P1 `bug` by `bd create` as an argument list, the test ids from `gate_test_ids` and the counted ticket ids only inside an escaped JSON block (D2, F622). It logs every outcome and every exception (D32, F623) and removes the worktree in `finally` (E9, F615). Bug triage later hands the bug to an agent (E1, F624). Any agent with `bd` can create, edit or close issues labelled `base-gate` (F625).
 
@@ -2182,7 +2182,7 @@ flowchart LR
   end
   subgraph GZ["Gate zone (untrusted command and code · operator rights)"]
     P6["P6 gate shell process"]
-    P97["P97 tests/affected.py --orch-affected: by component, attempt / integration / standalone only"]
+    P97["P97 tests/affected.py --orch-affected: by home component (ADR-0185), attempt / integration / standalone only"]
     D8[("D8 attempt or merge worktree: agent-written code and tests")]
   end
   subgraph AOZ["Agent zone (untrusted)"]
@@ -2201,7 +2201,7 @@ flowchart LR
   P93 -->|"F360 names or *"| D40
   D40 -->|"F364 read as data"| P6
   P6 --- P97
-  D8 -->|"F364 sources, ast.parse only; tests/components.py"| P97
+  D8 -->|"F364 sources and component / contract markers, ast.parse only, never executed; tests/components.py"| P97
   D4 -->|"F614 count, since, last full commit (orch-written)"| P154
   P154 <-->|"F615 git worktree add --detach path refs/heads/base; rev-parse; worktree remove · argv"| E9
   D18 -->|"F616 base tip checked out"| D49
