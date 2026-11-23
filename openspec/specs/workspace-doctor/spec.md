@@ -190,7 +190,7 @@ orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candid
 
 #### Scenario: Old bd
 - **WHEN** the `bd` on `PATH` has no `--set-metadata` flag
-- **THEN** the `bd` line shows `fail` with `bd lacks --set-metadata` and `orch cannot set gate commands`, and a ticket's `TEST:` description line is not run as its gate
+- **THEN** the `bd` line shows `fail` with `bd lacks --set-metadata` and `orch cannot set gate commands`, and a ticket whose description holds a `TEST:` line has no gate command from it
 
 #### Scenario: Current bd
 - **WHEN** `bd create --help` lists `--metadata` and `bd update --help` lists `--set-metadata` and `--unset-metadata`
