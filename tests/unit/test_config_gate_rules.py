@@ -75,6 +75,30 @@ def test_req324_rejects(tmp_path, value, key, reason):
         assert message.startswith(f"orch.toml: [repos.sys] gate_rules[{index}] {key} ")
 
 
+@pytest.mark.parametrize("light", ["yes", 1, 0, None])
+def test_gate_rules_light_must_be_a_boolean(light):
+    from beads_orch.platform.config import _check_gate_rules
+
+    repos = {
+        "sys": {
+            "gate_rules": [{"name": "docs", "paths": ["docs/**"], "command": "x", "light": light}]
+        }
+    }
+    with pytest.raises(ConfigError) as exc:
+        _check_gate_rules(repos)
+    message = str(exc.value)
+    assert message == (
+        f"orch.toml: [repos.sys] gate_rules[0] light must be a boolean, got {light!r}"
+    )
+
+
+@pytest.mark.parametrize("light", [True, False])
+def test_gate_rules_light_bool_is_accepted(tmp_path, light):
+    path = write(tmp_path, repo=f"gate_rules = [{rule(light=light)}]")
+    cfg = Config().load(path)
+    assert cfg.repos["sys"]["gate_rules"][0]["light"] is light
+
+
 @pytest.mark.parametrize("pattern", ["docs/**", "**", "*.md", "docs/[ab]*.md"])
 def test_req324_accepts(tmp_path, pattern):
     path = write(tmp_path, repo=f"gate_rules = [{rule(paths=[pattern])}]")
