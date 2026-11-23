@@ -30,8 +30,8 @@ lines = 2294
 reason = "ratchet start 2141; +9 bdpnz.9 gate-field probe; +55 bdne1.10; +54 l5r2j.10; x7qd5.6 gate_trend_pct; 5i2t6 +27 detached-checkout probe; shares doctor.py private helpers, a split needs a new module plus boundary entries; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2406
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-cx32s.4, .5 and the review fixes of beads-orch-cx32s: change-membership adoption and its hold (adopt_member, _hold_member, held_change) belong with change_of and cannot move in this fix; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+lines = 2526
+reason = "raised by beads-orch-cx32s (membership adoption: adopt_member, _target_change, _parent_chain, _hold_member, _no_target, held_change) on top of develop's t0ato.5/c3pex.4/8xg3x.4 growth: these functions call change_of, is_member and the private change/question repos of this module and have no second caller, and moving them needs a new module plus boundary-budget entries, which is the size-debt candidate's work, not this fix; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034
@@ -54,12 +54,12 @@ lines = 1303
 reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: RestartMark gains its version field next to the other run-record types, so the code cannot move in this change; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
-lines = 1814
-reason = "beads-orch-bdpnz.9 (REQ-751) key checks in _check_gate_keys' repo loop; boundary-debt keys (REQ-736) share the size-debt validator; l5r2j.8 _check_path_debt (REQ-742); x7qd5.6 gate_trend_pct check; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+lines = 1816
+reason = "beads-orch-sm5bo.4 light check in _check_gate_rules (cannot move in this change); bdpnz.9 key checks; boundary-debt keys share size-debt validator; l5r2j.8 _check_path_debt; x7qd5.6 gate_trend_pct; reduce via size-debt candidate"
 
 [files."src/beads_orch/platform/journal.py"]
-lines = 1499
-reason = "recorded at ratchet start; raised by beads-orch-qhd0x (append_agent findings parameter) and beads-orch-x7qd5.5 (debt_windows, REQ-752, beside debt_window; it cannot leave the gate readers in this change)"
+lines = 1510
+reason = "recorded at ratchet start; raised by qhd0x (append_agent), x7qd5.5 (debt_windows), beads-orch-sm5bo.5 (append_gate admission fields) and beads-orch-sm5bo.6 (est_source field of the gate line; the gate line writer cannot move in this change)"
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1237

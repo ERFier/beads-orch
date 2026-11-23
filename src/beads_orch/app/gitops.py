@@ -1798,6 +1798,20 @@ def _finished_member(db: str, i: dict, s: dict, hold: bool) -> tuple[ChangeUnit 
     return None, None
 
 
+def _no_target(
+    db: str, i: dict, s: dict, hold: bool, recorded: ChangeUnit | None
+) -> tuple[ChangeUnit | None, str | None]:
+    """No current parent or label names a change: a recorded member of a blocked change is held,
+    one of a finished change is held, any other recorded member keeps its record."""
+    if recorded is None:
+        return _finished_member(db, i, s, hold)
+    if recorded.blocked and i["id"] != recorded.epic and not _orch_own(i, s):
+        return _held_problem(
+            db, i, s, hold, recorded, f"change {recorded.epic or recorded.key} is blocked"
+        )
+    return recorded, None
+
+
 def adopt_member(
     db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True
 ) -> tuple[ChangeUnit | None, str | None]:
@@ -1811,16 +1825,16 @@ def adopt_member(
     unless the ticket is the resolution ticket of that change, its review or a question blocking
     it. `by_label` false ignores the label."""
     tid = i["id"]
+    recorded = change_of(db, tid, s, held=True)
     if i.get("parent") is None and not labels(i):
         found = change_of(db, tid, s)
-        return (found, None) if found is not None else _finished_member(db, i, s, hold)
-    recorded = change_of(db, tid, s, held=True)
+        if found is not None:
+            return found, None
+        return _no_target(db, i, s, hold, recorded)
     rec, problem = _target_change(db, i, s, by_label=by_label)
     if rec is None:
         if problem is None:
-            if recorded is None:
-                return _finished_member(db, i, s, hold)
-            return recorded, None
+            return _no_target(db, i, s, hold, recorded)
         return _held_problem(db, i, s, hold, None, problem)
     if rec.done:  # an open recorded or prefix member of a finished change is held as well
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is finished")
@@ -2264,6 +2278,111 @@ def sync_integration(db: str, rec: ChangeUnit, s: dict) -> tuple[str, list[str]]
             log(f"{k}: temporary worktree {path} not removed: {e}")
 
 
+_WT_LOGGED: dict[Path, str] = {}
+
+
+def _update_member_worktrees(db: str, rec: ChangeUnit, s: dict, branch: str) -> None:
+    """Update the idle, clean member worktrees of `rec` from its integration branch.
+
+    Members are `rec.tickets` and every worktree directory `change_of` assigns to the change. A
+    busy member (claimed key, running job or running review holding its key) is skipped; a failed
+    update is retried each pass and logged once per reason (beads-orch-t0ato)."""
+    jobs = pool.running_jobs()
+    running = {j.tid for j in jobs}
+    for gone in [w for w in _WT_LOGGED if not w.exists()]:
+        del _WT_LOGGED[gone]
+    root = wt_path(db, "x").parent
+    names = set(rec.tickets)
+    if root.is_dir():
+        names |= {
+            p.name
+            for p in root.iterdir()
+            if p.is_dir()
+            and not p.is_symlink()
+            and (cr := change_of(db, p.name, s)) is not None
+            and cr.key == rec.key
+        }
+    out = git("worktree", "list", "--porcelain", cwd=repo_path(db), check=False).stdout
+    heads: dict[str, str] = {}
+    cur = ""
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            cur = str(Path(line[9:]).resolve())
+        elif line.startswith("branch refs/heads/"):
+            heads[cur] = line[18:]
+    for tid in sorted(names):
+        path = wt_path(db, tid)
+        key = pool.ticket_key(db, tid)
+        own = ticket_repo(s).ticket(db, tid).branch
+        if (
+            not path.is_dir()
+            or path.is_symlink()
+            or not own
+            or heads.get(str(path.resolve())) != own
+            or decided_tip(s, db, tid)  # approved: only the merge service moves its tip
+        ):
+            continue
+        if any(j.tid == tid or key in j.keys for j in jobs):
+            continue
+        if running.intersection(ticket_repo(s).reviews_of(db, tid)):
+            continue  # a running review reads and tests this worktree
+        with pool.claim({key}, wait=False) as ok:
+            if not ok:
+                continue
+            why = update_checkout(path, f"refs/heads/{branch}")
+        if not why:
+            _WT_LOGGED.pop(path, None)
+        elif _WT_LOGGED.get(path) != why:
+            _WT_LOGGED[path] = why
+            log(f"{tid}: worktree {path} not updated from {branch} ({why}); its work is kept")
+
+
+def sync_open_changes(s: dict) -> None:
+    """Sync the base into every open integration branch of each repo (ADR-0019 amendment).
+
+    The base moves only when something merges into it, so a pass that finds a branch without the
+    base commits catches every such move, including those of a change none of whose members runs.
+    A branch with a running merge is retried on the next pass; a conflict takes the ADR-0038
+    path of `sync_integration`."""
+    for rec in list(change_repo(s).changes()):
+        if not rec.integration or rec.done or rec.blocked or not rec.epic:
+            continue
+        db, name = rec.ref.db, rec.integration_branch
+        if db not in all_dbs() or not name or _conflict_of(rec) or _ticket_of(rec) is not None:
+            continue
+        rp = repo_path(db)
+        if git(
+            "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", cwd=rp, check=False
+        ).returncode:
+            continue
+        base_ref = f"refs/heads/{base_of(db)}"
+        try:
+            contained = (
+                git(
+                    "merge-base",
+                    "--is-ancestor",
+                    base_ref,
+                    f"refs/heads/{name}",
+                    cwd=rp,
+                    check=False,
+                ).returncode
+                == 0
+            )
+            if not contained:
+                with pool.claim({pool.target_key(db, name)}, wait=False) as ok:
+                    if ok:
+                        state = sync_integration(db, rec, s)[0]
+                        if state == "merged":
+                            sha = git("rev-parse", "--short", base_ref, cwd=rp).stdout.strip()
+                            log(f"{rec.key}: synced {base_of(db)} {sha}")
+                        rec = _current(s, rec)
+            if _conflict_of(rec) or _ticket_of(rec) is not None:
+                continue
+            _update_member_worktrees(db, rec, s, name)
+        except Exception as e:  # noqa: BLE001
+            log(f"{rec.key}: base sync failed: {type(e).__name__}: {one_line(str(e), 200)}")
+
+
 def check_changes(s: dict) -> None:
     """Clear the holds of integration records: a conflict once the base is merged by hand,
     `blocked` once the epic lost `needs-human` (ADR-0019 Decision 4)."""
@@ -2306,6 +2425,7 @@ def check_changes(s: dict) -> None:
                 label_rm(db, epic, "needs-human")
                 decisions.drop_change(s, db, PurePosixPath(rec.ref.key).name)
                 log(f"{k}: no integration branch; the change uses {base_of(db)}")
+    sync_open_changes(s)
     _prune_replanned_refs()
 
 

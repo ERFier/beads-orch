@@ -599,8 +599,9 @@ Put the rule tables after all plain keys of the `[repos.<db>]` table. The key is
 | `paths` | required, non-empty list of globs | the paths the rule covers |
 | `command` | required, non-empty string | the gate command for those paths |
 | `stages` | non-empty list without duplicates, default all three | the gates the rule applies to |
+| `light` | boolean, default `false` | `true` declares that the rule runs no test suite (linters, a docs build). It lowers the admission need of a gate the rule chooses, see [Admission](#admission-of-rule-gates). Set it only on a rule that runs no test suite. |
 
-Any other key, and a `gate_rules` value that is not a list of tables, stops every `orch` command with exit 2 and a message naming the repo, the rule and the key; on reload the previous configuration is kept.
+Any other key, a non-boolean `light`, and a `gate_rules` value that is not a list of tables, stops every `orch` command with exit 2 and a message naming the repo, the rule and the key; on reload the previous configuration is kept.
 
 ### Stages
 
@@ -652,13 +653,25 @@ The first line is logged before `<stage> gate started`; the others only when rul
 
 `orch doctor --gate` probes every rule command after `gate_setup` and names a missing program as `gate_rules[<name>]`.
 
+### Admission of rule gates
+
+A gate whose command `gate_rules` chose is keyed by `<stage>:rule:<digest>`, a digest of all selected rule names and the complete command it runs (the attempt check included). A rule whose command changed therefore starts without history. Its admission has three cases, checked in this order:
+
+1. **Own history.** When the key has past runs, their estimate is used, and nothing else is. The gate takes no `max_gates` slot when that estimate is below 1 core and below 512 MB (a light gate). The waiting message of a rule gate names its estimate and source.
+2. **Declared light.** With no history and every selected rule declaring `light = true`, the gate is admitted at 256 MB and 0.5 core and takes no `max_gates` slot.
+3. **Full-gate fallback.** Otherwise the gate is admitted on the full-gate estimate and takes a `max_gates` slot. orch cannot tell a docs rule from one that runs a test suite, so it does not assume the gate is light.
+
+The gate CPU share and the memory checks apply in all three cases. A full gate never borrows an estimate from rule-chosen runs. The gate's journal line records the admission key (`admission`), the estimate it was admitted on (`est_mem_mb`, `est_cores`) and where that estimate came from (`est_source`: `history`, `declared-light` or `full-gate fallback`).
+
+`light` only lowers the admission need; it does not change which command runs. Set it only on a rule that runs no test suite. A rule that runs one must not declare it.
+
 ### Tests that read documentation
 
 A rule replaces the whole suite for the paths it covers. If a test reads files under a covered path (a link check, a doc-reference test), put that test into the rule's command, or leave the path out of the rule's `paths`; otherwise a change to that path no longer runs it before merging.
 
 ### Migration
 
-Migration: none. The key is optional and older orch versions ignore it and the journal field. To roll back, remove the rules.
+Migration: none required. The keys are optional, and a repo without `light` behaves as before. Operators may add `light = true` to rules that only run linters or docs builds; a rule that runs a test suite must not declare it. To roll back, remove the rules.
 
 ## Merge approval (`[repos.<db>] require_approval`, `[repos.<db>.approval]`)
 

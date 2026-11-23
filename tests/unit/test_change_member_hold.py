@@ -144,3 +144,16 @@ def test_recorded_member_of_finished_change_without_parent_or_change_label_is_he
     ok, _why, kind = gitops.do_merge("db", "db-5", s)
     assert (ok, kind) == (False, "change")
     assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []
+
+
+@pytest.mark.parametrize("lbls", [[], ["role:work"]])
+def test_recorded_member_of_blocked_change_without_parent_or_change_label_is_held(env, lbls):
+    s = state(blocked="why", tickets={"db-5": []})
+    env.rows["db-5"] = row(parent=None, labels=lbls)
+    for _ in range(2):
+        assert gitops.held_change("db", "db-5", s, env.rows["db-5"]) is not None
+        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
+    for target in (None, "feature/x"):
+        ok, _why, kind = gitops.do_merge("db", "db-5", s, target)
+        assert (ok, kind) == (False, "change")
+    assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []

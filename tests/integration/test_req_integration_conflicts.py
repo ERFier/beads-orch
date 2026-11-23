@@ -333,8 +333,7 @@ def test_req228_a_resolution_merged_by_orch_while_the_base_moved_is_no_fallback(
     tickets.close_reason = "Merged into feature/x"
     gitops.check_changes(s)
     assert tickets.notes == []
-    assert "conflict" not in rec and "conflict_ticket" not in rec
-    _sync(KEY, rec)  # the newer base is merged next, in a new ticket
+    # the pass itself merges the newer base next, in a new ticket (sync_open_changes)
     assert len(tickets.created) == 2 and rec["conflict_ticket"] == "e-1.2"
 
 
