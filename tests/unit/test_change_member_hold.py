@@ -123,15 +123,21 @@ def test_cyclic_parent_chain_is_held_once(env):
     assert env.held == ["db-5"]
 
 
-@pytest.mark.parametrize("how", ["recorded", "prefix"])
-def test_open_recorded_or_prefix_member_of_finished_change_is_held(env, how):
-    s = state(done=True, tickets={"db-5": []} if how == "recorded" else {})
-    env.rows.update({"db-5": row(), "db-1": {"id": "db-1", "parent": None}})
+@pytest.mark.parametrize(
+    ("how", "tid", "row_kw"),
+    [
+        ("recorded", "db-5", {}),
+        ("prefix", "db-1.5", {"parent": None}),
+    ],
+)
+def test_open_recorded_or_prefix_member_of_finished_change_is_held(env, how, tid, row_kw):
+    s = state(done=True, tickets={tid: []} if how == "recorded" else {})
+    env.rows.update({tid: row(tid=tid, **row_kw), "db-1": {"id": "db-1", "parent": None}})
     for _ in range(2):
-        assert gitops.ticket_worktree("db", env.rows["db-5"], s) is None
-    ok, _why, kind = gitops.do_merge("db", "db-5", s)
+        assert gitops.ticket_worktree("db", env.rows[tid], s) is None
+    ok, _why, kind = gitops.do_merge("db", tid, s)
     assert (ok, kind) == (False, "change")
-    assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []
+    assert len(env.asked) == 1 and env.held == [tid] and env.merged == []
 
 
 @pytest.mark.parametrize("lbls", [[], ["role:work"]])
@@ -168,4 +174,26 @@ def test_unresolvable_parent_chain_is_a_detectable_hold_without_change_record(en
     for _ in range(2):
         held = gitops.held_change("db", "db-5", s, stale)
         assert held is not None and held.blocked
+    assert len(env.asked) == 1 and env.held == ["db-5"]
+
+
+def test_stale_row_with_unresolvable_parent_is_skipped_by_review_request_sync(env, monkeypatch):
+    """A ready-to-merge unit whose parent bd cannot show is held in the same pass: no review
+    request is started; one question and needs-human follow."""
+    from beads_orch.app.loop import merges
+
+    s = state()
+    env.rows["db-5"] = row(parent="db-missing", labels=["ready-to-merge"])
+    started: list = []
+    monkeypatch.setattr(merges, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr(merges.adapters_reviewreq, "settings", lambda db: object())
+    monkeypatch.setattr(merges.approval, "mode", lambda db: True)
+    monkeypatch.setattr(merges, "open_issues", lambda db: [env.rows["db-5"]])
+    monkeypatch.setattr(
+        merges, "ticket_base", lambda *a: pytest.fail("held unit reached ticket_base")
+    )
+    monkeypatch.setattr(merges, "_sync_one_review_request", lambda *a: started.append(a) or True)
+    for _ in range(2):
+        assert merges._sync_review_requests(s) is False
+    assert started == []
     assert len(env.asked) == 1 and env.held == ["db-5"]
