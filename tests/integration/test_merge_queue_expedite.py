@@ -15,7 +15,7 @@ from tests.integration.test_req_approval_head import (
     g,
 )
 
-pytestmark = pytest.mark.component("git")
+pytestmark = pytest.mark.component("dispatch")
 
 
 def _unit(e, priority, name):
