@@ -35,7 +35,7 @@ REQ-761: An integration or e2e test module SHALL import a module of a component 
 - **THEN** it passes with no exception table
 
 ### Requirement: The selection of a non-contract change stays small
-REQ-762: For each component with a non-contract module, a unit test SHALL run `select_affected` on the real tree for a change of only its largest non-contract module by line count (ties by name) and fail when it keeps more than 25 % of the `test_*.py` modules under `tests/integration` and `tests/e2e`, naming the component, the module and the count.
+REQ-762: For each component with a non-contract module, a unit test SHALL run `select_affected` on the real tree for a change of only its largest non-contract module other than an `__init__.py` by line count (ties by name; a change to an `__init__.py` selects everything by design) and fail when it keeps more than 25 % of the `test_*.py` modules under `tests/integration` and `tests/e2e`, naming the component, the module and the count.
 
 #### Scenario: Within the bound
 - **WHEN** the largest non-contract module of `gate` changes and 30 of 342 test modules have home `gate` or import it
@@ -44,6 +44,10 @@ REQ-762: For each component with a non-contract module, a unit test SHALL run `s
 #### Scenario: Above the bound
 - **WHEN** a component's largest non-contract module keeps 90 of 342 test modules
 - **THEN** the bound test fails and names the component, the module and 90
+
+#### Scenario: A package `__init__.py` is not the sample
+- **WHEN** the largest non-contract file of a component is the `__init__.py` of a package
+- **THEN** the bound test measures the largest non-contract module other than `__init__.py`
 
 #### Scenario: A component of contract modules only
 - **WHEN** every module of a component is a contract module
