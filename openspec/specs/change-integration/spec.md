@@ -87,10 +87,10 @@ After the change merge into the base branch, orch SHALL delete the integration b
 - **THEN** the branch `feature/x` no longer exists and the epic of `x` is closed
 
 ### Requirement: A shared merge-gate failure holds the ticket behind its fix
-When the merge gate of a change member into its integration branch fails, orch SHALL check the files of the failing tests the gate names. If the ticket's diff touches none of them and another open ticket of the change, not an ancestor or descendant, names each of them in its `TEST:` line or `Files:` line, orch SHALL add a dependency on that ticket, keep `ready-to-merge` and count no send-back. Otherwise it SHALL route the failure as before.
+When the merge gate of a change member into its integration branch fails, orch SHALL check the files of the failing tests the gate names. If the ticket's diff touches none of them and another open ticket of the change, not an ancestor or descendant, names each of them in its gate command or `Files:` line, orch SHALL add a dependency on that ticket, keep `ready-to-merge` and count no send-back. Otherwise it SHALL route the failure as before.
 
 #### Scenario: Stale e2e tests with an open fix ticket
-- **WHEN** the merge gate of `x.24` fails in `tests/e2e/test_pause.py`, `x.24` does not touch that file, and the open `x.22.1` of change `x` has `TEST: pytest tests/e2e/test_pause.py`
+- **WHEN** the merge gate of `x.24` fails in `tests/e2e/test_pause.py`, `x.24` does not touch that file, and the open `x.22.1` of change `x` has the gate command `pytest tests/e2e/test_pause.py`
 - **THEN** `x.24` depends on `x.22.1`, keeps `ready-to-merge`, its send-back count is unchanged and no agent run starts for it
 
 #### Scenario: Ticket touches the failing test file
