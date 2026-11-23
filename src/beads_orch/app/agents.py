@@ -78,6 +78,7 @@ from . import approval, pool
 from . import gate as gates
 from .gitops import files_paths, id_order
 from .pool import pool_need
+from .reqs import is_folder_layout
 from .state_text import decisions_text, memories_text
 
 _RUNS_LOCK = threading.Lock()
@@ -209,6 +210,7 @@ _REPO_KEY_NAMES = {
     "LEVEL": "level",
     "ADR_DIR": "adr_dir",
     "SECURITY_DIR": "security_dir",
+    "SECURITY_REQS": "security_dir",
     "SCHEMAS_DIR": "schemas_dir",
     "GATE_SETUP": "gate_setup",
 }
@@ -217,6 +219,17 @@ _SYSTEM_KEY_NAMES = {
     "SYS_SECURITY": "security_dir",
     "SYS_CONTRACTS": "contracts_file",
 }
+
+
+def _folder_layout(db: str) -> bool:
+    return is_folder_layout(repo_path(db) / C.repos[db].get("security_dir", ""))
+
+
+def _security_reqs(db: str) -> str:
+    sec = C.repos[db].get("security_dir", "")
+    if _folder_layout(db):
+        return f"`{sec}/requirements/README.md` (register) and `{sec}/requirements/REQ-<n>.md`"
+    return f"`{sec}/security-requirements.md`"
 
 
 def _placeholder_source(name: str, db: str, run_time: frozenset[str], kw: dict) -> str:
@@ -236,6 +249,9 @@ def _placeholder_source(name: str, db: str, run_time: frozenset[str], kw: dict) 
         return "orch.toml [workspace] system_repo"
     if name == "BASE" and "BASE" in kw:
         return "ticket (integration branch)"
+    if name == "SECURITY_REQS":
+        layout = "folder" if _folder_layout(db) else "single-file"
+        return f"orch.toml [repos.{db}] security_dir, layout found: {layout}"
     if name in _REPO_KEY_NAMES:
         return f"orch.toml [repos.{db}] {_REPO_KEY_NAMES[name]}"
     if name in _SYSTEM_KEY_NAMES:
@@ -276,6 +292,7 @@ def render_parts(
         LEVEL=level_of(db),
         ADR_DIR=r.get("adr_dir", ""),
         SECURITY_DIR=r.get("security_dir", ""),
+        SECURITY_REQS=_security_reqs(db),
         SCHEMAS_DIR=r.get("schemas_dir", "") or "(none)",
         GATE_SETUP=r.get("gate_setup", "") or "(none)",
         CHANGELOG=(

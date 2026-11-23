@@ -289,23 +289,23 @@ The finding text, the 20-id cap and the attempt count of a plan with tickets out
 - **THEN** it holds two of the five e2e tests that `change-ticket-tree` added, and `pytest --req-report` lists every REQ id it listed before
 
 ### Requirement: Requirement ids of tests resolve
-A unit test SHALL read `docs/security/security-requirements.md` and the test sources as text, in process, and SHALL fail naming the id when a `test_req<n>` or `req("REQ-n")` id has neither a REQ row nor a "Requirement index" line, when a `merged` line names a REQ without a row, or when a `spec` line names a capability without a spec file. It SHALL fail naming the file when another Markdown file of `docs/security/` holds a REQ row or index line.
+A unit test SHALL read the register `docs/security/requirements/README.md`, the requirement files and the test sources as text, in process, and SHALL fail naming the id when a `test_req<n>` or `req("REQ-n")` id has no register line, when a `merged` line names a REQ without a file, or when a `spec` line names a capability without a spec file. It SHALL fail naming the file when another Markdown file directly in `docs/security/` holds a REQ row or register line.
 
 #### Scenario: Test id without row or index line
-- **WHEN** a test named `test_req999_x` exists and REQ-999 has no row and no index line
+- **WHEN** a test named `test_req999_x` exists and REQ-999 has no register line
 - **THEN** the guard test fails and names REQ-999
 
 #### Scenario: Moved id
-- **WHEN** a row is replaced by a `spec` index line for an existing capability
+- **WHEN** a requirement file is replaced by a `spec` register line for an existing capability
 - **THEN** the guard test passes and the tests of that id keep their `req` marker
 
 #### Scenario: Index line to a missing target
-- **WHEN** an index line says `merged` into a REQ that has no row, or `spec` with a capability that has no spec file
-- **THEN** the guard test fails and names the index line's id
+- **WHEN** a register line says `merged` into a REQ that has no file, or `spec` with a capability that has no spec file
+- **THEN** the guard test fails and names the register line's id
 
 #### Scenario: Row outside the requirements file
-- **WHEN** `docs/security/threat-model.md` holds a line `| **REQ-999** | … |` or `| REQ-999 | spec | … |`
-- **THEN** the guard test fails and names `threat-model.md`
+- **WHEN** `docs/security/threat-model.md` or the stub `security-requirements.md` holds a line `| **REQ-999** | … |` or `| REQ-999 | spec | … |`
+- **THEN** the guard test fails and names that file
 
 ### Requirement: Helper processes are released by the test
 A helper process that a test races against, such as one holding a lock, a file or a port while the test starts `orch`, SHALL hold its state until the test releases it, for example by closing the helper's stdin. It SHALL NOT release it after a fixed time. The test SHALL release the helper after the checked command has returned, also when an assertion fails, and SHALL wait for the helper's exit within the suite's process deadline.
