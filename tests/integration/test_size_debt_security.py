@@ -33,7 +33,7 @@ from tests.integration.test_size_debt import (  # noqa: F401
     target,
 )
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("debt")
 
 FAILED = f"{DB}: size-debt check failed: "
 OTHER = "probe-debt"

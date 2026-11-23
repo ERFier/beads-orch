@@ -9,7 +9,7 @@ import pytest
 
 from beads_orch.adapters.git import ops
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("debt")
 
 
 def _git(repo: Path, *args: str) -> str:

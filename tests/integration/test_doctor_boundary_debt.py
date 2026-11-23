@@ -9,7 +9,7 @@ from beads_orch.app.doctor import make_context
 from beads_orch.platform.config import C
 from tests.conftest import git
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("debt")
 
 REPO = "csaf-toolkit"
 BUDGET = "boundary-budget.toml"

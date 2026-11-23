@@ -16,7 +16,7 @@ from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from tests.conftest import git as conftest_git
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("debt")
 
 
 def _git(repo: Path, *args: str) -> None:
