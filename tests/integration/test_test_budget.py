@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import debt, gitops, reactions
+from beads_orch.app import changeflow, debt, gitops
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.core.events import UnitMerged
@@ -18,9 +18,17 @@ from beads_orch.platform.config import C
 from beads_orch.store import state
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
-pytestmark = pytest.mark.component("dispatch")
+pytestmark = pytest.mark.component("debt")
 
 _find_keyed = beads.find_keyed
+
+
+def debt_subscriber(event):
+    """Deliver the event to the `debt` subscriber the change contract registers."""
+    handlers = {name: handler for name, handler, _kinds in changeflow.subscribers()}
+    handlers["debt"](event)
+
+
 K = "db:openspec/changes/a b$(id)"
 GATE = {"type": "gate", "repo": "db", "stage": "merge", "outcome": "passed", "scope": "full"}
 
@@ -107,7 +115,7 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gates, "C", gitops.C)
     monkeypatch.setattr(debt, "C", gitops.C)
     monkeypatch.setattr(debt, "log", e.logs.append)
-    monkeypatch.setattr(reactions, "base_of", lambda db: "develop")
+    monkeypatch.setattr(C, "repos", {"db": {**e.cfg, "base_branch": "develop"}}, raising=False)
     monkeypatch.setattr(debt, "issue", lambda db, tid: {"id": tid})
 
     def rec_call(kind):
@@ -151,7 +159,7 @@ def run_budget(e, tid, key=K, *, state=True):
     db, _, folder = key.partition(":")
     unit = UnitRef(UnitKind.CHANGE, db, folder.rsplit("/", 1)[-1])
     ev = UnitMerged(unit, 0, "t", source="x", target="develop", change=key, row={"id": tid})
-    reactions.debt_detectors(ev)
+    debt_subscriber(ev)
     _adopt(e, key)
 
 
@@ -885,7 +893,7 @@ def test_req714_detectors_run_only_for_a_change_merged_into_the_base(
 ):
     ran = []
     monkeypatch.setattr(debt, "on_change_merged", ran.append)
-    reactions.debt_detectors(_merged(kind, target))
+    debt_subscriber(_merged(kind, target))
     assert len(ran) == runs
 
 

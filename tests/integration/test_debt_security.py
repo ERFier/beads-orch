@@ -16,7 +16,7 @@ from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from beads_orch.services.debt import Detector, Finding
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("debt")
 
 A = "csaf-toolkit"
 B = "csaf-pipeline"

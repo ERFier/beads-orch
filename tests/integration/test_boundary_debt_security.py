@@ -22,7 +22,7 @@ from beads_orch.platform.config import C
 from beads_orch.services.debt import Detector, Finding
 from tests.conftest import git as conftest_git
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("debt")
 
 DB = "csaf-toolkit"
 BUDGET = "boundary-budget.toml"

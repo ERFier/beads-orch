@@ -11,7 +11,7 @@ import pytest
 
 from tests.fakes.review_host import ReviewHost
 
-pytestmark = pytest.mark.component("change")
+pytestmark = pytest.mark.component("review-requests")
 
 
 @pytest.fixture(params=["github", "gitlab"])
