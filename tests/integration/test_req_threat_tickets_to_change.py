@@ -10,6 +10,8 @@ from beads_orch.platform.config import C, base_of
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_req_single_repo_followups import _threat_tickets
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 KEY = f"{REPO}:openspec/changes/x"
 SECURITY = ("role:security-arch", "branch:docs", "change:x")

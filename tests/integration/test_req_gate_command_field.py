@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import gate as gates
 from beads_orch.app.gitops import C
 from tests.conftest import install_fakes
+
+pytestmark = pytest.mark.component("gate")
 
 
 def test_req416_attempt_gate_reads_field_of_a_listed_ticket(tmp_path, monkeypatch):

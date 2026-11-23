@@ -29,6 +29,8 @@ from tests.conftest import (
 )
 from tests.integration import test_req_agent_env as agent_env_test
 
+pytestmark = pytest.mark.component("dispatch")
+
 # ------------------------------------------------------------------ replans counter unit tests
 
 

@@ -10,6 +10,8 @@ import pytest
 
 from beads_orch.adapters.git import ops
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 BODY = "TEST: true\n"
 

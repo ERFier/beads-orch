@@ -30,6 +30,8 @@ from tests.e2e.test_req_provider_pause import (
 )
 from tests.e2e.test_req_provider_pause import _state as _loop_state
 
+pytestmark = pytest.mark.component("dispatch")
+
 MESSAGE = "dispatcher commands are not available inside an agent run"
 
 

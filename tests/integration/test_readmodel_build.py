@@ -32,6 +32,8 @@ from tests.integration.test_req_approval_head import (  # noqa: F401
     env,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 
 @pytest.fixture
 def bd_calls(monkeypatch):

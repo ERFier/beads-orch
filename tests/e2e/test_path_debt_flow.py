@@ -6,6 +6,8 @@ import pytest
 
 from tests.conftest import git
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 REGISTRY = "path-registry.toml"
 HEAD = (

@@ -20,6 +20,8 @@ from beads_orch.app import gitops
 from beads_orch.platform import util
 from beads_orch.platform.config import Config
 
+pytestmark = pytest.mark.component("gate")
+
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 OLD = 'require_approval = true\ntest_command = "true"'
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}

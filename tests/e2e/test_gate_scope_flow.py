@@ -20,6 +20,8 @@ from tests.e2e.test_flow_change_integration import (
 )
 from tests.e2e.test_openspec import add_change
 
+pytestmark = pytest.mark.component("gate")
+
 FOLDER = "add-json-export"
 TEST_NAME = "test_slow_export"
 

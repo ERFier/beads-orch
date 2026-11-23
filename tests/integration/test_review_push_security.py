@@ -15,6 +15,8 @@ import pytest
 from beads_orch.adapters.git import ops
 from beads_orch.platform import secrets
 
+pytestmark = pytest.mark.component("git")
+
 SECRET = "tok-SECRET-0123456789"  # noqa: S105 -- a fake token the wrapper must never see
 
 

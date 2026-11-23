@@ -32,6 +32,8 @@ from tests.integration.test_merge_service import (
 )
 from tests.integration.test_req_merge_mechanics import ISSUE, env, g, refs, run_merge  # noqa: F401
 
+pytestmark = pytest.mark.component("git")
+
 
 def test_req620_unmovable_target_raises_before_anything_runs(merge_env, monkeypatch):  # noqa: F811
     e = merge_env

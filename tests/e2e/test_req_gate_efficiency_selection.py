@@ -16,6 +16,8 @@ from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.platform.config import Config
 
+pytestmark = pytest.mark.component("gate")
+
 OLD = 'require_approval = true\ntest_command = "true"'
 
 BAD_VALUES = [

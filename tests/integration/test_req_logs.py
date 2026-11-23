@@ -21,6 +21,8 @@ from tests.integration.test_logs_metrics import (
     _write,
 )
 
+pytestmark = pytest.mark.component("foundation")
+
 MIB = 1024 * 1024
 needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs fifos")
 

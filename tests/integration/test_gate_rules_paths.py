@@ -17,6 +17,8 @@ from beads_orch.app.kinds import work
 from beads_orch.platform import util
 from tests.kinds_modules import patch_kinds
 
+pytestmark = pytest.mark.component("gate")
+
 
 def g(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

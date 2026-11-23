@@ -13,6 +13,8 @@ from beads_orch.app.loop import order
 from beads_orch.platform import config as config_module
 from beads_orch.services import gate as gate_policy
 
+pytestmark = pytest.mark.component("change")
+
 RED = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
 NAMED = "tests/other.py::test_a"
 ITEM = {"id": "t-1", "description": "Files: own.txt"}

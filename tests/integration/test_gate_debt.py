@@ -14,6 +14,8 @@ from beads_orch.app.agents import render, ticket_context
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 

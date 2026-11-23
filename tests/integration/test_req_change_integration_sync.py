@@ -41,6 +41,8 @@ from tests.e2e.test_flow_change_integration import (
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_gitops import patch_vcs
 
+pytestmark = pytest.mark.component("change")
+
 HEX40 = re.compile(r"[0-9a-f]{40}")
 NOTE = "NOTIFY Ticket needs you"
 

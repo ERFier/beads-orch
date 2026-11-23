@@ -13,6 +13,8 @@ from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from tests.conftest import git as conftest_git
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 REGISTRY = "path-registry.toml"
 HEAD = (

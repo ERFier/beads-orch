@@ -28,6 +28,8 @@ from beads_orch.store.tickets import tickets
 # the replan fixtures of the change-merge tests: a replanned ticket whose epic closes
 from tests.integration.test_change_merge import env, replan  # noqa: F401
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 
 PLAIN = """

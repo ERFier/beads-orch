@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.component("runner")
+
 
 def test_run_agent_start_line_shows_the_family_default(workspace):
     ws = workspace()

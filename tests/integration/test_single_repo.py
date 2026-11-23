@@ -5,6 +5,10 @@ from __future__ import annotations
 import subprocess
 import tomllib
 
+import pytest
+
+pytestmark = pytest.mark.component("ops")
+
 SYSTEM_ROLES = {
     "system-plan",
     "system-arch",

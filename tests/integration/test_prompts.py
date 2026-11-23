@@ -11,6 +11,8 @@ import beads_orch
 from beads_orch.app.agents import render
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("runner")
+
 PROMPTS = sorted((Path(beads_orch.__file__).parent / "prompts").glob("*.md"))
 RULES = [
     "Run tests and the gate in the foreground, never as a background command, and do not end "

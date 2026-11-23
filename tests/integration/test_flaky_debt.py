@@ -14,6 +14,8 @@ from beads_orch.app import gate as gates
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 GROUP = "tests/a.py::t"
 

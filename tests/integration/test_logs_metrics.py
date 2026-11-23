@@ -10,6 +10,8 @@ import pytest
 
 from beads_orch.app import gate as gates
 
+pytestmark = pytest.mark.component("ops")
+
 T = "csaf-toolkit-1"
 
 

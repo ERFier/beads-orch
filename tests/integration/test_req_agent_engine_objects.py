@@ -15,6 +15,8 @@ from beads_orch.platform.config import Config
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_agent_wrapper import SRC
 
+pytestmark = pytest.mark.component("runner")
+
 
 class Run:
     def __init__(self, ws, tmp_path, monkeypatch, table='[containers]\nengine = "podman"\n'):

@@ -31,6 +31,8 @@ from tests.integration.test_changeflow_sites import (  # noqa: F401
 )
 from tests.integration.test_merge_service import published  # noqa: F401
 
+pytestmark = pytest.mark.component("change")
+
 ESCAPES = "\x1b\x07\r\x00‮"
 NAMES = "tickets-done archived integration openspec plan-closed merged"
 

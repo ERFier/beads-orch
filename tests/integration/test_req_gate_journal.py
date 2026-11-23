@@ -12,6 +12,8 @@ from beads_orch.app import gitops
 from beads_orch.platform import journal, schedule
 from tests.integration.test_gate import cfg, jr, repo  # noqa: F401 - fixtures
 
+pytestmark = pytest.mark.component("gate")
+
 GATE_KEYS = {
     "v",
     "type",

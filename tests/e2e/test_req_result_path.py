@@ -13,7 +13,11 @@ import re
 from importlib import resources
 from pathlib import Path
 
+import pytest
+
 from beads_orch.app.agents import result_path
+
+pytestmark = pytest.mark.component("runner")
 
 RECORD = (
     "import json, os, sys\n"

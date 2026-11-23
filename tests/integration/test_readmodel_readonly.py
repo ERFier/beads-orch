@@ -27,6 +27,8 @@ from beads_orch.platform.config import C, ConfigError
 from beads_orch.services.readmodel import Need
 from tests.integration.test_req_approval_head import DB, _change, _ticket, env  # noqa: F401
 
+pytestmark = pytest.mark.component("dispatch")
+
 WRITES = {"create", "update", "close", "reopen", "dep", "label", "comment", "remember", "forget"}
 HOSTILE = "T\x1b[31m\x07red\x01\tx\r\nsecond line " + "y" * 1200
 HOSTILE_NAME = "../x;rm -rf \x1b[2J\nsecond " + "z" * 1200

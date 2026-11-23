@@ -18,6 +18,8 @@ from beads_orch.platform import util
 from beads_orch.platform.config import C
 from beads_orch.platform.util import cmdline_of, end_leftovers, find_marked
 
+pytestmark = pytest.mark.component("git")
+
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
 SLEEP = [sys.executable, "-c", "import time; time.sleep(600)"]

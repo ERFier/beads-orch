@@ -18,6 +18,8 @@ from datetime import date
 
 import pytest
 
+pytestmark = pytest.mark.component("gate")
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 DB = "csaf-toolkit"

@@ -19,6 +19,8 @@ import pytest
 from beads_orch.core.admission import rule_work
 from beads_orch.platform import journal
 
+pytestmark = pytest.mark.component("gate")
+
 TOOLKIT = "csaf-toolkit"
 PIPELINE = "csaf-pipeline"
 

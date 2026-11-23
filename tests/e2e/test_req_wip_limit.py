@@ -18,6 +18,8 @@ from tests.e2e.test_flow import (
 )
 from tests.e2e.test_req_sendbacks import _bd_writes, _issue, _ticket
 
+pytestmark = pytest.mark.component("tracker")
+
 BAD = [
     pytest.param("-1", id="negative"),
     pytest.param("1.5", id="float"),

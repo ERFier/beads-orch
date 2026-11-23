@@ -23,6 +23,8 @@ from beads_orch.app.kinds import work
 from beads_orch.platform import util
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("gate")
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 

@@ -30,6 +30,8 @@ from tests.integration.test_req_change_integration_names import (
     _write_state,
 )
 
+pytestmark = pytest.mark.component("change")
+
 
 # The integration tier runs every bad name through `ensure_integration`; two stand for the flow.
 @pytest.mark.parametrize("name", ["-x", "x.lock"])

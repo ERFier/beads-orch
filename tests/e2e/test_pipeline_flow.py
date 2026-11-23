@@ -12,6 +12,8 @@ import pytest
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 FOLDER = "openspec/changes/x"
 KEY = f"{REPO}:{FOLDER}"

@@ -12,6 +12,8 @@ from beads_orch.adapters.git import ops
 from beads_orch.app import dispatch as app_dispatch
 from beads_orch.app import gitops
 
+pytestmark = pytest.mark.component("runner")
+
 FOLDER = "openspec/changes/c1"
 FULL = "Coverage: a1 full\n"
 PARTIAL = "Coverage: a1 partial: rest\n"

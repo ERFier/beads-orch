@@ -16,6 +16,8 @@ import pytest
 
 from tests.unit.test_req_agent_env import HOOK
 
+pytestmark = pytest.mark.component("telemetry")
+
 DEAD = 4194305  # above Linux's PID_MAX_LIMIT (2**22): never a live process
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and symlinks")
 

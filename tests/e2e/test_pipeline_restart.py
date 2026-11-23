@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 KEY = f"{REPO}:openspec/changes/x"
 

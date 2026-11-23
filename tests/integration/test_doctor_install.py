@@ -12,7 +12,10 @@ from beads_orch import __version__
 from beads_orch.app import doctor
 from beads_orch.app.doctor import make_context
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts"),
+    pytest.mark.component("ops"),
+]
 
 
 def _orch(d, body, name="orch"):

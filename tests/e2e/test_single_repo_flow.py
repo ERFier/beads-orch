@@ -6,7 +6,11 @@ import json
 import re
 import tomllib
 
+import pytest
+
 from tests.e2e.test_openspec import add_change, git
+
+pytestmark = pytest.mark.component("ops")
 
 
 def test_single_repo_openspec_change_from_plan_to_archive(workspace):

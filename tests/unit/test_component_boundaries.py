@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests import components as real
-from tests.components import Component, matches
+from tests.components import Component, component_marks, matches
 from tests.importgraph import modules_of, resolve_imports
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +180,24 @@ def marker_problems(root: Path, components: Mapping[str, Component]) -> list[str
         for name in names
         if name not in components
     ]
+
+
+def home_problems(root: Path, components: Mapping[str, Component]) -> list[str]:
+    """Modules of tests/integration and tests/e2e without exactly one known component home."""
+    problems: list[str] = []
+    for tier in ("integration", "e2e"):
+        for path in sorted((root / "tests" / tier).rglob("test_*.py")):
+            rel = path.relative_to(root).as_posix()
+            marks = component_marks(ast.parse(path.read_text(encoding="utf-8"), str(path)))
+            if not marks:
+                problems.append(f"{rel} carries no component(<name>) marker")
+            elif len(marks) > 1:
+                problems.append(f"{rel} carries {len(marks)} component markers: {marks}")
+            elif marks[0] is None:
+                problems.append(f"{rel} carries component() with a non-literal name")
+            elif marks[0] not in components:
+                problems.append(f"{rel} carries component({marks[0]}), not a component")
+    return problems
 
 
 def write(root: Path, files: Mapping[str, str]) -> Path:
@@ -379,3 +397,41 @@ def test_req746_function_level_relative_and_aliased_imports_are_resolved_and_che
     # the same import of a contract module is allowed
     components["git"] = Component(components["git"].modules, components["git"].modules)
     assert import_problems(root, components) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("", ["tests/integration/test_x.py"]),
+        ("pytestmark = pytest.mark.component('nowhere')\n", ["test_x.py", "nowhere"]),
+        (
+            "pytestmark = [pytest.mark.component('git'), pytest.mark.component('gate')]\n",
+            ["test_x.py", "git", "gate"],
+        ),
+        ("pytestmark = pytest.mark.component(NAME)\n", ["test_x.py", "non-literal"]),
+    ],
+)
+def test_req760_module_without_exactly_one_known_home_is_named(tmp_path, body, expected):
+    path = tmp_path / "tests" / "integration" / "test_x.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("import pytest\n" + body, encoding="utf-8")
+    problems = home_problems(tmp_path, small_map())
+    assert len(problems) == 1
+    assert all(part in problems[0] for part in expected)
+
+
+def test_req760_helpers_conftest_unit_and_marked_modules_pass(tmp_path):
+    tests = tmp_path / "tests"
+    for rel, body in {
+        "integration/helper.py": "",
+        "integration/conftest.py": "",
+        "unit/test_u.py": "",
+        "e2e/sub/test_ok.py": "import pytest\npytestmark = [pytest.mark.serial, pytest.mark.component('git')]\n",
+    }.items():
+        (tests / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tests / rel).write_text(body, encoding="utf-8")
+    assert home_problems(tmp_path, small_map()) == []
+
+
+def test_req760_real_tree_has_exactly_one_home_per_module():
+    assert home_problems(ROOT, real.COMPONENTS) == []

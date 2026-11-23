@@ -31,6 +31,8 @@ from .test_req_gate_backends import (  # noqa: F401 - fixtures
     repo,
 )
 
+pytestmark = pytest.mark.component("gate")
+
 PLACES = ("__init__", "available", "argv", "parse")
 
 

@@ -15,6 +15,8 @@ from beads_orch.app.kinds import common as kinds
 from beads_orch.app.kinds import plan as kinds_plan
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 
 

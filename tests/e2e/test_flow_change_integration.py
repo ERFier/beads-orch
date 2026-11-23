@@ -12,6 +12,8 @@ import pytest
 
 from tests.e2e.test_openspec import CHANGE, add_change
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 BRANCH = "feature/add-json-export"
 KEY = f"{REPO}:{CHANGE}"

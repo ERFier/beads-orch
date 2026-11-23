@@ -15,6 +15,8 @@ import pytest
 from beads_orch.adapters.git import ops
 from tests.integration.test_size_debt import _commit, _git, count_lines, repo  # noqa: F401, F811
 
+pytestmark = pytest.mark.component("git")
+
 
 def _write(root: Path, name: str, data: bytes) -> None:
     with open(os.path.join(os.fsencode(root), os.fsencode(name)), "wb") as f:

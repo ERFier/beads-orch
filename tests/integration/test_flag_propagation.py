@@ -17,6 +17,8 @@ from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from tests.unit.entry_ctx import EntryContext
 
+pytestmark = pytest.mark.component("change")
+
 
 @pytest.fixture
 def ws(workspace):

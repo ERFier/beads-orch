@@ -9,6 +9,8 @@ import pytest
 
 from beads_orch.adapters.git import ops
 
+pytestmark = pytest.mark.component("change")
+
 
 def _git(repo: Path, *args: str) -> str:
     p = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)

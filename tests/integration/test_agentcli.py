@@ -13,6 +13,8 @@ import pytest
 from beads_orch.app.cli import agent as agentcli
 from tests.conftest import PROC_DEADLINE
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 

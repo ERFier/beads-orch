@@ -30,7 +30,7 @@ from tests.integration.test_changeflow_sites import (  # noqa: F401
     published,
 )
 
-pytestmark = pytest.mark.usefixtures("orch_agent_on_path")
+pytestmark = [pytest.mark.usefixtures("orch_agent_on_path"), pytest.mark.component("change")]
 
 REAL_LATE_CHILDREN = adapters_specs._late_children
 

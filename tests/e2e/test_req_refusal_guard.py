@@ -13,6 +13,8 @@ import pytest
 
 from tests.conftest import Workspace
 
+pytestmark = pytest.mark.component("dispatch")
+
 MESSAGE = "dispatcher commands are not available inside an agent run"
 WRITES = {"create", "update", "close", "label", "dep"}
 

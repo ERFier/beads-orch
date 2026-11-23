@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.component("tracker")
+
 
 @pytest.mark.parametrize(
     "bd_gc",

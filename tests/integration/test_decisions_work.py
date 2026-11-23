@@ -9,6 +9,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _titled
 
+pytestmark = pytest.mark.component("tracker")
+
 PATCH = (
     "import json,os,sys;p=os.environ['ORCH_RESULT_FILE'];r=json.load(open(p));"
     "r['decision']=json.load(open(sys.argv[1]));json.dump(r,open(p,'w'))"

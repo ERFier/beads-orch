@@ -70,12 +70,12 @@ lines = 1047
 reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4676
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (the flow test asserts the member dependency and log line; the test stays in this file)"
+lines = 4677
+reason = "recorded at ratchet start; reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (member dependency assert) and beads-orch-mvcry.5 (REQ-760 component marker must sit in the module; no move allowed)"
 
 [files."tests/integration/test_pipeline_release.py"]
-lines = 1785
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-wo9pm.5 (the end-to-end restart test needs the file's pipeline fixtures and stays in this file)"
+lines = 1787
+reason = "recorded at ratchet start; reduce through the size-debt candidate; raised by beads-orch-wo9pm.5 (restart test needs the fixtures) and beads-orch-mvcry.5 (REQ-760 component marker must sit in the module; no move allowed)"
 
 [files."tests/unit/test_pipeline_state.py"]
 lines = 1627

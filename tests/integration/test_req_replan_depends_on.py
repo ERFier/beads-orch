@@ -18,6 +18,8 @@ from beads_orch.app.kinds import plan, work
 from beads_orch.platform.config import C
 from tests.e2e.test_flow import _state_ticket
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 
 

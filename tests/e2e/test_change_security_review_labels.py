@@ -16,6 +16,8 @@ from tests.e2e.test_flow_change_integration import (
     _titled,
 )
 
+pytestmark = pytest.mark.component("change")
+
 LABEL = "security-sensitive"
 MODES = pytest.mark.parametrize("approval", ["false", '"policy"'])
 REVIEW = "Security review of change"

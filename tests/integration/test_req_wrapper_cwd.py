@@ -5,7 +5,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import beads_orch
+
+pytestmark = pytest.mark.component("runner")
 
 SRC = str(Path(beads_orch.__file__).parent.parent)
 WINDOWS = os.name == "nt"

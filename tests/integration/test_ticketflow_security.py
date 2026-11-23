@@ -32,6 +32,8 @@ from tests.integration.test_ticketflow_sites import (  # noqa: F401
     env,
 )
 
+pytestmark = pytest.mark.component("tracker")
+
 seen = _sites.seen  # the fixture of the flow site tests
 
 #: The edges an agent-failed outcome can take on the work path (retry, escalation, replan, hold).
