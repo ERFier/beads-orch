@@ -465,3 +465,63 @@ def component_marks(tree: ast.Module) -> list[str | None]:
             literal = isinstance(arg, ast.Constant) and isinstance(arg.value, str)
             marks.append(arg.value if isinstance(arg, ast.Constant) and literal else None)
     return marks
+
+
+# Temporary (REQ-761, design Decision 2): integration/e2e imports of non-contract modules of
+# another component, per test module, grouped by home. Rewrite tickets remove their entries.
+TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
+    # home: change
+    "tests/integration/test_archreview.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_archreview_security.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_change_merge.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_change_security_review.py": ("beads_orch.app.kinds.review",),
+    "tests/integration/test_changeflow_security.py": ("beads_orch.app.cli.show",),
+    "tests/integration/test_gate_debt.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_pipeline_command.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_pipeline_follow_up.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_pipeline_release.py": (
+        "beads_orch.app.loop",
+        "beads_orch.app.reactions",
+    ),
+    "tests/integration/test_release_flag.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_release_pipeline.py": ("beads_orch.app.reactions",),
+    "tests/integration/test_req_replan_depends_on.py": ("beads_orch.app.kinds.work",),
+    "tests/integration/test_req_threat_tickets_to_change.py": ("beads_orch.app.kinds.review",),
+    # home: dispatch
+    "tests/integration/test_dispatch_refusal.py": ("beads_orch.app.cli.main",),
+    "tests/integration/test_readmodel_readonly.py": (
+        "beads_orch.app.cli.approve",
+        "beads_orch.app.cli.status",
+    ),
+    "tests/integration/test_review_record.py": ("beads_orch.services.merge",),
+    # home: gate
+    "tests/e2e/test_req_gate_shell_preflight.py": ("beads_orch.app.preflight",),
+    "tests/integration/test_doctor_gate_target.py": ("beads_orch.app.preflight",),
+    "tests/integration/test_gate_files.py": ("beads_orch.app.pipeline.human",),
+    "tests/integration/test_gate_rules_paths.py": ("beads_orch.app.kinds.work",),
+    "tests/integration/test_req_gate_profile_forged.py": ("beads_orch.app.loop.merges",),
+    "tests/integration/test_req_gate_rerun.py": ("beads_orch.app.kinds.work",),
+    "tests/integration/test_req_gate_run.py": ("beads_orch.app.cli.parser",),
+    "tests/integration/test_req_shared_gate_failure.py": ("beads_orch.app.loop.merges",),
+    # home: git
+    "tests/integration/test_merge_queue_expedite.py": ("beads_orch.app.loop.merges",),
+    # home: ops
+    "tests/integration/test_doctor_preflight.py": ("beads_orch.app.preflight",),
+    "tests/integration/test_req_single_repo_followups.py": ("beads_orch.app.kinds.review",),
+    "tests/integration/test_req_status_text.py": ("beads_orch.app.loop.jobs",),
+    "tests/integration/test_single_repo_kinds.py": ("beads_orch.app.kinds.review",),
+    # home: runner
+    "tests/integration/test_agentcli.py": ("beads_orch.app.cli.agent",),
+    "tests/integration/test_prompt_show_cli.py": ("beads_orch.app.kinds.work",),
+    "tests/integration/test_req_agentcli.py": ("beads_orch.app.cli.agent",),
+    # home: telemetry
+    "tests/integration/test_test_budget.py": ("beads_orch.app.reactions",),
+    # home: tracker
+    "tests/integration/test_approval_merge.py": ("beads_orch.app.loop.merges",),
+    "tests/integration/test_decisions_cli.py": ("beads_orch.app.cli.parser",),
+    "tests/integration/test_req_approval_head.py": ("beads_orch.app.loop.merges",),
+    "tests/integration/test_req_question_replan.py": ("beads_orch.app.loop.housekeeping",),
+    "tests/integration/test_review_requests_approval.py": ("beads_orch.app.loop.merges",),
+    "tests/integration/test_ticketflow_security.py": ("beads_orch.app.cli.show",),
+    "tests/integration/test_ticketflow_sites.py": ("beads_orch.app.cli.approve",),
+}
