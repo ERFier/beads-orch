@@ -15,7 +15,7 @@ import pytest
 from beads_orch.platform import util
 from beads_orch.platform.util import sh
 
-pytestmark = [pytest.mark.serial, pytest.mark.component("git")]
+pytestmark = [pytest.mark.serial, pytest.mark.component("foundation")]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os.getpgid is POSIX only")
