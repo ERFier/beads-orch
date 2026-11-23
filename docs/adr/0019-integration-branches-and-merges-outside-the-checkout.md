@@ -268,7 +268,7 @@ From design "Risks / Trade-offs":
 
 - **Risk: `git merge --ff-only` in the human's clean checkout still changes files under an open editor.** This is the same as today's merge, but now it happens only when that checkout is clean and on the target. In every other case orch uses `update-ref` and leaves the files alone. The fast-forward also runs the checkout's `post-merge` hook, as today's merge does.
 - **Risk: the human has the integration branch checked out somewhere.** It is treated like any checked-out target: a fast-forward when it is clean, and a wait (`"retry"`, ticket kind `"moved"`) or a hold (`"checkout"`) when it is not.
-- **Risk: long-lived integration branches drift from `develop`.** They are synced before every ticket worktree, every ticket merge and the change merge. A conflict holds the change visibly (`needs-human` on the epic, the `orch status` "Changes:" block).
+- **Risk: long-lived integration branches drift from `develop`.** They are synced before every ticket worktree, every ticket merge and the change merge, and on every loop pass for each open integration branch that lacks the base (amendment beads-orch-t0ato). A conflict holds the change visibly (`needs-human` on the epic, the `orch status` "Changes:" block).
 - **Trade-off: with the key set, finished tickets reach `develop` later, because the whole change waits.** Dependent changes (`bd dep` on an epic) start only after the change merge, which is already the rule: the epic is open until then.
 - **Risk: the epic as merge unit is new for approval tooling and statistics.** `orch approve` lists it, `orch status` shows it, and `merged` is emitted with the epic as `ticket`. `docs/architecture.md` and `docs/extending.md` document it. Plugins that assume `merged` always names a work ticket must check `issue_type`.
 
@@ -411,3 +411,9 @@ def integration_branches(db: str) -> bool: ...
 ## Amendment (beads-orch-19lt): the mover enforces which branches may move
 
 `_move_branch` and `merge_into` take a required keyword `allowed(branch) -> bool` and refuse any other target with kind `refused`; the signatures above gain `*, allowed`. Callers pass `movable`, `release_movable`, the integration record or exactly one release branch. The release steps no longer run `update-ref`: the release worktree has a detached HEAD, and a validated release commit or merge back is published through `_move_branch` under the branch lock, so a rejected result never moves the branch.
+
+## Amendment (beads-orch-t0ato): every open integration branch follows the base
+
+The base branch moves only when something merges into it (a change merge, a standalone ticket merge, the release merge-back). That move reaches every open integration branch of the repo, not only the branch of the change that had the event. On every loop pass, each open change whose branch lacks the base head is synced with the same rules as before; a conflict takes the ADR-0038 path, so it surfaces when the base moves. A branch with a running merge is skipped and retried on a later pass.
+
+On every pass, the clean worktrees of idle members are reconciled with the integration branch, even when another path already synced the branch. A failed update is retried on later passes. A running member gets the branch at its next dispatch. A dirty worktree is never touched and is logged once per worktree and reason. Each sync is logged once per change: `<change>: synced <base> <sha>`.
