@@ -1,0 +1,1 @@
+A ticket moved under a change epic with `bd update --parent`, or carrying the change's `change:` label, is now treated as a member of that change: it is based on and merged into the integration branch, and a ticket its change cannot take gets one question and needs-human instead of a loop.

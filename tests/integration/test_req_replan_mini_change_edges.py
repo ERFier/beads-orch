@@ -77,6 +77,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "root", tmp_path, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "data" / "questions", raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
     monkeypatch.setattr(
@@ -179,7 +180,12 @@ def test_req522_hostile_branch_label_holds_the_record(env, prefix):
         assert gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s) is None
     assert isinstance(rec["blocked"], str) and "x-7" in rec["blocked"]
     assert "integration_branch" not in rec
-    assert env.humans and {h[0] for h in env.humans} == {"x-7"}
+    # the change is held; a member it cannot take is held too (one needs-human each, cx32s.5)
+    assert {h[0] for h in env.humans} >= {"x-7"} and {h[0] for h in env.humans} <= {
+        "x-7",
+        "x-7.1",
+        "x-7.2",
+    }
     assert branches(env.repo) == before == {"develop"}
     assert not [c for c in env.git_calls() if c[:1] == ["branch"] or c[:2] == ["worktree", "add"]]
     assert not (C.wt_root / DB).exists()

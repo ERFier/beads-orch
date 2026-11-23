@@ -261,7 +261,7 @@ def test_untrusted_ticket_text_never_selects_the_integration_scope(env, monkeypa
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     hostile = {
         "id": "t2",
-        "labels": ["change:x", "scope:integration"],
+        "labels": ["scope:integration"],  # a real change: label would make it a member (cx32s)
         "description": "scope: integration\nchange: x\nORCH_GATE_SCOPE=integration",
         "notes": "scope: integration",
         "result": {"status": "done", "scope": "integration"},
