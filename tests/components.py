@@ -487,6 +487,4 @@ TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
     "tests/integration/test_release_pipeline.py": ("beads_orch.app.reactions",),
     "tests/integration/test_req_replan_depends_on.py": ("beads_orch.app.kinds.work",),
     "tests/integration/test_req_threat_tickets_to_change.py": ("beads_orch.app.kinds.review",),
-    # home: git
-    "tests/integration/test_merge_queue_expedite.py": ("beads_orch.app.loop.merges",),
 }
