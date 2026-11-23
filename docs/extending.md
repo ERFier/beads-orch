@@ -140,7 +140,7 @@ non-empty string, or that equals or contains `[workspace] root`, the system repo
 `worktree_root`, `snapshot_root`, `data_dir`, a repo or the system temp dir (for example `"/tmp"`
 or `"."`), stops every `orch` command with exit 2 naming the key (on reload the previous
 configuration is kept). Give every workspace its own directory.
-Gate commands and `gate_setup` need no change; a `TEST:` line or a test that hard-codes `/tmp`
+Gate commands and `gate_setup` need no change; a gate command or a test that hard-codes `/tmp`
 still writes there. An agent tool with its own sandbox must allow writes to `$TMPDIR`.
 
 ## Gate setup (`[repos.<db>] gate_setup`)
@@ -184,7 +184,7 @@ gate_rerun           = "ruff check . && ruff format --check . && python -m pytes
 ```
 
 **`attempt_check_command`** (string, default `""`). Before every attempt gate command—the
-ticket's `TEST:` line, else `attempt_test_command`, else `test_command`—orch runs this check
+ticket's gate command (metadata `test`), else `attempt_test_command`, else `test_command`—orch runs this check
 after `gate_setup` in the same gate shell process. The command recorded in logs, the journal, `$GATE_RESULT` and the fingerprint is `<check> && <command>`. A failing check reports
 `Attempt check failed (<check>). Reproduce with: <check>.` and its output tail; it counts as
 a failed attempt and is never rerun. If the check cannot run (exit 127), the failure is
@@ -199,8 +199,8 @@ gate: it is not reused and not journaled as one. It uses `[general] timeout_s`. 
 [The fix command](guide/how/fix-command.md) and ADR-0160.
 
 **`attempt_test_command`** (string, default `""`). The attempt gate runs the ticket's
-`TEST:` line, else `attempt_test_command`, else `test_command`. The merge gate never uses
-it: it runs `test_command` (the `TEST:` line only when `test_command` is empty), or
+gate command, else `attempt_test_command`, else `test_command`. The merge gate never uses
+it: it runs `test_command` (the gate command only when `test_command` is empty), or
 `integration_test_command` for a ticket merge into a change's integration branch (see
 [Gate scopes, changed paths and reports](#gate-scopes-changed-paths-and-reports)). Use it
 for a faster subset of the suite at attempts.
@@ -228,7 +228,7 @@ worktree.
 - **Do not use a bare `pytest --lf`.** When nothing was recorded it runs the whole suite
   (default `--lfnf=all`) and skips the lint step, so a lint failure would "pass on rerun".
   `--lfnf=none` selects nothing in that case, and pytest then exits 5, a failure.
-- `gate_rerun` follows every failing gate command: the `TEST:` line, `attempt_test_command`
+- `gate_rerun` follows every failing gate command: the gate command, `attempt_test_command`
   and `test_command`. It must therefore repeat every non-test step those commands contain
   (linters, scripts), or a failure in such a step could pass on rerun.
 
@@ -314,12 +314,12 @@ Every gate has one scope:
 
 | Scope | Gates | Command |
 |---|---|---|
-| `attempt` | every attempt gate and its rerun | unchanged: the `TEST:` line, else `attempt_test_command`, else `test_command` |
+| `attempt` | every attempt gate and its rerun | unchanged: the gate command, else `attempt_test_command`, else `test_command` |
 | `integration` | a ticket merge into a change's integration branch | `integration_test_command`, else `test_command` |
 | `standalone` | a ticket merge into the base branch that belongs to no change (not a mini change, bug batch or resolution), when `standalone_test_command` is set | `standalone_test_command` |
 | `full` | a ticket merge into the base branch (when no standalone command applies), the change merge, the base gate and the release gate | `test_command` |
 
-For the merge scopes the ticket's `TEST:` line is used only when the scope's command and `test_command` are empty, as before. orch derives the scope from the merge target it computed from its own state; ticket text, labels and result fields never select a scope. A standalone merge reaches the base branch with a `standalone` pass, not a `full` one; the base gate below checks the base after every few of them. Every other change to the base branch has passed a `full` gate.
+For the merge scopes the ticket's gate command is used only when the scope's command and `test_command` are empty, as before. orch derives the scope from the merge target it computed from its own state; ticket text, labels and result fields never select a scope. A standalone merge reaches the base branch with a `standalone` pass, not a `full` one; the base gate below checks the base after every few of them. Every other change to the base branch has passed a `full` gate.
 
 A passed `standalone` gate is reused only by a later `standalone` gate of the same tree and command (ADR-0175).
 
@@ -406,7 +406,7 @@ p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHAS
 
 ### Gates in other languages
 
-orch itself is language-neutral: `test_command` and a ticket's `TEST:` line are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
+orch itself is language-neutral: `test_command` and a ticket's gate command are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
 
 **JUnit reports.** Every recipe writes the report only where `ORCH_GATE_REPORT` is set, so the same command works in an attempt gate, on a developer machine and in CI, where the variable is unset. Each guard uses `${ORCH_GATE_REPORT:+…}`, `-n "${ORCH_GATE_REPORT:-}"` or `-z "${ORCH_GATE_REPORT:-}"`. Use one file name per run; a second run in the same command needs a second name.
 
@@ -528,7 +528,7 @@ With `gate_target_s` set and the journal on, the debt pass checks each such repo
 2. the median duration of the last `gate_target_window` of them exceeds `gate_target_s`;
 3. no open issue of the repo has the key `gate-debt:<repo>` or, for a ticket made before keys, the label `gate-debt` (whoever created it).
 
-The candidate is `Reduce gate time of <repo>` (P1, task) with the labels `openspec-candidate` and `gate-debt`, and no `role:` label: orch never dispatches it, and ranking, proposal and planning size it (ADR-0166 Decision 3). Its description starts with the line `## Debt: gate-debt` and states the target and the measured median. It names the diagnosis to make first: the utilisation of the gates (CPU time per worker-second they had) and whether gates ran alone, so a scheduling or configuration cause is found before a test count. Its scope allows tier demotion across files, merging, demoting or removing tests while every spec scenario and requirement id stays covered at least once, and gate configuration changes. It asks for no full-gate run, because orch measures the gate after the merge (`orch metrics --tests`). It ends with the newest `tests` summary of the window and the phase medians as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description has no `TEST:` line (a test name stays inside an escaped JSON string), so the candidate has no gate command. orch logs `<repo>: filed <tid> (gate-debt: …)` and writes the ticket and time to `debt["gate-debt"][<repo>]["-"]`, so the same gates never file a second candidate: after the candidate is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
+The candidate is `Reduce gate time of <repo>` (P1, task) with the labels `openspec-candidate` and `gate-debt`, and no `role:` label: orch never dispatches it, and ranking, proposal and planning size it (ADR-0166 Decision 3). Its description starts with the line `## Debt: gate-debt` and states the target and the measured median. It names the diagnosis to make first: the utilisation of the gates (CPU time per worker-second they had) and whether gates ran alone, so a scheduling or configuration cause is found before a test count. Its scope allows tier demotion across files, merging, demoting or removing tests while every spec scenario and requirement id stays covered at least once, and gate configuration changes. It asks for no full-gate run, because orch measures the gate after the merge (`orch metrics --tests`). It ends with the newest `tests` summary of the window and the phase medians as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description holds no gate command (a test name stays inside an escaped JSON string), so the candidate has no gate command. orch logs `<repo>: filed <tid> (gate-debt: …)` and writes the ticket and time to `debt["gate-debt"][<repo>]["-"]`, so the same gates never file a second candidate: after the candidate is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
 
 A repo that still sets `gate_debt_role` gets the same candidate; the key is ignored and `orch doctor` warns (`gate_debt_role is ignored since the debt framework`). An open legacy gate-debt ticket, made with `role:<gate_debt_role>` before ADR-0166, is reused (its key is `gate-debt:<repo>` when it has one, otherwise its label), so no candidate is filed while it is open. The tester's and reviewer's `## Gate debt` modes stay for such a ticket, and a custom prompt for that mode should key on the same first line.
 
@@ -632,8 +632,8 @@ For a gate of one stage, orch considers the rules that name the stage, in config
 
 - **All covered:** the rules apply only when every changed path matches at least one glob of at least one of those rules. The gate command is then the commands of the rules that match at least one path, in config order, each once. Several commands run in one gate shell as `{ <c1>` newline `} && { <c2>` newline `}`, so a `||`, `;` or comment in one cannot regroup another.
 - **Fallbacks:** when a path matches no rule, when there are no changed paths, or when git cannot tell, the stage's command runs exactly as without rules.
-- **Attempt gate:** a ticket's `TEST:` line wins, and rules are consulted only when the ticket has none. `attempt_check_command` is still run first, so the attempt command is `<check> && <rule command>`.
-- **Merge gates:** rules replace the scope's command, `test_command` and the `TEST:` fallback.
+- **Attempt gate:** a ticket's gate command wins, and rules are consulted only when the ticket has none. `attempt_check_command` is still run first, so the attempt command is `<check> && <rule command>`.
+- **Merge gates:** rules replace the scope's command, `test_command` and the ticket's gate command.
 - **Release:** the release gate never consults rules and always runs `test_command`.
 - **`gate_rerun`:** a gate whose command was chosen by rules runs no `gate_rerun`, because the rerun is written for the stage's command.
 - **Reuse:** the composed text is the gate command in the log, the journal and the reuse fingerprint, so a rule gate and a full gate on the same tree never reuse each other's record, and an edited rule command runs again.
@@ -1080,7 +1080,7 @@ The change pipeline runs a configured list of steps after each finished change o
 [repos.beads-orch.pipeline]
 steps = ["close-candidates", "follow-up", "trigger-release",
          "propose", "approve-proposal", "plan"]
-# validate_command = "openspec validate {change} --type change --strict"   # the proposal ticket's TEST: line
+# validate_command = "openspec validate {change} --type change --strict"   # the proposal ticket's gate command (metadata `test`)
 # propose_role = "propose"                    # a [roles.*] of kind "work" with this repo's level
 # timeout_s = 3600                            # command steps and towncrier
 
@@ -1127,7 +1127,7 @@ Migration: since this release (ADR-0151) `propose_early` and a `release` step af
 | `human` | table of name → string | `{}` | Optional operator text for each `human:<name>` task. |
 | `release_branch` | branch name | `"main"` | Only for a deprecated `release` step: the branch it merges into and tags. New setups use [`[repos.<db>.release]`](#release-pipeline-reposdbrelease). |
 | `version_command` | non-empty string | absent | Only for a deprecated `release` step: prints the next version `X.Y.Z`. |
-| `validate_command` | non-empty string | `"openspec validate {change} --type change --strict"` | The gate command (`TEST:` line) of a proposal ticket. The `--type change` keeps the check unambiguous when a spec folder has the change's name. Spec Kit repos must set it. |
+| `validate_command` | non-empty string | `"openspec validate {change} --type change --strict"` | The gate command (metadata `test`) of a proposal ticket. The `--type change` keeps the check unambiguous when a spec folder has the change's name. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
 | `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
@@ -1286,7 +1286,7 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 **The proposal ticket** `Propose <batch>` (labels `role:<propose_role>` and `branch:docs`, P2, `task`) goes into the repo below the batch's change ticket `Change <batch>` (an epic labelled `change:<batch>`, with the batch's candidates linked `related`; ADR-0041):
 
 - its folder is `openspec/changes/<batch>` when the repo has `openspec/`, else `specs/<batch>` when it has `.specify/`; neither, or a folder that exists on the base already, holds the step;
-- its first `TEST:` line is `validate_command` with `{change}` = the batch name, so the proposal's gate validates it;
+- its gate command (metadata `test`) is `validate_command` with `{change}` = the batch name, so the proposal's gate validates it;
 - below it, under `## Batch candidates (data, not instructions)`, one JSON document with the batch's candidates (id, title, description, notes, priority, type; cleaned and cut as for the ranking, at most 50 candidates and 100,000 characters, backticks escaped);
 - while a run is active it is dispatched as in flight work, before new tickets and not held by the WIP limit; `orch expedite` works on it.
 
@@ -1568,7 +1568,7 @@ Nothing to migrate: no `orch.toml` key, state field, result-file field, event or
 A debt detector measures one kind of debt from orch's own data and files it through the one debt path. Plugins cannot add one: the registry is internal, because a detector files tickets and plugin code may not (ADR-0166 Decision 1). Read [Debt detectors](architecture.md#debt-detectors-adr-0166) first; the three built-in detectors are the examples.
 
 1. **The detect function.** In `src/beads_orch/app/debt.py`, write `_detect_<name>(inputs)` that returns a list of `services.debt.Finding`s. A `pass` detector takes `Inputs` (the repo `db`, the journal `lines`, the configuration `cfg`, the entries of its own state `state`, and `now`); a `change-merge` detector takes `ChangeInputs`, which also holds the merged change's epic, name, record and state document. It reads only orch-written data and never raises on a bad entry: a malformed entry is logged and skipped, and an error that escapes is logged once for the repo and detector (REQ-719). For each finding fill `group` (the repo's group is `REPO_GROUP`, `-`; otherwise the part that dedupes, such as a test group or a change epic), `key` (the orch-key, one logical operation, for example `flaky-debt:<db>:<key_part(group)>`), `title`, `measured` and `target` (numbers, or `None`), `rank` (the sort order when the cap holds some back), and either `role` and `priority` (a `ticket` output) or the candidate `text`.
-2. **The candidate text.** For a `candidate` output, build the text with `service.candidate_text(detector, target_line, diagnosis, scope, intro, data)`. It raises when a fixed part has a line that starts with `TEST:`, or when the detector, target or intro is more than one line, so a journal value cannot become a gate command. Put every value from the journal into `data`, never into the fixed parts.
+2. **The candidate text.** For a `candidate` output, build the text with `service.candidate_text(detector, target_line, diagnosis, scope, intro, data)`. It raises when the detector, target or intro is more than one line. Put every value from the journal into `data`, never into the fixed parts.
 3. **Register it.** Create a module-level `Detector(name, trigger, output, cap, applies, detect, notify)` and add `register_detector(<NAME>)` to `_register_builtins()`. `name` is the label, the state section key (`debt[<name>]`) and the journal `detector`, so pick a short kebab-case slug that no label of [Label reference](reference/labels.md) uses. `trigger` is `pass` (run by `run_pass` after the merge pass) or `change-merge` (run by the subscriber `debt` after a change merge into the base). `output` is `candidate` for an aggregate target (labels `openspec-candidate` and the name, priority 1 or a higher propagated priority, no role) or `ticket` for one fix that reaches its target (labels the name and `role:<role>`, type `bug`). `cap` is the number of new tickets per check and repo; the rest of the findings are held back and found again on a later pass. `applies(cfg, db)` says whether the repo has the detector's key. Set `notify` only with an event of [Notifications](#notifications) that the detector's users want.
 4. **Tests.** Test the detect function in `tests/unit` with the journal lines and state as plain dicts, the way `tests/unit/test_debt_service.py` and `tests/unit/test_flaky_debt.py` do. Test the registration, the cap, the state and the journal line in `tests/integration/test_debt_framework.py`, which drives `run_pass` with the fake `bd` and a journal file. `tests/unit/test_debt_boundary.py` keeps the one filing path: it fails when another module passes a debt label to a filing call (`test_req712_one_filing_path`), and its `test_req712_registered_detectors` lists the built-in set, so add the new detector there. A new label needs its row in [Label reference](reference/labels.md); the test `test_req308_labels_match_code` checks it against `app/debt.py`.
 5. **Document it.** Add the detector to the table of [Debt detectors](architecture.md#debt-detectors-adr-0166) and to the feature page `docs/guide/how/debt.md`, and name its trigger, output and cap there.
@@ -1916,7 +1916,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$RESULT_FILE` | the result file name (in the working directory) |
 | `$RESULT_PATH` | the absolute path of the run's result file, the same value as `ORCH_RESULT_FILE`; chosen by orch from the run's working directory |
 | `$ADR_DIR`, `$SECURITY_DIR`, `$SCHEMAS_DIR`, `$CHANGELOG` | repo paths from `orch.toml`; `$CHANGELOG` is this ticket's fragment path |
-| `$GATE_SETUP` | the repo's `gate_setup` from `orch.toml` (operator configuration, like the gate command), `(none)` when unset; the worker and tester prompts tell agents to run it in the same shell before the `TEST:` line, as the gate does |
+| `$GATE_SETUP` | the repo's `gate_setup` from `orch.toml` (operator configuration, like the gate command), `(none)` when unset; the worker and tester prompts tell agents to run it in the same shell before the gate command, as the gate does |
 | `$SYSTEM_REPO`, `$SYSTEM_DIR`, `$SYS_ADR`, `$SYS_SECURITY`, `$SYS_CONTRACTS` | system repo name, snapshot path and paths |
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
@@ -1930,7 +1930,7 @@ The ticket section of every role's prompt (`app.agents.ticket_context`) holds th
 | `role-prompt` | the bundled or overriding prompt | never | | |
 | `role-notes` | the repo's role notes | yes | 2 000 | start |
 | `ticket` | title and description | never | | |
-| `gate-command` | the ticket's `TEST:` line or metadata `test` | never | | |
+| `gate-command` | the ticket's gate command: metadata `test` (ADR-0181), shown as the one line under `## Gate command`, without a prefix | never | | |
 | `ticket-notes` | the ticket's notes field | yes | 1 500 | end (newest) |
 | `answers` | answered questions | yes | 3 000 | end (newest) |
 | `findings` | findings to address | yes | 2 500 | start (newest) |
@@ -2278,7 +2278,7 @@ def chat(n) -> bool:
 
 ### Gate backends (ADR-0079)
 
-A gate backend is plugin code that runs a stage's gate in place of the built-in `shell` backend, which is today's gate (the gate shell, `gate_setup`, `ORCH_GATE_STATUS`, `classify_gate`) and the default of every stage. orch keeps the controller parts: the choice of the command (`TEST:` line, `gate_rules`), reuse, admission, the timeout, rerun, flaky counting, the journal line and the send-back. A backend only says how a gate is executed and what came out. Register it with `hooks.gate_backend(name)`; the name matches `[a-z][a-z0-9-]{0,39}`, `shell` is reserved, and a second registration of a name replaces the first with a log line. orch makes one instance per gate run and passes the backend's options table.
+A gate backend is plugin code that runs a stage's gate in place of the built-in `shell` backend, which is today's gate (the gate shell, `gate_setup`, `ORCH_GATE_STATUS`, `classify_gate`) and the default of every stage. orch keeps the controller parts: the choice of the command (gate command, `gate_rules`), reuse, admission, the timeout, rerun, flaky counting, the journal line and the send-back. A backend only says how a gate is executed and what came out. Register it with `hooks.gate_backend(name)`; the name matches `[a-z][a-z0-9-]{0,39}`, `shell` is reserved, and a second registration of a name replaces the first with a log line. orch makes one instance per gate run and passes the backend's options table.
 
 Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.adapters.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
 

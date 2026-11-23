@@ -3,7 +3,7 @@ Features: `acceptance-gate`, `gate-backends`
 
 ## What it does
 
-The gate is the test command orch runs on a ticket's committed work before it accepts the work, and again on the merge result before it merges. The ticket's `TEST:` line, else `attempt_test_command`, else `test_command`, is the command. A gate that already passed on the same tree is not run again.
+The gate is the test command orch runs on a ticket's committed work before it accepts the work, and again on the merge result before it merges. The ticket's gate command (metadata `test`), else `attempt_test_command`, else `test_command`, is the command. A gate that already passed on the same tree is not run again.
 
 ## When it acts
 
