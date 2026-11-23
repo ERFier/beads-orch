@@ -83,7 +83,8 @@ def test_req31_h_command_never_in_description_argv(env, monkeypatch, tmp_path, r
     for argv in argvs:
         for n, a in enumerate(argv):
             if a in DESCRIPTION_FLAGS or any(a.startswith(f + "=") for f in DESCRIPTION_FLAGS):
-                assert cmd not in a and cmd not in argv[n + 1 : n + 2]
+                nxt = argv[n + 1] if n + 1 < len(argv) else ""
+                assert cmd not in a and cmd not in nxt  # substring, not equality
     monkeypatch.delenv("ORCH_FAKE_BD_NO_METADATA", raising=False)
     monkeypatch.delenv("FAKE_BD_FAIL", raising=False)
     row = ws.bd(DB, "show", tid)[0]
