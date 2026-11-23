@@ -400,6 +400,13 @@ KEYS: tuple[Key, ...] = (
         since="0.38.0",
     ),
     Key(
+        "repos.*.gate_rules.light",
+        "gate",
+        default=False,
+        help="A gate rule runs no test suite: its gate needs little and takes no max_gates slot.",
+        since="0.73.0",
+    ),
+    Key(
         "repos.*.gate_rerun",
         "gate",
         default="",

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from statistics import mean
 
+from ..core.admission import RULE_MARK, is_rule_work
 from . import journal
 
 
@@ -98,16 +99,26 @@ def estimate(
                 break
         return samples
 
+    rule_gate = tool == "" and is_rule_work(work)
+    base = work.partition(RULE_MARK)[0]
+
     def own(line: dict) -> bool:
         if line.get("type") == "agent":
             return line.get("kind") == work and line.get("tool") == tool
-        return line.get("type") == "gate" and line.get("stage") == work and tool == ""
+        if line.get("type") != "gate" or tool != "":
+            return False
+        if rule_gate:  # the rule's own runs under the same command: the admission key matches
+            return line.get("stage") == base and line.get("admission") == work
+        # a full gate is not averaged with rule-chosen runs of the same stage
+        return line.get("stage") == work and not line.get("rules")
 
     def same_work(line: dict) -> bool:
         return line.get("type") == "agent" and line.get("kind") == work
 
     def same_type(line: dict) -> bool:
-        return line.get("type") == ("agent" if tool != "" else "gate")
+        if tool == "":  # a full gate never borrows the estimate of a rule-chosen run
+            return line.get("type") == "gate" and not line.get("rules")
+        return line.get("type") == "agent"
 
     with_profile = profile is not None and tool == ""
     chain: list[tuple[str, list[tuple[float, float]]]] = [
@@ -117,7 +128,8 @@ def estimate(
         chain.append(("", collect(own)))
     if tool != "":
         chain.append(("work", collect(same_work)))
-    if work != COMMAND_STAGE or tool != "":  # a command step never borrows the gate estimate
+    # a command step or a rule gate never borrows the full-gate estimate
+    if work != COMMAND_STAGE and not rule_gate or tool != "":
         chain.append(("type", collect(same_type)))
     for source, samples in chain:
         if samples:
