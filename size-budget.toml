@@ -31,7 +31,7 @@ reason = "ratchet start 2141; REQ-736, REQ-742, gate_trend_pct, detached-checkou
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2283
-reason = "raised from 2168 by beads-orch-t0ato (t0ato.5), c3pex.4 and 8xg3x.4: sync_open_changes and _update_member_worktrees use check_changes private state beside sync_integration and cannot move in this change; +2 beads-orch-tis1u.9 gate_command line in _shared_fix, cannot move in this change; reduce via size-debt candidate"
+reason = "raised from 2168 by t0ato.5, c3pex.4, 8xg3x.4 (sync_open_changes, _update_member_worktrees use check_changes state beside sync_integration) and tis1u.9 (+2 gate_command lines in _shared_fix); cannot move in this change; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034
