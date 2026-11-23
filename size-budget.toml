@@ -30,8 +30,8 @@ lines = 2305
 reason = "ratchet start 2141; REQ-736, REQ-742, gate_trend_pct, detached-checkout probe; beads-orch-tis1u.11 +11 gate wording; gate-selection probe merged from develop (beads-orch-tis1u.19); shares private helpers, cannot move; size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2283
-reason = "raised from 2168 by t0ato.5, c3pex.4, 8xg3x.4 (sync_open_changes, _update_member_worktrees use check_changes state beside sync_integration) and tis1u.9 (+2 gate_command lines in _shared_fix); cannot move in this change; reduce via size-debt candidate"
+lines = 2302
+reason = "raised from 2168 by t0ato.5, c3pex.4, 8xg3x.4, tis1u.9 and tis1u.10 (+19 hold_without_gate beside hold_human); cannot move in this change; size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034

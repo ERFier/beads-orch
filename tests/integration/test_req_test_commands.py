@@ -209,7 +209,41 @@ def test_req418_failing_write_is_logged_and_other_entries_are_written(env, monke
         DB, run, {"test_commands": {e1: "boom-cmd", e2: "pytest -q"}}, {e1, e2}
     )
     assert _meta(ws, e1) is None and _meta(ws, e2) == "pytest -q"
-    assert f"{e1}: gate command written as TEST: line (write failed)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"{e1}: gate command not stored (write failed); held" in out and "boom-cmd" not in out
+    assert "needs-human" in ws.bd(DB, "show", e1)[0]["labels"]
+    assert "needs-human" not in ws.bd(DB, "show", e2)[0]["labels"]
+
+
+def test_req418_unreadable_value_is_unset_and_the_ticket_held(env, capsys):
+    ws = env
+    run = _create(ws, "Plan")
+    e1 = _create(ws, "A", "-d", "orch text", "--parent", run)
+    # the fake bd stores the valid-JSON value `true` typed, so it does not read back
+    kinds_plan._write_test_commands(DB, run, {"test_commands": {e1: "true"}}, {e1})
+    row = ws.bd(DB, "show", e1)[0]
+    assert _meta(ws, e1) is None and row["description"] == "orch text"
+    assert "needs-human" in row["labels"]
+    assert "Gate command not stored (value did not read back)." in row["notes"]
+    assert "--set-metadata test=<command>" in row["notes"] and "true\n" not in row["notes"]
+    assert (
+        f"{e1}: gate command not stored (value did not read back); held" in capsys.readouterr().out
+    )
+
+
+def test_req418_failing_hold_write_is_logged_and_the_step_goes_on(env, monkeypatch, capsys):
+    ws = env
+    run = _create(ws, "Plan")
+    e1, e2 = _create(ws, "A", "--parent", run), _create(ws, "B", "--parent", run)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.label_add", lambda *a: (_ for _ in ()).throw(RuntimeError("no"))
+    )
+    cmds = {e1: "true", e2: "pytest -q"}
+    kinds_plan._write_test_commands(DB, run, {"test_commands": cmds}, {e1, e2})
+    out = capsys.readouterr().out
+    assert f"{e1}: hold for missing gate command failed" in out
+    assert _meta(ws, e2) == "pytest -q"  # the other entry is still written
+    assert "test_commands not processed" not in out
 
 
 def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
@@ -252,14 +286,19 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
     run = _create(ws, "Plan")
     ids = [_create(ws, n, "--parent", run) for n in "ab"]
     if path == "direct":
-        assert [beads.write_gate_command(DB, i, "make test") for i in ids] == ["description"] * 2
+        assert [beads.write_gate_command(DB, i, "make test") for i in ids] == ["no metadata"] * 2
     else:
         cmds = {i: "make test" for i in ids}
         kinds_plan._write_test_commands(DB, run, {"test_commands": cmds}, set(ids))
-    assert capsys.readouterr().out.count("bd has no issue metadata") == 1
+    out = capsys.readouterr().out
+    assert out.count("bd has no issue metadata; orch cannot set gate commands") == 1
     rows = [ws.bd(DB, "show", i)[0] for i in ids]
-    assert all("make test" in (r.get("description") or "") for r in rows)
-    assert all(gates.gate_command(r) is None for r in rows)  # ADR-0181: description is not read
+    assert all("make test" not in (r.get("description") or "") for r in rows)
+    assert all(gates.gate_command(r) is None for r in rows)
+    if path == "batch":  # the plan step holds each ticket, names the reason, and succeeds
+        assert all("needs-human" in r["labels"] for r in rows)
+        assert all(f"{i}: gate command not stored (no metadata); held" in out for i in ids)
+        assert "make test" not in out
     beads._metadata_support.clear()
 
 
