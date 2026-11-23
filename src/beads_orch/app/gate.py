@@ -18,6 +18,7 @@ from ..adapters.beads.bd import flaky_note, issue
 from ..adapters.gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
 from ..adapters.notify import event as notify_event
 from ..adapters.notify import ticket_text
+from ..core.admission import is_rule_work
 from ..platform import hooks, journal
 from ..platform.config import GATE_STAGES, C, base_of, key
 from ..platform.hooks import emit
@@ -216,7 +217,9 @@ def journal_run(
     rules: Sequence[str] | None = None,
 ) -> None:
     """Journal one gate run: the one rule for every gate, a rerun is stage "rerun" with
-    `rerun_of` the stage it reruns."""
+    `rerun_of` the stage it reruns. Only a rule key is journalled as `admission`; a full gate
+    keeps its historic line."""
+    adm = run.admission if run.admission and is_rule_work(run.admission[0]) else None
     journal_gate(
         ticket=ticket,
         repo=db,
@@ -243,6 +246,10 @@ def journal_run(
         hang=run.hang,
         idle_max_s=run.idle_max_s,
         flaky_tests=run.flaky_tests,
+        admission=adm[0] if adm else None,
+        est_mem_mb=adm[1] if adm else None,
+        est_cores=adm[2] if adm else None,
+        est_source=adm[3] if adm else None,
     )
 
 
@@ -282,6 +289,10 @@ def run_gate(
     selected, check, cmd, rule_stage = plan.selected, plan.check, plan.cmd, plan.stage
     paths, by_rules, rule_names, rule_note = plan.paths, plan.by_rules, plan.names, plan.note
     track = st is not None and not merge
+    tables = {r.get("name"): r for r in C.repos[db].get("gate_rules") or [] if isinstance(r, dict)}
+    declared_light = bool(rule_names) and all(
+        tables.get(n, {}).get("light") is True for n in rule_names or ()
+    )
     plain = gate_adapter.stage_backends(db, rule_stage) == ["shell"]
     remote = any(
         issubclass(cls, RemoteBackend)
@@ -377,6 +388,8 @@ def run_gate(
                 changed=stage_changed(),
                 tree=tree or "",
                 info=info,
+                rules=rule_names,
+                light=declared_light,
             )
         finally:
             gate_adapter.remove_gate_files(files)

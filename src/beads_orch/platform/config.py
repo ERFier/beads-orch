@@ -283,7 +283,7 @@ def _check_gate_rules(repos: dict) -> None:
         for n, rule in enumerate(rules):
             prefix = f"orch.toml: [repos.{db}] gate_rules[{n}]"
             for key in rule:
-                if key not in ("name", "paths", "command", "stages"):
+                if key not in ("name", "paths", "command", "stages", "light"):
                     raise ConfigError(f"{prefix} {key} is unknown, got {rule[key]!r}")
             name = rule.get("name")
             if not isinstance(name, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name) is None:
@@ -317,6 +317,8 @@ def _check_gate_rules(repos: dict) -> None:
                         f"{prefix} stages must be a non-empty list of distinct members of "
                         f"{GATE_STAGES!r}, got {stages!r}"
                     )
+            if "light" in rule and type(rule["light"]) is not bool:
+                raise ConfigError(f"{prefix} light must be a boolean, got {rule['light']!r}")
 
 
 def _check_gate_backends(repos: dict) -> None:

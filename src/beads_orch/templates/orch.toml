@@ -146,6 +146,7 @@ notes = ""
 # paths   = ["docs/**", "*.md"]
 # command = "make docs"
 # stages  = ["integration", "base"]   # optional; default attempt, integration, base
+# light   = true                      # optional; only for a rule that runs no test suite (admission, ADR-0061)
 # [repos.$repo.gate_backends]   # gate backends per stage; a list runs in order, every backend must pass (ADR-0079)
 # base = ["shell", "my-backend"]
 # [repos.$repo.gate_backend_options.my-backend]

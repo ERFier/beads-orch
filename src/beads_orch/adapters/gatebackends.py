@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from ..core.admission import rule_work
 from ..platform import hooks
 from ..platform.util import log
 
@@ -74,6 +75,8 @@ class Request:
     run_dir: str
     options: Mapping[str, Any]
     rerun_tests: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()  # the gate rules that chose the command (admission key)
+    light: bool = False  # every selected rule declares `light = true` (admission, sm5bo.6)
 
 
 class Backend:
@@ -276,7 +279,9 @@ def bind_gate_admission(fn: Callable[[str, str, str], AbstractContextManager[Any
     _gate_admission = fn
 
 
-def _admit_gate(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]:
+def _admit_gate(
+    stage: str, db: str, ticket: str, light: bool = False
+) -> AbstractContextManager[Any]:
     """The bound gate admission; unbound, the gate starts at once and that is logged once."""
     global _unbound_logged
     if _gate_admission is None:
@@ -284,7 +289,13 @@ def _admit_gate(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]
             _unbound_logged = True
             log("gate: no admission bound (app.pool not imported); gates start at once")
         return nullcontext()
+    if light:  # passed only when declared, so a binding without the parameter still works
+        return _gate_admission(stage, db, ticket, light=True)  # type: ignore[call-arg]
     return _gate_admission(stage, db, ticket)
+
+
+def _admit(stage: str, db: str, ticket: str, light: bool) -> AbstractContextManager[Any]:
+    return _admit_gate(stage, db, ticket, True) if light else _admit_gate(stage, db, ticket)
 
 
 def run_local(
@@ -306,6 +317,7 @@ def run_local(
     gate_adapter.gate_hang.value = None
     gate_adapter.gate_profile.value = None
     gate_adapter.gate_started.value = None
+    gate_adapter.gate_admission.value = None
     run_dir = util.make_run_temp(gate_adapter.run_root(), "gate")
     status = ""
     reader: gatephases.Reader | None = None
@@ -338,7 +350,7 @@ def run_local(
         status = extra.get("ORCH_GATE_STATUS", "")
         if not isinstance(backend, ShellBackend):
             argv = check_argv(argv)
-        admitted = _admit_gate(stage, db, ticket) if stage else nullcontext()
+        admitted = _admit(stage, db, ticket, request.light) if stage else nullcontext()
         expect = (
             progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}) if stage else None
         )
@@ -481,6 +493,11 @@ def stage_fingerprints(db: str, stage: str, request: Request) -> list[str] | Non
     return parts
 
 
+def _effective(request: Request) -> str:
+    """The complete command a gate runs: the attempt check, then the selector."""
+    return f"{request.check} && {request.selector}" if request.check else request.selector
+
+
 def _run_once(
     db: str,
     name: str,
@@ -509,7 +526,7 @@ def _run_once(
             log(f"gate: backend {name} unavailable: {reason}")
         else:
             work = {"attempt": "attempt", "release": "release"}.get(request.stage, "merge")
-            stage = "rerun" if rerun else work
+            stage = "rerun" if rerun else rule_work(work, request.rules, _effective(request))
             admitted = stage if admit else ""  # no stage: no admission slot (orch gate run)
             if isinstance(backend, LocalBackend):
                 run = run_local(backend, request, db=db, stage=admitted, ticket=ticket)
@@ -530,6 +547,7 @@ def _run_once(
     peak_rss_mb, cpu_s, phases = gate_adapter.take_readings() if local else (None, None, None)
     workers, nice, cpus = gate_adapter.take_profile() if local else (None, 0, None)
     idle_max_s, hung = gate_adapter.take_hang() if local else (None, None)
+    admission = gate_adapter.take_admission() if local else None
     outcome = _outcome(result.status)
     if outcome != "timeout":
         hung = None
@@ -556,6 +574,7 @@ def _run_once(
                 gate_adapter.hang_dict(hung),
                 idle_max_s,
                 flaky_tests=tuple(request.rerun_tests) if rerun else (),
+                admission=admission,
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result

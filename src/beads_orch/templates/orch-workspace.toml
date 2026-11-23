@@ -129,6 +129,7 @@ notes = "Application repo; consumes my-lib."
 # paths   = ["docs/**", "*.md"]
 # command = "make docs"
 # stages  = ["integration", "base"]   # optional; default attempt, integration, base
+# light   = true                      # optional; only for a rule that runs no test suite (admission, ADR-0061)
 
 # [repos.my-app.review_requests]   # push a waiting unit's branch and open a pull/merge request (ADR-0090)
 # provider  = "github"          # or "gitlab", or a plugin's name

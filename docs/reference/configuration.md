@@ -138,6 +138,18 @@ key. `gate_trend_pct` has no effect without `gate_target_s`; `orch doctor` warns
 | `gate_trend_pct` | unset | Integer from 1 to 1000: files the candidate while the median is at most the target when it rises by more than this percentage over the window before it. Unset: the trend is off. |
 | `gate_debt_role` | `"test"` | Ignored since the debt framework (ADR-0166); `orch doctor` warns when it is set. |
 
+### `[[repos.<db>.gate_rules]]`
+
+The gate rules of one repo choose the gate command by the paths a gate's diff changes ([ADR-0061](../adr/0061-path-gates.md); full syntax in [Gate rules](../extending.md#gate-rules-reposdbgate_rules-adr-0061)). Each rule has `name`, `paths`, `command` and the optional `stages`. The optional `light` key (boolean, default `false`) declares that the rule runs no test suite, such as a linter or a docs build. It lowers the admission need of a gate the rule chooses; it does not change the command that runs. Set `light = true` only on a rule that runs no test suite.
+
+A rule gate is admitted in one of three ways, in this order:
+
+1. **Own history.** When the gate's key (all selected rule names and the complete command) has past runs, their estimate is used and nothing else is. The gate takes no `max_gates` slot when that estimate is below 1 core and below 512 MB.
+2. **Declared light.** With no history and every selected rule declaring `light = true`, the gate is admitted at 256 MB and 0.5 core and takes no `max_gates` slot.
+3. **Full-gate fallback.** Otherwise the gate is admitted on the full-gate estimate and takes a `max_gates` slot.
+
+The gate CPU share and the memory checks apply in all three cases. Full gates never borrow estimates from rule-chosen runs. Admission is described in [Admission of rule gates](../extending.md#admission-of-rule-gates).
+
 ### `repos.<db>.size_budget` and `repos.<db>.size_debt_target`
 
 The size-debt detector of one repo ([ADR-0169](../adr/0169-size-debt.md), REQ-730). It is off unless
