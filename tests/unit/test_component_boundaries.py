@@ -200,6 +200,51 @@ def home_problems(root: Path, components: Mapping[str, Component]) -> list[str]:
     return problems
 
 
+def module_violations(
+    root: Path, components: Mapping[str, Component]
+) -> dict[str, list[tuple[int, str, str, str]]]:
+    """Per test module (path from `root`): (line, home, target, component) of each import of a
+    non-contract module of another component. Modules without exactly one known home are skipped.
+    """
+    modules = modules_of(root / "src" / "beads_orch")
+    known = set(modules)
+    found: dict[str, list[tuple[int, str, str, str]]] = {}
+    for tier in ("integration", "e2e"):
+        for path in sorted((root / "tests" / tier).rglob("test_*.py")):
+            source = path.read_text(encoding="utf-8")
+            marks = component_marks(ast.parse(source, str(path)))
+            if len(marks) != 1 or marks[0] not in components:
+                continue  # reported by home_problems
+            home = str(marks[0])
+            for line, target in resolve_imports("tests", False, source, known):
+                theirs = component_names(components, target)
+                if len(theirs) == 1 and theirs[0] != home and not contract_of(components, target):
+                    rel = path.relative_to(root).as_posix()
+                    found.setdefault(rel, []).append((line, home, target, theirs[0]))
+    return found
+
+
+def import_debt_problems(
+    root: Path, components: Mapping[str, Component], debt: Mapping[str, tuple[str, ...]]
+) -> list[str]:
+    """REQ-761: imports of non-contract modules of other components by integration/e2e tests."""
+    violations = module_violations(root, components)
+    out = []
+    for rel, items in violations.items():
+        for line, home, target, theirs in items:
+            if target not in debt.get(rel, ()):
+                out.append(
+                    f"{rel}:{line} ({home}) imports {target} ({theirs}), "
+                    "which is not a contract module"
+                )
+    for rel, targets in debt.items():
+        occurring = {t for _, _, t, _ in violations.get(rel, [])}
+        for target in targets:
+            if target not in occurring:
+                out.append(f"debt entry {rel} imports {target} no longer occurs")
+    return out
+
+
 def write(root: Path, files: Mapping[str, str]) -> Path:
     for rel, text in files.items():
         path = root / "beads_orch" / rel
@@ -435,3 +480,78 @@ def test_req760_helpers_conftest_unit_and_marked_modules_pass(tmp_path):
 
 def test_req760_real_tree_has_exactly_one_home_per_module():
     assert home_problems(ROOT, real.COMPONENTS) == []
+
+
+def write_test_module(root: Path, rel: str, body: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def debt_map() -> dict[str, Component]:
+    return {
+        "core": Component(
+            ("beads_orch", "beads_orch.ports.", "beads_orch.app.merge"),
+            ("beads_orch", "beads_orch.ports."),
+        ),
+        "git": Component(
+            ("beads_orch.services.merge", "beads_orch.app.merge"),
+            ("beads_orch.app.merge",),
+            {"beads_orch.app.merge": "the merge step"},
+        ),
+        "dispatch": Component(("beads_orch.app.loop.",)),
+    }
+
+
+def debt_tree(tmp_path: Path, imports: str) -> Path:
+    for rel in (
+        "__init__.py",
+        "services/__init__.py",
+        "services/merge.py",
+        "app/__init__.py",
+        "app/merge.py",
+        "app/loop/__init__.py",
+        "app/loop/run.py",
+        "ports/__init__.py",
+        "ports/vcs.py",
+    ):
+        write_test_module(tmp_path, f"src/beads_orch/{rel}", "")
+    body = "import pytest\npytestmark = pytest.mark.component('dispatch')\n" + imports
+    write_test_module(tmp_path, "tests/integration/test_x.py", body)
+    return tmp_path
+
+
+def test_req761_function_level_import_of_a_non_contract_module_is_named(tmp_path):
+    root = debt_tree(tmp_path, "def test_f():\n    import beads_orch.services.merge\n")
+    problems = import_debt_problems(root, debt_map(), {})
+    assert len(problems) == 1
+    for part in ("tests/integration/test_x.py", "beads_orch.services.merge", "dispatch", "git"):
+        assert part in problems[0]
+
+
+def test_req761_imports_of_contract_modules_pass(tmp_path):
+    root = debt_tree(
+        tmp_path,
+        "from beads_orch.app.loop import run\nimport beads_orch.app.merge\n"
+        "from beads_orch.ports import vcs\n",
+    )
+    assert import_debt_problems(root, debt_map(), {}) == []
+
+
+def test_req761_type_checking_import_counts_and_a_stale_debt_entry_is_named(tmp_path):
+    root = debt_tree(
+        tmp_path,
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
+        "    import beads_orch.services.merge\n",
+    )
+    key = "tests/integration/test_x.py"
+    assert len(import_debt_problems(root, debt_map(), {})) == 1
+    assert import_debt_problems(root, debt_map(), {key: ("beads_orch.services.merge",)}) == []
+    stale = import_debt_problems(
+        root, debt_map(), {key: ("beads_orch.services.merge", "beads_orch.app.old")}
+    )
+    assert len(stale) == 1 and "beads_orch.app.old" in stale[0] and key in stale[0]
+
+
+def test_req761_the_real_tree_imports_only_contract_modules_apart_from_the_debt():
+    assert import_debt_problems(ROOT, real.COMPONENTS, real.TEST_IMPORT_DEBT) == []
