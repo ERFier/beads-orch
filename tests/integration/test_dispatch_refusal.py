@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -68,4 +70,14 @@ def test_dispatch_live_refusal_is_shown_by_status_and_queue_all(workspace, monke
     assert ws.issues(DB)[tid]["status"] == "open"
     line = f"Not starting: {tid} is dispatchable but refused: agent hold of pipeline {DB}"
     for argv in (["status"], ["queue", "--all"]):
-        assert line in ws.orch(*argv)  # a process: the refusal file is what it reads
+        # a process: the refusal file is what it reads; stdout kept apart from stderr
+        r = subprocess.run(
+            [sys.executable, "-m", "beads_orch", *argv],
+            cwd=ws.sys,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        assert r.returncode == 0, r.stderr
+        assert line in r.stdout
