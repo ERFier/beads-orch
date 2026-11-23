@@ -487,11 +487,6 @@ TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
     "tests/integration/test_release_pipeline.py": ("beads_orch.app.reactions",),
     "tests/integration/test_req_replan_depends_on.py": ("beads_orch.app.kinds.work",),
     "tests/integration/test_req_threat_tickets_to_change.py": ("beads_orch.app.kinds.review",),
-    # home: gate
-    "tests/integration/test_req_gate_profile_forged.py": ("beads_orch.app.loop.merges",),
-    "tests/integration/test_req_gate_rerun.py": ("beads_orch.app.kinds.work",),
-    "tests/integration/test_req_gate_run.py": ("beads_orch.app.cli.parser",),
-    "tests/integration/test_req_shared_gate_failure.py": ("beads_orch.app.loop.merges",),
     # home: git
     "tests/integration/test_merge_queue_expedite.py": ("beads_orch.app.loop.merges",),
 }
