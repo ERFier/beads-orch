@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.72.1] - 2026-11-23
+
+### Fixed
+
+- Integration branches now follow the base branch when it moves: orch syncs it into every open change on the next loop pass, so a change whose members are all blocked no longer falls behind and surfaces a conflict early.
+
+
 ## [0.72.0] - 2026-11-22
 
 ### Added
