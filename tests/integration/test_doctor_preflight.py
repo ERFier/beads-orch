@@ -10,7 +10,7 @@ from beads_orch.app import doctor, preflight
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 
-pytestmark = pytest.mark.component("ops")
+pytestmark = pytest.mark.component("dispatch")
 
 PLUGIN = """
 from pathlib import Path

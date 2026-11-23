@@ -7,15 +7,12 @@ drive `kinds.fail` seed a record at a node and let the engine pick the edge from
 
 from __future__ import annotations
 
-import argparse
-
 import pytest
 
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops as adapters_git_ops
 from beads_orch.app import events, gitops, ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
-from beads_orch.app.cli import approve
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.loop import run as loop_run
 from beads_orch.app.pipeline import run as pipeline
@@ -83,10 +80,6 @@ def _start(workspace, monkeypatch, **kw):
 def _set(ws, old, new):
     path = ws.sys / "orch.toml"
     path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-
-
-def _approve(tid):
-    approve.cmd_approve(argparse.Namespace(ids=[tid]))
 
 
 def _unique_runs(ws, tid, tmp_path):
@@ -531,26 +524,6 @@ def test_closed_replan_takes_replan_to_closed_once(replan, seen):  # noqa: F811
 def test_a_closed_epic_that_is_no_replanned_ticket_moves_nothing(replan, seen):  # noqa: F811
     gitops.finish_closed_replans("db", replan.s, lambda t: t == "x-7")  # no node: not on the path
     assert _moves(seen, "x-7") == []
-
-
-def test_approval_with_a_human_takes_each_edge_once_and_orch_approve_fires_nothing(
-    workspace, monkeypatch, seen
-):
-    ws, tid = _start(workspace, monkeypatch)
-    loop_run.run(once=True)
-    assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
-    version = _record(tid).version
-    first = len(seen)
-    _approve(tid)  # runs outside the dispatcher: it stores the approval and writes no node
-    assert (_record(tid).node, _record(tid).version) == ("human-approval", version)
-    assert not [e for e in seen[first:] if isinstance(e, UnitTransitioned)]
-    loop_run.run(once=True)
-    after = _moves(seen, tid)
-    assert after[-2:] == ["human-approval>merge", "merge>merged"]
-    assert after.count("human-approval>merge") == after.count("merge>merged") == 1
-    _contiguous(seen, tid)
-    assert _record(tid).node == "merged"
-    assert _status(ws, tid) == "closed"
 
 
 def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen):

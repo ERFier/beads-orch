@@ -10,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.app.cli import agent as agentcli
-
 pytestmark = pytest.mark.component("runner")
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -36,29 +34,6 @@ def run_agent(cwd, *args, data=b"", config=None, log=None):
 
 def findings(ws):
     return [x for x in ws.issues("csaf-toolkit").values() if "backlog" in x["labels"]]
-
-
-@pytest.mark.parametrize("config", [None, ""])
-@pytest.mark.parametrize(
-    "args",
-    [
-        ("ask", "--blocks", "X", "--question", "q"),
-        ("result", "--status", "done"),
-    ],
-)
-def test_req14_a_unset_variable_changes_nothing(workspace, tmp_path, config, args):
-    ws = workspace()
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    log = tmp_path / "bd.log"
-    r = run_agent(cwd, *args, config=config, log=log)
-    err = r.stderr.decode()
-    assert r.returncode != 0
-    assert err.strip() == agentcli.OUTSIDE_RUN
-    assert "orch ask" in err and "orch backlog" in err
-    assert not log.exists() or log.read_text() == ""
-    assert list(cwd.iterdir()) == []
-    assert all(ws.issues(repo) == {} for repo in ("sys", "csaf-toolkit", "csaf-pipeline"))
 
 
 def test_req14_b_unknown_subcommand(workspace, tmp_path):

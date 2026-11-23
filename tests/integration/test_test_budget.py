@@ -18,7 +18,7 @@ from beads_orch.platform.config import C
 from beads_orch.store import state
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
-pytestmark = pytest.mark.component("telemetry")
+pytestmark = pytest.mark.component("dispatch")
 
 _find_keyed = beads.find_keyed
 K = "db:openspec/changes/a b$(id)"
