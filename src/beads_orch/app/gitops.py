@@ -1669,8 +1669,12 @@ def held_change(db: str, tid: str, s: dict, row: dict | None = None) -> ChangeUn
             row = None
     if isinstance(row, dict):
         rec, problem = adopt_member(db, row, s, hold=True)
-        if problem is not None and rec is not None:
-            return rec
+        if problem is not None:
+            # a hold every caller can detect, also when no change record is known (a chain bd
+            # cannot resolve): a transient record that is never stored
+            if rec is None:
+                return MiniChangeRecord(UnitRef(UnitKind.MINI_CHANGE, db, tid), blocked=problem)
+            return rec if rec.blocked else rec.evolve(blocked=problem)
     found = change_of(db, tid, s, held=True)
     if found is None or not (_conflict_of(found) or found.blocked):
         return None
@@ -1864,7 +1868,8 @@ def _orch_own(i: dict, s: dict) -> bool:
     lbls = labels(i)
     if any(x in _OWN_ROLES for x in lbls):
         return True
-    role = C.general.get("security_review_role", confkeys.default("general.security_review_role"))
+    general = getattr(C, "general", {})
+    role = general.get("security_review_role", confkeys.default("general.security_review_role"))
     if isinstance(role, str) and role and f"role:{role}" in lbls:
         return True
     desc = i.get("description")

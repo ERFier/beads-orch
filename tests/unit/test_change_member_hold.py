@@ -157,3 +157,15 @@ def test_recorded_member_of_blocked_change_without_parent_or_change_label_is_hel
         ok, _why, kind = gitops.do_merge("db", "db-5", s, target)
         assert (ok, kind) == (False, "change")
     assert len(env.asked) == 1 and env.held == ["db-5"] and env.merged == []
+
+
+def test_unresolvable_parent_chain_is_a_detectable_hold_without_change_record(env):
+    """A stale row whose parent bd cannot show: held_change returns a hold (not None), so the
+    loop and the review-request sync stop it in the same pass; one question only."""
+    s = state()
+    stale = row(parent="db-missing")
+    env.rows["db-5"] = stale
+    for _ in range(2):
+        held = gitops.held_change("db", "db-5", s, stale)
+        assert held is not None and held.blocked
+    assert len(env.asked) == 1 and env.held == ["db-5"]

@@ -11,31 +11,31 @@ lines = 1500
 
 [files."src/beads_orch/adapters/beads/bd.py"]
 lines = 1019
-reason = "added by beads-orch-5n7ai: blocks_chain and BlocksGraphIncomplete are the cycle check beside blocks_ids/depends_transitively in this adapter (every bd call goes through it); cannot move in this change; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "added by beads-orch-5n7ai: blocks_chain and BlocksGraphIncomplete are the cycle check beside blocks_ids/depends_transitively in this adapter (every bd call goes through it); cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/agents.py"]
 lines = 1056
-reason = "recorded at ratchet start; beads-orch-npu8o.10 added the $SECURITY_REQS rendering beside the repo values passed to the template in render_parts; it cannot move out in this change; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start; beads-orch-npu8o.10 added the $SECURITY_REQS rendering beside the repo values passed to the template in render_parts; it cannot move out in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/candidates.py"]
 lines = 2572
-reason = "recorded at ratchet start (debt-size-detector); +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/cli/parser.py"]
 lines = 1282
-reason = "recorded at ratchet start (debt-size-detector); +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
 lines = 2294
 reason = "ratchet start 2141; +9 bdpnz.9 gate-field probe; +55 bdne1.10; +54 l5r2j.10; x7qd5.6 gate_trend_pct; 5i2t6 +27 detached-checkout probe; shares doctor.py private helpers, a split needs a new module plus boundary entries; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2526
-reason = "raised by beads-orch-cx32s (membership adoption: adopt_member, _target_change, _parent_chain, _hold_member, _no_target, held_change) on top of develop's t0ato.5/c3pex.4/8xg3x.4 growth: these functions call change_of, is_member and the private change/question repos of this module and have no second caller, and moving them needs a new module plus boundary-budget entries, which is the size-debt candidate's work, not this fix; reduce via size-debt candidate"
+lines = 2531
+reason = "raised by beads-orch-cx32s: membership adoption (adopt_member, _target_change, _parent_chain, _hold_member, held_change) uses change_of, is_member and this module's private repos; moving it needs a new module and boundary entries; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034
-reason = "recorded at ratchet start (debt-size-detector); +3 beads-orch-8xg3x.4 _change_review_due uses gitops.is_member and stays in this file; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); +3 beads-orch-8xg3x.4 _change_review_due uses gitops.is_member and stays in this file; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/kinds/review.py"]
 lines = 1040
@@ -43,7 +43,7 @@ reason = "recorded at ratchet start; raised by beads-orch-qhd0x: _review_parts w
 
 [files."src/beads_orch/app/merge.py"]
 lines = 1092
-reason = "beads-orch-bdpnz.11.6/.11 (REQ-749) base gate count reset beside the merge results; beads-orch-urpkm (REQ-166) merge trailers; beads-orch-6w797.4 fresh_reads in _GitopsTracker.get; none can move in this change; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "beads-orch-bdpnz.11.6/.11 (REQ-749) base gate count reset beside the merge results; beads-orch-urpkm (REQ-166) merge trailers; beads-orch-6w797.4 fresh_reads in _GitopsTracker.get; none can move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/pipeline/run.py"]
 lines = 1854
@@ -51,7 +51,7 @@ reason = "ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5, bead
 
 [files."src/beads_orch/core/units.py"]
 lines = 1303
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: RestartMark gains its version field next to the other run-record types, so the code cannot move in this change; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: RestartMark gains its version field next to the other run-record types, so the code cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/config.py"]
 lines = 1816
@@ -63,11 +63,11 @@ reason = "recorded at ratchet start; raised by qhd0x (append_agent), x7qd5.5 (de
 
 [files."src/beads_orch/platform/layers.py"]
 lines = 1237
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-pdej8 (machine=False switch for the agent channel, ADR-0045 D8, cannot move in this change); +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-pdej8 (machine=False switch for the agent channel, ADR-0045 D8, cannot move in this change); reduce through the size-debt candidate"
 
 [files."src/beads_orch/platform/util.py"]
 lines = 1047
-reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
 lines = 4676
@@ -79,8 +79,8 @@ reason = "recorded at ratchet start (debt-size-detector); reduce through the siz
 
 [files."tests/unit/test_pipeline_state.py"]
 lines = 1627
-reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: the tests for the restart record and status line belong with the pipeline state tests, so they cannot move in this change; +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-fa3z0.5: the tests for the restart record and status line belong with the pipeline state tests, so they cannot move in this change; reduce through the size-debt candidate"
 
 [files."tests/unit/test_state.py"]
 lines = 1687
-reason = "recorded at ratchet start (debt-size-detector); +4 beads-orch-8xg3x.4 is_member; +3 beads-orch-c3pex.4 ticket_worktree; reduce through the size-debt candidate"
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
