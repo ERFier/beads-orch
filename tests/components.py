@@ -498,23 +498,4 @@ TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
     "tests/integration/test_req_shared_gate_failure.py": ("beads_orch.app.loop.merges",),
     # home: git
     "tests/integration/test_merge_queue_expedite.py": ("beads_orch.app.loop.merges",),
-    # home: ops
-    "tests/integration/test_doctor_preflight.py": ("beads_orch.app.preflight",),
-    "tests/integration/test_req_single_repo_followups.py": ("beads_orch.app.kinds.review",),
-    "tests/integration/test_req_status_text.py": ("beads_orch.app.loop.jobs",),
-    "tests/integration/test_single_repo_kinds.py": ("beads_orch.app.kinds.review",),
-    # home: runner
-    "tests/integration/test_agentcli.py": ("beads_orch.app.cli.agent",),
-    "tests/integration/test_prompt_show_cli.py": ("beads_orch.app.kinds.work",),
-    "tests/integration/test_req_agentcli.py": ("beads_orch.app.cli.agent",),
-    # home: telemetry
-    "tests/integration/test_test_budget.py": ("beads_orch.app.reactions",),
-    # home: tracker
-    "tests/integration/test_approval_merge.py": ("beads_orch.app.loop.merges",),
-    "tests/integration/test_decisions_cli.py": ("beads_orch.app.cli.parser",),
-    "tests/integration/test_req_approval_head.py": ("beads_orch.app.loop.merges",),
-    "tests/integration/test_req_question_replan.py": ("beads_orch.app.loop.housekeeping",),
-    "tests/integration/test_review_requests_approval.py": ("beads_orch.app.loop.merges",),
-    "tests/integration/test_ticketflow_security.py": ("beads_orch.app.cli.show",),
-    "tests/integration/test_ticketflow_sites.py": ("beads_orch.app.cli.approve",),
 }

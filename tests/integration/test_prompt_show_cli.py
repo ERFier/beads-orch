@@ -16,7 +16,7 @@ from beads_orch.platform.config import Config
 from beads_orch.platform.statelock import _acquire_lock, _release_lock
 from beads_orch.store.state import load_state
 
-pytestmark = pytest.mark.component("runner")
+pytestmark = pytest.mark.component("dispatch")
 
 REPO = "csaf-toolkit"
 EXTRA_ROLES = """

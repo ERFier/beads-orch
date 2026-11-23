@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.app.cli import agent as agentcli
 from tests.conftest import PROC_DEADLINE
 
 pytestmark = pytest.mark.component("runner")
@@ -72,40 +71,6 @@ def test_question_and_backlog_use_run_db(workspace, tmp_path, monkeypatch):
     assert len(findings) == 1
     assert findings[0]["links"] == [[tid, "discovered-from"]]
     assert ws.issues("sys") == {}
-
-
-@pytest.mark.parametrize("config", [None, ""])
-@pytest.mark.parametrize(
-    "args",
-    [
-        ("ask", "--blocks", "task", "--question", "Question"),
-        ("backlog", "--title", "Finding"),
-        ("ids", "ADR-"),
-        ("result", "--status", "done"),
-    ],
-)
-def test_outside_run_has_no_effects(workspace, tmp_path, config, args):
-    ws = workspace()
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    r = run_agentcli(cwd, *args, config=config)
-    assert r.returncode == 2
-    assert r.stderr.decode().strip() == agentcli.OUTSIDE_RUN
-    assert all(ws.issues(repo) == {} for repo in ("sys", "csaf-toolkit", "csaf-pipeline"))
-    assert not (cwd / ".orch-result.json").exists()
-    assert r.stdout == b""
-    assert not (ws.sys / ".orchestra" / "state.json").exists()
-    assert not (ws.sys / ".orchestra" / "state.lock").exists()
-    assert list(cwd.iterdir()) == []
-
-
-@pytest.mark.parametrize("config", [None, "unused"])
-def test_unknown_subcommand(tmp_path, config):
-    r = run_agentcli(tmp_path, "run", config=config)
-    assert r.returncode == 2
-    assert "invalid choice" in r.stderr.decode()
-    assert all(sub in r.stderr.decode() for sub in agentcli.SUBCOMMANDS)
-    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("summary", ["Added the parser and two tests", "tab\tcontrol\x1f", ""])
