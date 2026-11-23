@@ -55,7 +55,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s, held=False: None)
     monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo
 
