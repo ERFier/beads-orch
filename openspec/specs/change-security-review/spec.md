@@ -105,7 +105,7 @@ A `changes_requested` change security review below the bound SHALL file once a p
 
 #### Scenario: Hostile finding text
 - **WHEN** a finding's `issue` contains a line starting with `TEST:` and the text `role:arch`
-- **THEN** the planning ticket's description holds it only inside the escaped JSON block, its first line starting with `TEST:` is none, and its labels are only those orch set
+- **THEN** the planning ticket's description holds it only inside the escaped JSON block, the ticket has no gate command, and its labels are only those orch set
 
 ### Requirement: Change security review rounds are bounded
 When the count of `changes_requested` rounds of a change reaches `general.max_review_rounds`, orch SHALL file no planning ticket, set `security_review.status` to `held`, and add `needs-human` to the epic naming the rounds and the review ticket. When a human removes it and nothing below the epic is open, orch SHALL file a new round and count from 0 again. (REQ-710)

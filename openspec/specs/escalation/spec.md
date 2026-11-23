@@ -116,7 +116,7 @@ After a work run that passed its attempt gate, orch SHALL compare the tree of th
 - **AND** the hook event `closed_unchanged` names the ticket and `feature/x`
 
 #### Scenario: Attempt gate fails on an unchanged branch
-- **WHEN** the branch equals its target and the ticket's `TEST:` command fails
+- **WHEN** the branch equals its target and the ticket's gate command fails
 - **THEN** a failed attempt is counted as today and the ticket stays open
 
 #### Scenario: Unchanged after a send-back on an unmoved base
@@ -128,11 +128,11 @@ After a work run that passed its attempt gate, orch SHALL compare the tree of th
 - **THEN** the review or the merge follows as today
 
 ### Requirement: A replan sees the open tickets of its change
-For a replan of a ticket with a change label, the ticket context SHALL list up to 20 other open tickets of that change, excluding the ticket's descendants, each with its id, title, `TEST:` command and `Files:` paths, cleaned of control characters and cut. The bundled `replanner.md` SHALL tell the agent to name an existing ticket that already covers the cause in the result field `depends_on` instead of creating a new ticket for it.
+For a replan of a ticket with a change label, the ticket context SHALL list up to 20 other open tickets of that change, excluding the ticket's descendants, each with its id, title, gate command and `Files:` paths, cleaned of control characters and cut. The bundled `replanner.md` SHALL tell the agent to name an existing ticket that already covers the cause in the result field `depends_on` instead of creating a new ticket for it.
 
 #### Scenario: Fix ticket exists in the change
-- **WHEN** ticket `x.23` of change `x` is replanned while `x.22.1` with `TEST: pytest tests/e2e/test_pause.py` is open in change `x`
-- **THEN** the replan prompt lists `x.22.1` with that `TEST:` command
+- **WHEN** ticket `x.23` of change `x` is replanned while `x.22.1` with gate command `pytest tests/e2e/test_pause.py` is open in change `x`
+- **THEN** the replan prompt lists `x.22.1` with that gate command
 
 #### Scenario: Ticket without a change
 - **WHEN** a ticket without a change label is replanned

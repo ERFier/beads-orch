@@ -47,7 +47,7 @@ orch SHALL keep a registry of review providers filled by `hooks.review_provider(
 - **THEN** the log line names the repo, the provider and the status 500 and does not contain `s3cr3t`
 
 #### Scenario: Gate command reads the environment
-- **WHEN** `token = { secret = "gh", env = "GH_TOKEN" }`, orch runs with `GH_TOKEN` set and a ticket's `TEST:` line is `env`
+- **WHEN** `token = { secret = "gh", env = "GH_TOKEN" }`, orch runs with `GH_TOKEN` set and a ticket's gate command is `env`
 - **THEN** the gate output does not contain `GH_TOKEN`
 
 ### Requirement: orch pushes only the review branch
