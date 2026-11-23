@@ -1,1 +1,0 @@
-Integration branches now follow the base branch when it moves: orch syncs it into every open change on the next loop pass, so a change whose members are all blocked no longer falls behind and surfaces a conflict early.
