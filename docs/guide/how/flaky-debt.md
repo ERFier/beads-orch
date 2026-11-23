@@ -12,7 +12,7 @@ After each merge pass, in repos with `flaky_debt_threshold` and the journal on. 
 ## What you see
 
 - One ticket `Fix flaky test <test>`: priority 1, type bug, labels `flaky-debt` and `role:<flaky_debt_role>`, and a `flaky-debt` notification (an `info` event) with a log line.
-- The ticket text names the count, the threshold and the window. It tells the agent to find and fix the cause in the test or the code, and never to skip, mark expected-to-fail, delete or weaken the test. The test, its cases and the newest 10 flakes (ticket, start, stage, command) appear only in an escaped JSON block, and the text has no `TEST:` line.
+- The ticket text names the count, the threshold and the window. It tells the agent to find and fix the cause in the test or the code, and never to skip, mark expected-to-fail, delete or weaken the test. The test, its cases and the newest 10 flakes (ticket, start, stage, command) appear only in an escaped JSON block.
 - One open ticket per test: no second one while it is open, and flakes recorded while it is open do not count toward the next. A check files at most three tickets per repo; the rest follow on later passes.
 - `orch doctor` warns when a threshold is set while the journal is off or `gate_rerun` is empty.
 - A failure of the check is logged and retried on the next pass; it never stops the loop.
