@@ -8,15 +8,15 @@ Defines how orch composes and runs the acceptance gate for a ticket: the command
 ### Requirement: Attempt gate command
 After a work run, orch SHALL run the ticket's gate command (its metadata key `test`) when it has one. Otherwise it SHALL run the command chosen by gate rules of stage `attempt` when they apply, else the repo's `attempt_test_command` when that is set and not empty, else its `test_command`. When all are missing or empty, there SHALL be no gate and the run counts as passed. A role with `run_tests = false` SHALL skip this gate.
 
-#### Scenario: Gate command present
+#### Scenario: TEST line present
 - **WHEN** a ticket has `metadata.test` = `pytest tests/test_a.py`, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
 - **THEN** the attempt gate runs `pytest tests/test_a.py`
 
-#### Scenario: No gate command, attempt_test_command set
+#### Scenario: No TEST line, attempt_test_command set
 - **WHEN** a ticket has no gate command, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
 - **THEN** the attempt gate runs `pytest -m "not e2e"`
 
-#### Scenario: No gate command
+#### Scenario: No TEST line
 - **WHEN** a ticket has no gate command, the repo has no `attempt_test_command` and its `test_command` is `pytest`
 - **THEN** the attempt gate runs `pytest`
 
@@ -28,18 +28,18 @@ After a work run, orch SHALL run the ticket's gate command (its metadata key `te
 - **WHEN** a ticket without a gate command changed only `docs/a.md`, the repo's `attempt_test_command` is `pytest -m unit`, and a rule `docs` with `paths = ["docs/**"]`, `command = "make docs"` and the default stages exists
 - **THEN** the attempt gate runs `make docs`
 
-#### Scenario: Gate command wins over a gate rule
+#### Scenario: TEST line wins over a gate rule
 - **WHEN** the same ticket has `metadata.test` = `pytest tests/test_a.py`
 - **THEN** the attempt gate runs `pytest tests/test_a.py`
 
-#### Scenario: Field wins over a description line
+#### Scenario: Field wins over the TEST line
 - **WHEN** a ticket has `metadata.test` = `pytest tests/unit/test_b.py` and its description contains `TEST: pytest tests/test_a.py`
 - **THEN** the attempt gate runs `pytest tests/unit/test_b.py`
 
 ### Requirement: Gate setup runs before every gate command
 When a repo sets `gate_setup`, orch SHALL run it before each gate command for that repo (attempt and merge), in the same shell process, so that environment changes it makes (for example an activated venv or an exported variable) apply to the gate command. The gate command SHALL NOT run when the setup fails. Without `gate_setup`, or with an empty value, the gate command SHALL run exactly as before.
 
-#### Scenario: Activation applies to the gate command
+#### Scenario: Activation applies to a TEST line
 - **WHEN** `gate_setup` is `export GATE_MARK=1` and the ticket's gate command is `test "$GATE_MARK" = 1`
 - **THEN** the gate passes
 
@@ -64,7 +64,7 @@ Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever
 - Empty: the ticket's gate command (metadata `test`), else no gate.
 - Reuse: "A gate already passed on the same tree is not repeated".
 
-#### Scenario: Narrowed gate command
+#### Scenario: Narrowed TEST line
 - **WHEN** a ticket's gate command is `pytest tests/test_a.py`, the repo's `test_command` is `pytest`, and the ticket is merged
 - **THEN** the merge gate runs `pytest`
 
@@ -305,7 +305,7 @@ For merge and release gates, but not for attempts or reruns, orch SHALL set `ORC
 ### Requirement: Attempt checks run before every attempt gate command
 When a repo sets `attempt_check_command` to a non-empty string, orch SHALL run it in every attempt gate after `gate_setup` and before the attempt command, in the same shell process. The attempt command SHALL NOT run when the check fails. Log, journal, `$GATE_RESULT` and reuse fingerprint SHALL use `<check> && <attempt command>` as the gate command. Merge, release and `gate_rerun` commands SHALL stay unchanged.
 
-#### Scenario: Check before the gate command
+#### Scenario: Check before a TEST line
 - **WHEN** a repo sets `attempt_check_command = "ruff check ."` and a ticket has `metadata.test` = `pytest tests/test_a.py`
 - **THEN** the attempt gate runs `ruff check .` and then `pytest tests/test_a.py` in one gate shell process, and the journal's gate line names `ruff check . && pytest tests/test_a.py`
 

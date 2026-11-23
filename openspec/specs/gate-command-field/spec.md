@@ -35,6 +35,10 @@ When orch creates a ticket with a gate command, it SHALL store the command in th
 - **WHEN** `bd` stores `--set-metadata test=true` as JSON `true`
 - **THEN** the ticket has no `test` field, its description is unchanged, it has the label `needs-human` and a note naming `value did not read back`, and the log names the ticket and `gate command not stored (value did not read back); held`
 
+#### Scenario: Write fails
+- **WHEN** `bd` fails to store `metadata.test` for a ticket orch creates
+- **THEN** the ticket has no `test` field, its description is unchanged, it has the label `needs-human` and a note naming `write failed`, and the log names the ticket and `gate command not stored (write failed); held`
+
 #### Scenario: Old bd
 - **WHEN** `bd create --help` does not list `--metadata`
 - **THEN** the proposal ticket is held with `needs-human` and the note `no metadata`, its description is unchanged, and `orch doctor` reports the missing flag as a failure
