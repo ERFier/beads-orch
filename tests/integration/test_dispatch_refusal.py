@@ -6,7 +6,6 @@ import json
 
 import pytest
 
-from beads_orch.app.cli import main
 from beads_orch.app.loop import run
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
@@ -69,6 +68,4 @@ def test_dispatch_live_refusal_is_shown_by_status_and_queue_all(workspace, monke
     assert ws.issues(DB)[tid]["status"] == "open"
     line = f"Not starting: {tid} is dispatchable but refused: agent hold of pipeline {DB}"
     for argv in (["status"], ["queue", "--all"]):
-        capsys.readouterr()
-        main.main(argv)
-        assert line in capsys.readouterr().out
+        assert line in ws.orch(*argv)  # a process: the refusal file is what it reads
