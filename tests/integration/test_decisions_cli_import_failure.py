@@ -1,6 +1,8 @@
 """`orch decisions import` cut off by a failure or an interrupt (REQ-364).
 
-Split from test_decisions_cli.py: it parses the command with `orch`'s parser, a module of `ops`.
+Split from test_decisions_cli.py: the behaviour is the command's, a module of `ops`: it keeps the
+registrations made so far (the `finally` that saves the state) and exits 1 with the failed key. The
+decision records it imports are reached through `app.decisions`, a contract module of `tracker`.
 """
 
 from __future__ import annotations

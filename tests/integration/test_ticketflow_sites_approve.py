@@ -1,16 +1,13 @@
 """`orch approve` outside the dispatcher fires no transition (ADR-0144, REQ-663).
 
-Split from test_ticketflow_sites.py: it calls `orch approve`, a module of `ops`; the flow
-helpers and the `seen` fixture are the ones of that module.
+Split from test_ticketflow_sites.py: it runs `orch approve` as a process instead of calling a
+module of `ops`; the flow helpers and the `seen` fixture are the ones of that module.
 """
 
 from __future__ import annotations
 
-import argparse
-
 import pytest
 
-from beads_orch.app.cli import approve
 from beads_orch.app.loop import run as loop_run
 from beads_orch.core.events import UnitTransitioned
 from tests.integration.test_ticketflow_sites import (  # noqa: F401  (seen is a fixture)
@@ -22,11 +19,7 @@ from tests.integration.test_ticketflow_sites import (  # noqa: F401  (seen is a 
     seen,
 )
 
-pytestmark = pytest.mark.component("ops")
-
-
-def _approve(tid):
-    approve.cmd_approve(argparse.Namespace(ids=[tid]))
+pytestmark = pytest.mark.component("tracker")
 
 
 def test_approval_with_a_human_takes_each_edge_once_and_orch_approve_fires_nothing(
@@ -39,7 +32,9 @@ def test_approval_with_a_human_takes_each_edge_once_and_orch_approve_fires_nothi
     assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
     version = _record(tid).version
     first = len(seen)
-    _approve(tid)  # runs outside the dispatcher: it stores the approval and writes no node
+    # runs outside the dispatcher (own process, so `seen` shows no event of it): it stores the
+    # approval and writes no node, which the record below shows
+    ws.orch("approve", tid)
     assert (_record(tid).node, _record(tid).version) == ("human-approval", version)
     assert not [e for e in seen[first:] if isinstance(e, UnitTransitioned)]
     loop_run.run(once=True)
