@@ -142,6 +142,10 @@ def test_req106_c_flow_member_of_an_ended_record_needs_approval(workspace, end):
     assert _rev(ws, "develop") == develop
     members = _members(ws)
     assert members and all(x["status"] != "closed" for x in members.values())
+    if end == "done":  # a finished change cannot take its members: held for a human (cx32s.5)
+        assert all("needs-human" in x["labels"] for x in members.values())
+        assert not any("ready-to-merge" in x["labels"] for x in members.values())
+        return
     waiting = [i for i, x in members.items() if "ready-to-merge" in x["labels"]]
     assert waiting
     ws.approve_and_run(waiting[0])

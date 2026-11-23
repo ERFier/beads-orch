@@ -691,7 +691,8 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         target = base_of(db)
     elif target is None:
         target = ticket_base(db, i, s)
-    else:  # a parent or a `change:` label may have been added after the merge was queued
+    elif i.get("parent") or label_value(i, "change:") is not None:
+        # a parent or a `change:` label may have been added after the merge was queued
         now = ticket_base(db, i, s)  # a queued target may be stale after a reparent
         if target != now and now != base_of(db):
             # never loosen to the base branch here: that skips the integration approval rules
@@ -1667,7 +1668,7 @@ def held_change(db: str, tid: str, s: dict, row: dict | None = None) -> ChangeUn
             row = issue(db, tid)
         except Exception:  # noqa: BLE001 - bd down: the recorded membership alone decides
             row = None
-    if isinstance(row, dict):
+    if isinstance(row, dict) and isinstance(row.get("id"), str):
         rec, problem = adopt_member(db, row, s, hold=True)
         if problem is not None:
             # a hold every caller can detect, also when no change record is known (a chain bd
@@ -1817,7 +1818,7 @@ def _no_target(
 
 
 def adopt_member(
-    db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True
+    db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True, prefix: bool = True
 ) -> tuple[ChangeUnit | None, str | None]:
     """Make a ticket moved under a change epic (or labelled `change:<name>`) a member.
 
@@ -1827,7 +1828,8 @@ def adopt_member(
     names why the change cannot take the ticket (finished, blocked, unresolvable chain); nothing
     changes then. With `hold` a problem files one question and sets needs-human (_hold_member)
     unless the ticket is the resolution ticket of that change, its review or a question blocking
-    it. `by_label` false ignores the label."""
+    it. `by_label` false ignores the label; `prefix` false leaves a member matched by id prefix
+    alone (the spec sync finds it as a late child of the epic)."""
     tid = i["id"]
     recorded = change_of(db, tid, s, held=True)
     if i.get("parent") is None and not labels(i):
@@ -1846,7 +1848,7 @@ def adopt_member(
         return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is blocked")
     same = recorded is not None and recorded.key == rec.key
     if recorded is not None and same:
-        if tid in recorded.tickets or _orch_own(i, s) or tid == rec.epic:
+        if not prefix or tid in recorded.tickets or _orch_own(i, s) or tid == rec.epic:
             return recorded, None
         # matched by id prefix only: record it, so completion and the security review see it
         return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
@@ -1859,7 +1861,7 @@ def adopt_member(
     return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
 
 
-_OWN_ROLES = ("role:plan", "role:system-plan")
+_OWN_ROLES = ("role:plan", "role:system-plan", "role:spec-archive", "role:system-spec-archive")
 
 
 def _orch_own(i: dict, s: dict) -> bool:
@@ -1895,9 +1897,9 @@ def reconcile_members(db: str, s: dict) -> None:
         if not isinstance(i.get("id"), str):
             continue
         if i.get("parent"):
-            adopt_member(db, i, s, by_label=not _orch_own(i, s))
+            adopt_member(db, i, s, by_label=not _orch_own(i, s), prefix=False)
         elif label_value(i, "change:") is not None and not _orch_own(i, s):
-            adopt_member(db, i, s)
+            adopt_member(db, i, s, prefix=False)
 
 
 def ticket_base(db: str, i: dict, s: dict) -> str:

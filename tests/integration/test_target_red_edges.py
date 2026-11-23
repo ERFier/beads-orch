@@ -59,7 +59,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s, held=False: None)
     monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo
 
@@ -173,8 +173,12 @@ def test_dispatchable_skips_a_held_ticket_and_dispatches_it_after_the_target_mov
     monkeypatch.setattr("beads_orch.app.loop.order.role_of", lambda i: "r")
     monkeypatch.setattr("beads_orch.app.loop.recovery.role_of", lambda i: "r")
     monkeypatch.setattr("beads_orch.app.loop.order.is_epic", lambda i: False)
-    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda db, tid, s: None)
-    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.held_change", lambda db, tid, s, held=False: None
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.held_change", lambda db, tid, s, held=False: None
+    )
     monkeypatch.setattr("beads_orch.app.loop.order.log", lambda m: None)
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda m: None)
     monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda m: None)

@@ -30,7 +30,7 @@ lines = 2294
 reason = "ratchet start 2141; +9 bdpnz.9 gate-field probe; +55 bdne1.10; +54 l5r2j.10; x7qd5.6 gate_trend_pct; 5i2t6 +27 detached-checkout probe; shares doctor.py private helpers, a split needs a new module plus boundary entries; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2531
+lines = 2533
 reason = "raised by beads-orch-cx32s: membership adoption (adopt_member, _target_change, _parent_chain, _hold_member, held_change) uses change_of, is_member and this module's private repos; moving it needs a new module and boundary entries; reduce via size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
