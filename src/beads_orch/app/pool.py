@@ -878,7 +878,7 @@ def pool_need(
                 source = "full-gate fallback"
         else:  # its own history: light only when that history is small
             source = "history"
-            light = cores <= LIGHT_CORES and mem <= LIGHT_MB
+            light = cores < LIGHT_CORES and mem < LIGHT_MB
     elif gate and tool == "" and work == COMMAND_STAGE and (mem is None or cores is None):
         mem, cores = COMMAND_DEFAULT_MB, COMMAND_DEFAULT_CORES
     return Need(

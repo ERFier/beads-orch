@@ -21,6 +21,7 @@ from ..core.admission import (
     ResourceLimits,
     ResourceNeed,
     StartRequest,
+    is_rule_work,
 )
 from ..core.units import UnitKind, UnitRef
 
@@ -174,7 +175,12 @@ def _rank(u: SlotUnit) -> tuple[int, int, datetime, str]:
 
 
 def _source_note(need: ResourceNeed) -> str:
-    """The reason's note naming a fallback estimate source (REQ-551)."""
+    """The reason's note naming a fallback estimate source (REQ-551); a rule-chosen gate always
+    names its estimate and where it came from (beads-orch-sm5bo)."""
+    if is_rule_work(need.work):
+        mem = "?" if need.mem_mb is None else f"{need.mem_mb:g}"
+        cores = "?" if need.cores is None else f"{need.cores:g}"
+        return f" (rule gate estimate {mem} MB, {cores} cores, {need.source or 'none'})"
     if need.source == "work":
         return f" (estimate from {need.work} runs of any tool)"
     if need.source == "type":
@@ -328,7 +334,7 @@ class AdmissionManager:
             and not start.light
             and sum(s.gate and not s.light for s in running) >= limits.max_gates
         ):
-            return f"max_gates {limits.max_gates} reached"
+            return f"max_gates {limits.max_gates} reached{_source_note(start)}"
         if not start.gate and start.tool_limit is not None:
             count = sum(not s.gate and s.tool == start.tool for s in running)
             if count >= start.tool_limit:
@@ -340,7 +346,7 @@ class AdmissionManager:
         if limits.memory_reserve_mb is None and not cpu_check:
             return ""
         if start.mem_mb is None or start.cores is None:
-            return "no estimate yet, waits until nothing else runs"
+            return f"no estimate yet{_source_note(start)}, waits until nothing else runs"
         note = _source_note(start)
         if limits.memory_reserve_mb is not None:
             if r.mem_available_mb is not None:

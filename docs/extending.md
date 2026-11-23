@@ -657,7 +657,7 @@ The first line is logged before `<stage> gate started`; the others only when rul
 
 A gate whose command `gate_rules` chose is keyed by `<stage>:rule:<digest>`, a digest of all selected rule names and the complete command it runs (the attempt check included). A rule whose command changed therefore starts without history. Its admission has three cases, checked in this order:
 
-1. **Own history.** When the key has past runs, their estimate is used, and nothing else is. The gate takes no `max_gates` slot when that estimate is at most 1 core and 512 MB (a light gate).
+1. **Own history.** When the key has past runs, their estimate is used, and nothing else is. The gate takes no `max_gates` slot when that estimate is below 1 core and below 512 MB (a light gate). The waiting message of a rule gate names its estimate and source.
 2. **Declared light.** With no history and every selected rule declaring `light = true`, the gate is admitted at 256 MB and 0.5 core and takes no `max_gates` slot.
 3. **Full-gate fallback.** Otherwise the gate is admitted on the full-gate estimate and takes a `max_gates` slot. orch cannot tell a docs rule from one that runs a test suite, so it does not assume the gate is light.
 

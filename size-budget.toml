@@ -57,10 +57,6 @@ reason = "recorded at ratchet start (debt-size-detector); raised by beads-orch-f
 lines = 1816
 reason = "beads-orch-sm5bo.4 light check in _check_gate_rules (cannot move in this change); bdpnz.9 key checks; boundary-debt keys share size-debt validator; l5r2j.8 _check_path_debt; x7qd5.6 gate_trend_pct; reduce via size-debt candidate"
 
-[files."tests/unit/test_pool.py"]
-lines = 1590
-reason = "added debt: beads-orch-sm5bo.6 adds the admission/estimate tests next to the pool tests they extend; splitting the file is the size-debt candidate's job"
-
 [files."src/beads_orch/platform/journal.py"]
 lines = 1510
 reason = "recorded at ratchet start; raised by qhd0x (append_agent), x7qd5.5 (debt_windows), beads-orch-sm5bo.5 (append_gate admission fields) and beads-orch-sm5bo.6 (est_source field of the gate line; the gate line writer cannot move in this change)"

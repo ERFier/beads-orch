@@ -144,7 +144,7 @@ The gate rules of one repo choose the gate command by the paths a gate's diff ch
 
 A rule gate is admitted in one of three ways, in this order:
 
-1. **Own history.** When the gate's key (all selected rule names and the complete command) has past runs, their estimate is used and nothing else is. The gate takes no `max_gates` slot when that estimate is at most 1 core and 512 MB.
+1. **Own history.** When the gate's key (all selected rule names and the complete command) has past runs, their estimate is used and nothing else is. The gate takes no `max_gates` slot when that estimate is below 1 core and below 512 MB.
 2. **Declared light.** With no history and every selected rule declaring `light = true`, the gate is admitted at 256 MB and 0.5 core and takes no `max_gates` slot.
 3. **Full-gate fallback.** Otherwise the gate is admitted on the full-gate estimate and takes a `max_gates` slot.
 

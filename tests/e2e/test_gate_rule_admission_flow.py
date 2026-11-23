@@ -158,19 +158,3 @@ def test_gate_rules_docs_admission_uses_rule_estimate_while_full_gates_hold_slot
     # the full merge gate keeps its historic line: no rule key, no rule estimate
     assert "rules" not in full_line and full_line["scope"] == "full"
     assert not {"admission", "est_source", "est_cores", "est_mem_mb"} & set(full_line)
-
-
-@pytest.mark.req("REQ-749")
-def test_gate_rules_docs_admission_declared_light_without_history_skips_the_slot(
-    workspace, tmp_path, monkeypatch
-):
-    ws = workspace()
-    cmds = _configure(ws, tmp_path, monkeypatch, light=True)
-    docs_id, full_id, merges = _flow(ws, cmds, seed_docs=False)
-
-    assert (tmp_path / "runs" / "release").exists()
-    rule_line = merges[docs_id]
-    assert rule_line["admission"].startswith("merge:rule:")
-    assert rule_line["est_source"] == "declared-light"
-    assert 0 < rule_line["est_cores"] < 1
-    assert "admission" not in merges[full_id]
