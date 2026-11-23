@@ -111,7 +111,7 @@ def fire(s: dict, ref: UnitRef, outcome: str, *, flags: Iterable[str] = ()) -> T
 Subscriber = tuple[str, Callable[[Event], None], tuple[str, ...]]
 
 
-def subscribers() -> tuple[Subscriber, ...]:
+def subscribers() -> list[Subscriber]:
     """The change subscribers of the event bus, in registration order (ADR-0129).
 
     Names are persisted in outbox entries; `app/events` registers them after `plugin-hooks`. The
@@ -120,7 +120,7 @@ def subscribers() -> tuple[Subscriber, ...]:
     """
     from . import propagation, reactions
 
-    return (
+    return [
         ("release-trigger", reactions.release_trigger, ("UnitMerged", "UnitClosed")),
         (
             "notifications",
@@ -140,4 +140,4 @@ def subscribers() -> tuple[Subscriber, ...]:
             ("UnitMerged", "UnitTransitioned"),
         ),
         ("debt", reactions.debt_detectors, ("UnitMerged",)),
-    )
+    ]
