@@ -621,7 +621,7 @@ Data classes: ids, paths, the base name and the send-back count are TLP:CLEAR (p
 
 ### Data flow of merges, integration branches and the change merge
 
-The naming step (P34) reads the folder name (D10, F138) and the keys (D7, F139). It writes the integration fields of the record (D4, F140), creates the integration branch from the base (D19, F141), or blocks the change with `needs-human` on the epic (D2, F142). Before a member's worktree, before a member's merge and before the change merge, `sync_integration` (P35) checks whether the base (D18) is contained (F143). If not, it merges the base in the temporary worktree (D21, F144) and publishes the result through P33 (F145). On a conflict it aborts and writes `rec["conflict"]` (D4, F146) and `needs-human` with the paths on the epic (D2, F147). The loop (P37) reads `conflict`/`blocked` (F148) and skips members in dispatch and merge. To merge, P33 (`adapters.git.GitVcs` in `adapters/git.py`, the single mover of branch refs) reads the head and the tree of the branch to merge (D22 or D19, F149), creates the merge commit, reads the checkouts of the target (D20, F151), and moves the target ref by compare-and-swap (D18 or D19, F150) or by a clean fast-forward of that checkout (D20, F152). For the change merge, the operator approves the epic (E2, F153; `require_approval` from D7, F156). P36 runs the full merge gate on the pinned integration head in D21 through P5/P6 (F154), merges through P33, then deletes the integration branch and closes the epic (F155).
+The naming step (P34) reads the folder name (D10, F138) and the keys (D7, F139). It writes the integration fields of the record (D4, F140), creates the integration branch from the base (D19, F141), or blocks the change with `needs-human` on the epic (D2, F142). Since beads-orch-cx32s.4, P34 also reads the current bd parent chain and the `change:` label of an open ticket (D2, F627) and records the ticket as a member of the change they name (D4, F140); `ticket_base` and `do_merge` take the ticket's branch base and merge target from that membership. Before a member's worktree, before a member's merge and before the change merge, `sync_integration` (P35) checks whether the base (D18) is contained (F143). If not, it merges the base in the temporary worktree (D21, F144) and publishes the result through P33 (F145). On a conflict it aborts and writes `rec["conflict"]` (D4, F146) and `needs-human` with the paths on the epic (D2, F147). The loop (P37) reads `conflict`/`blocked` (F148) and skips members in dispatch and merge. To merge, P33 (`adapters.git.GitVcs` in `adapters/git.py`, the single mover of branch refs) reads the head and the tree of the branch to merge (D22 or D19, F149), creates the merge commit, reads the checkouts of the target (D20, F151), and moves the target ref by compare-and-swap (D18 or D19, F150) or by a clean fast-forward of that checkout (D20, F152). For the change merge, the operator approves the epic (E2, F153; `require_approval` from D7, F156). P36 runs the full merge gate on the pinned integration head in D21 through P5/P6 (F154), merges through P33, then deletes the integration branch and closes the epic (F155).
 
 ```mermaid
 flowchart LR
@@ -635,7 +635,7 @@ flowchart LR
     D21[("D21 wt_root/db/_change-name — orch-owned detached worktree")]
     P5["P5 app.gate.run_gate(merge=True)"]
     P33["P33 adapters.git.GitVcs.merge_into / move_branch / checkouts / movable"]
-    P34["P34 gitops.integration_branch / ensure_integration / change_of / ticket_base"]
+    P34["P34 gitops.integration_branch / ensure_integration / change_of / ticket_base / adopt_member / reconcile_members"]
     P35["P35 gitops.sync_integration / check_changes"]
     P36["P36 change merge: specs.sync_specs trigger, merge_or_hold, do_merge(epic), route_merge_failure"]
     P37["P37 loop.next_ticket / _merge_pending_ready: hold and wait kinds"]
@@ -649,11 +649,12 @@ flowchart LR
   subgraph AOZ["Agent zone (untrusted)"]
     D22[("D22 ticket branch ref and tree (agent commits, reviewed, gated)")]
   end
-  D2[("D2 Beads DB: epic labels, notes, close reason")]
+  D2[("D2 Beads DB: epic labels, notes, close reason; ticket parent and change: label (agent-writable)")]
 
   D10 -->|"F138 folder name · reviewed text · CLEAR"| P34
   D7 -->|"F139 integration_branches (bool), feature prefix"| P34
   P34 -->|"F140 integration, integration_branch, blocked"| D4
+  D2 -->|"F627 bd parent chain (bd show per hop, ≤ 256) and change: label of an open ticket → record tickets (D4) and merge target · untrusted ids and label text · CLEAR"| P34
   P34 -->|"F141 git branch name refs/heads/base (after check-ref-format, no leading -)"| D19
   P34 -->|"F142 invalid / foreign name → needs-human on epic"| D2
   D18 -->|"F143 merge-base --is-ancestor refs/heads/base refs/heads/name"| P35
@@ -682,6 +683,7 @@ Trust-boundary crossings that matter:
 - **F138 → F141 (reviewed folder name → a git argument and a path).** Checked before any git call that names it (REQ-104).
 - **F146/F147 (git conflict paths → state, labels and the notification channel).** Text only (REQ-105; R-55 class).
 - **F148 (state → dispatch and merge decisions).** The hold must cover every member path (REQ-105).
+- **F627 (agent-writable bd parent chain and `change:` label → change membership; beads-orch-cx32s.4, assessed by beads-orch-cx32s.7).** `gitops.adopt_member` (called from `ticket_base` and, for every open ticket, from `reconcile_members` in `sync_specs`) walks the current bd parent chain of a ticket with one `bd show` per hop up to the nearest change epic (else reads a `change:<name>` label) and moves the ticket into that record's `tickets` (D4, through F140's writer), removing it from the record that listed it before; `do_merge` recomputes a member's merge target from it. Any agent with `bd` can set both fields on any open ticket, so this crossing decides the merge target and the approval skip of REQ-106 from untrusted D2 data. Ids are compared as strings and never become arguments other than the one `bd show <id>` argv element (REQ-38); the base branch is reached only through the change merge under the approval rules (REQ-106) on a decision that reads every record ticket (REQ-131 (c)); a ticket that carries another open change's commits is refused at review and merge (REQ-106 (j)). STRIDE CI24, CI25; risk R-220.
 - **D2 → P36 (a keyed Beads row → the change record's security review; ADR-0165, beads-orch-gu8ff.19).** `specs.sync_specs` files the change security review and its fix-planning ticket with `ensure_ticket`, whose orch-keys (`security-review:<db>:<key>:<round>`, `security-fixes:<db>:<key>:<round>`) are predictable; a row found by the key is agent-writable D2 data, so its status, parent, title and labels are checked before the record stores it (R-214, REQ-248 (f)). No new id: the flow is P36's existing read of D2.
 
 Data classes: ref names, folder names, commit ids and conflict paths are TLP:CLEAR. The trees that are merged and gated are project code (TLP:AMBER at most), as for every merge today. The notification carries paths only.

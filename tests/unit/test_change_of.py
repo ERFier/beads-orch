@@ -319,3 +319,193 @@ def test_cycle_log_texts_sanitize_hostile_graph_ids():
     assert "\n" not in err
     assert "\x1b" not in err
     assert "FORGED" not in err
+
+
+def test_reparented_ticket_is_adopted_by_parent_or_label(monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    s = state()
+    row = {"id": "db-77", "parent": "db-1"}
+    assert gitops.change_of("db", "db-77", s) is None
+    assert gitops.ticket_base("db", row, s) == "feature/x"
+    assert gitops.change_of("db", "db-77", s) == record(s)  # stored: later id lookups find it
+    s = state()
+    assert gitops.ticket_base("db", {"id": "db-78", "labels": ["change:x"]}, s) == "feature/x"
+    s = state()
+    assert gitops.ticket_base("db", {"id": "db-79", "parent": "db-5"}, s) == "develop"
+
+
+def test_reparented_ticket_deep_under_the_epic_is_adopted_and_a_cycle_is_not(monkeypatch):
+    chain = {f"db-{n}": {"id": f"db-{n}", "parent": f"db-{n + 1}"} for n in range(10, 40)}
+    chain["db-40"] = {"id": "db-40", "parent": "db-1"}  # 30 levels below the epic
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: chain.get(tid, {"id": tid}))
+    s = state()
+    assert gitops.ticket_base("db", chain["db-10"], s) == "feature/x"
+    loop = {
+        "db-50": {"id": "db-50", "parent": "db-51"},
+        "db-51": {"id": "db-51", "parent": "db-50"},
+    }
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: loop.get(tid, {"id": tid}))
+    rec, problem = gitops.adopt_member("db", loop["db-50"], state())
+    assert rec is None and problem is not None and "cannot be resolved" in problem
+
+
+def _two(monkeypatch):
+    s = state()
+    s["specs"]["db:openspec/changes/y"] = {"integration": True, "epic": "db-2", "tickets": {}}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    return s
+
+
+def test_prefix_member_reparented_to_another_change_resolves_there(monkeypatch):
+    s = _two(monkeypatch)
+    row = {"id": "db-1.4", "parent": "db-2"}
+    assert gitops.change_of("db", "db-1.4", s) == record(s)  # by id prefix today
+    assert gitops.ticket_base("db", row, s) == "feature/y"
+    assert gitops.change_of("db", "db-1.4", s) == record(s, "db:openspec/changes/y")
+    assert "db-1.4" not in record(s).tickets
+
+
+def test_parent_chain_beats_a_conflicting_change_label(monkeypatch):
+    s = _two(monkeypatch)
+    row = {"id": "db-77", "parent": "db-2", "labels": ["change:x"]}
+    assert gitops.ticket_base("db", row, s) == "feature/y"
+
+
+def test_merge_of_an_adopted_member_goes_to_the_integration_branch(monkeypatch):
+    from beads_orch.app import merge as app_merge
+
+    s = state()
+    row = {"id": "db-77", "parent": "db-1"}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: row if tid == "db-77" else {"id": tid})
+    monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "ticket_repo", lambda s: type("R", (), {"ticket": lambda *a: None})()
+    )
+    seen = []
+    monkeypatch.setattr(
+        app_merge,
+        "merge_ticket",
+        lambda db, tid, s, target, **kw: seen.append(target) or (True, "", ""),
+    )
+    gitops.do_merge("db", "db-77", s, "develop")
+    assert seen == ["feature/x"]
+
+
+@pytest.mark.parametrize("bad", ["empty", "raises", "other-id"])
+def test_unresolvable_parent_is_a_problem_not_a_label_fallback(monkeypatch, bad):
+    def show(db, tid):
+        if tid == "db-60":
+            if bad == "raises":
+                raise RuntimeError("bd failed")
+            return {} if bad == "empty" else {"id": "db-99"}
+        return {"id": tid}
+
+    monkeypatch.setattr(gitops, "issue", show)
+    row = {"id": "db-61", "parent": "db-60", "labels": ["change:x"]}
+    rec, problem = gitops.adopt_member("db", row, state())
+    assert rec is None and problem is not None and "cannot be resolved" in problem
+
+
+def test_parent_id_with_a_dash_prefix_is_not_shown(monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: pytest.fail("bd show called"))
+    assert gitops._parent_chain("db", {"id": "db-5", "parent": "--all"}, {"db-1"}) == ([], False)
+
+
+def test_reconcile_adopts_label_only_member_but_not_the_changes_own_tickets(monkeypatch):
+    s = state()
+    own = [
+        {"id": "db-79", "labels": ["change:x", "role:security-review"]},
+        {"id": "db-80", "labels": ["change:x", "role:plan"]},
+        {
+            "id": "db-81",
+            "labels": ["change:x"],
+            "description": "d\n\norch-key: security-fixes:db:x:1",
+        },
+    ]
+    row = {"id": "db-78", "labels": ["change:x"]}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [row, *own])
+    gitops.reconcile_members("db", s)
+    assert "db-78" in record(s).tickets
+    assert not {"db-79", "db-80", "db-81"} & set(record(s).tickets)
+    assert gitops.ticket_base("db", row, s) == "feature/x"
+
+
+def test_prefix_inferred_open_member_is_added_to_the_record(monkeypatch):
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    s = state()
+    row = {"id": "db-1.9", "parent": "db-1"}
+    assert gitops.change_of("db", "db-1.9", s) is not None  # inferred from the epic prefix
+    assert "db-1.9" not in record(s).tickets
+    gitops.adopt_member("db", row, s)
+    assert "db-1.9" in record(s).tickets
+    own = {"id": "db-1.10", "parent": "db-1", "labels": ["role:plan"]}
+    gitops.adopt_member("db", own, s)
+    assert "db-1.10" not in record(s).tickets
+
+
+def test_queued_merge_of_a_label_only_member_goes_to_the_integration_branch(monkeypatch):
+    from beads_orch.app import merge as app_merge
+
+    s = state()
+    row = {"id": "db-77", "labels": ["change:x"]}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: row if tid == "db-77" else {"id": tid})
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(
+        gitops, "ticket_repo", lambda s: type("R", (), {"ticket": lambda *a: None})()
+    )
+    seen = []
+    monkeypatch.setattr(
+        app_merge,
+        "merge_ticket",
+        lambda db, tid, s, target, **kw: seen.append(target) or (True, "", ""),
+    )
+    gitops.do_merge("db", "db-77", s, "develop")
+    assert seen == ["feature/x"]
+
+
+def test_undispatched_label_only_member_holds_completion_and_joins_the_review(monkeypatch):
+    from beads_orch.app import specs
+    from beads_orch.app.specs import changesecurity
+
+    s = {
+        "specs": {
+            "db:openspec/changes/x": {
+                "integration": True,
+                "integration_branch": "feature/x",
+                "epic": "e",
+                "format": "speckit",
+                "tickets": {"t1": []},
+            }
+        },
+        "tickets": {},
+    }
+    row = {"id": "db-90", "title": "adopted by label", "labels": ["change:x"]}
+    closed = {"t1"}
+    filed: list[str] = []
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid in closed)
+    monkeypatch.setattr(specs, "_late_children", lambda *a: [])
+    monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
+    monkeypatch.setattr(specs, "_security_role", lambda: "security-review")
+    monkeypatch.setattr(specs, "all_issues", lambda db: [])
+    monkeypatch.setattr(specs, "_folder_texts", lambda *a: [])
+    monkeypatch.setattr(specs, "_archive_priority", lambda *a: 2)
+    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "title": f"title of {tid}"})
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [row])
+    monkeypatch.setattr(gitops, "finish_closed_replans", lambda *a: None)
+    monkeypatch.setattr(changesecurity, "keyed_row_ok", lambda *a, **k: True)
+
+    def ensure(repo, key, title, desc, *a, **k):
+        filed.append(desc)
+        return "rv-1"
+
+    monkeypatch.setattr(specs, "ensure_ticket", ensure)
+    specs.sync_specs(s)
+    assert "db-90" in record(s).tickets and filed == []  # held while the member is open
+    closed.add("db-90")
+    specs.sync_specs(s)
+    assert len(filed) == 1 and "db-90" in filed[0] and "t1" in filed[0]
