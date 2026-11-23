@@ -731,7 +731,7 @@ def _member_run(run, monkeypatch):
     unit = SimpleNamespace(key=KEY)
     for name, fn in {
         "held_change": lambda *a: None,
-        "change_of": lambda *a: unit,
+        "change_of": lambda *a, **k: unit,
         "resolution_of": lambda *a: None,
         "ensure_integration": lambda *a: True,
         "sync_integration": lambda *a: ("ok", []),

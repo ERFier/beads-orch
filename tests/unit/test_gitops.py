@@ -302,6 +302,9 @@ def test_do_merge_non_movable_target_raises_before_update_ref(dm, monkeypatch):
 def tw(tmp_path, monkeypatch):
     """ticket_worktree with a recording `worktree` and a scripted `ensure_integration`."""
     out = {"worktrees": [], "ensured": [], "ensure_result": True, "sync_result": "ok", "synced": []}
+    monkeypatch.setattr(
+        gitops, "_hold_member", lambda db, i, why: out.setdefault("held", []).append(i["id"])
+    )
     monkeypatch.setattr("beads_orch.adapters.git.ops.wt_path", lambda db, tid: tmp_path / db / tid)
     monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: tmp_path / db / tid)
     monkeypatch.setattr(
@@ -425,9 +428,10 @@ def test_ticket_worktree_none_when_ensure_integration_fails(tw):
     assert tw["ensured"] == [TW_KEY] and tw["worktrees"] == []
 
 
-def test_ticket_worktree_done_record_falls_back_to_base(tw):
-    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](done=True)) is not None
-    assert tw["worktrees"] == ["develop"]
+def test_ticket_worktree_none_for_member_of_finished_change(tw):
+    """A recorded member of a finished change is held (one question), not based on develop."""
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](done=True)) is None
+    assert tw["worktrees"] == [] and tw["held"] == ["db-1.1"]
 
 
 # ------------------------------------------------------------------ check_changes / do_merge hold
