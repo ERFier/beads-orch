@@ -326,7 +326,7 @@ class AdmissionManager:
         check. Agent runs are never held, and a release gate is checked as before.
         """
         if release_waits and start.gate and not is_release_gate(start):
-            return RELEASE_HOLD
+            return f"{RELEASE_HOLD}{_source_note(start)}"
         r = readings
         # a light gate (small own history under gate rules) takes no `max_gates` slot
         if (
@@ -360,7 +360,7 @@ class AdmissionManager:
                         f"above reserve {limits.memory_reserve_mb} MB"
                     )
             if swap:
-                return "swap use growing"
+                return f"swap use growing{note}"
         if r.load1 is not None:
             if share is not None:
                 # the gate share counts only running gates; agents and outside load do not count
