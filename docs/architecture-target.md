@@ -11,7 +11,7 @@ orch grew one feature at a time. As a result, the same concern lives in several 
 - **State.** The state lives in untyped dict sections of `state.json`, read and written by key from many modules.
 - **Status views.** `orch status`, `pending`, `queue`, `graph` and `flow show` each classify Beads rows themselves, so they can disagree (bug `beads-orch-5bu2`).
 
-Where each stands (architecture review of 2026-11-22): merges run through `MergeService` (B1–B3, `tests/unit/test_architecture_parity.py` has no xfail left); work limits are decided by the admission manager (D1); status views and `orch graph` render from the read model (E1, E2). State is only partly done: the unit records have repositories in `store/`, but the sections that are not units (see [Review 2026-11-22](#review-2026-11-22)) are still read and written as raw dict sections.
+Where each stands (architecture review of 2026-11-24): merges run through `MergeService` (B1–B3, `tests/unit/test_architecture_parity.py` has no xfail left); work limits are decided by the admission manager (D1); status views and `orch graph` render from the read model (E1, E2). State is only partly done: the unit records have repositories in `store/`, but the sections that are not units (see [Review 2026-11-22](#review-2026-11-22)) are still read and written as raw dict sections. Ports are only partly done: three of the eleven have no user (see [Review 2026-11-24](#review-2026-11-24)).
 
 ## Vocabulary
 
@@ -117,7 +117,7 @@ In the target architecture:
 | A1 (done) | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks `merged` and `closed_unchanged` are delivered by a subscriber ([ADR-0122](adr/0122-events-outbox.md)) |
 | C1 (done) | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository ([ADR-0124](adr/0124-unit-records-tickets.md)) |
 | P1 (done) | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests; the single branch mover moves into `adapters/git.py` ([ADR-0125](adr/0125-ports-tracker-vcs.md)) |
-| A2 (partly done: 20 inline `notify_event` calls remain outside `app/reactions.py` on 2026-11-22, one more than when the candidate was checked) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
+| A2 (partly done: 20 inline `notify_event` calls remain outside `app/reactions.py` on 2026-11-22 and still on 2026-11-24, one more than when the candidate was checked) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
 | C2 (done) | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records ([ADR-0131](adr/0131-unit-records-changes.md)) |
 | E1 (done) | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` ([ADR-0132](adr/0132-read-model.md)) |
 | B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
@@ -153,6 +153,32 @@ Three files in the repo root record the structural debt the gate tolerates; each
 - `size-budget.toml` (size debt, ADR-0169): line limits per file and group.
 
 A step that removes the reason for an entry removes the entry in the same change (migration rule 1).
+
+"Can only shrink" is a rule for changes, not a check: `tests/unit/test_size_budget.py` compares each file with the limit in the same tree, so a change that raises a limit beside its code passes. Between 2026-11-22 and 2026-11-24 feature changes raised `app/gitops.py` from 2,175 to 2,554 lines and `app/doctor.py` from 2,294 to 2,305, each with a reason line. Target: a raise is visible to the gate as a raise (compared with the base branch) and needs a recorded decision.
+
+## Review 2026-11-24
+
+Architecture review `beads-orch-gmhm0` (release trigger). The layer, component and parity tests (`test_import_boundaries.py`, `test_component_boundaries.py`, `test_layer_membership.py`, `test_architecture_parity.py`, 75 tests) pass on `develop`.
+
+**What holds.** Everything listed under [Review 2026-11-22](#review-2026-11-22) still holds. Since then `app.changeflow.subscribers()` became the one place that registers the change subscribers, gate selection follows the home components above (ADR-0185), and no new module landed outside a layer or a component. `boundary-budget.toml` still has 120 `[[allow]]` entries (340 names).
+
+**What drifted, already filed.** The four drifts of 2026-11-22 are tickets now: `app/gitops.py` as a hub (`beads-orch-tnqa1`; it grew to 2,554 lines and 32 importing modules, mostly change-membership code of `beads-orch-cx32s`, which `beads-orch-cx32s.20` moves into `app/membership.py`), the `_ID_OK` copies (`beads-orch-q72rk`), the 20 inline notifications of A2 (`beads-orch-6sdm8`) and the state sections rewritten through `statelock` privates, now from seven `app` modules (`beads-orch-shn3o`).
+
+**What drifted, new.**
+
+- **Three ports without a user.** `ports/agent_runner.py` (`AgentRunner`), `ports/notifier.py` (`Notifier`) and `ports/review_host.py` (`ReviewHost`) are imported by no module of `src/` and by no test except `tests/components.py`, which lists them as the contracts of `runner`, `telemetry` and `review-requests`. No adapter implements them and no contract test runs against them, so the [Vocabulary](#vocabulary) line "the test fakes implement the same ports, and contract tests run against both" is true only for `Tracker`, `Vcs`, `GateRunner`, `MergeService`'s ports, `SpecFormat` and the stores. Agent runs, notifications and review requests are called directly (`app/agents.py`, `adapters/notify.py`, `app/reviewreq.py`). Target: each port is either the only way its service reaches the adapter, with a contract test over adapter and fake, or it is deleted.
+- **The Tracker port has no error type.** `ports/vcs.py` declares `VcsError`; `ports/tracker.py` declares none, so `services/merge.py` imports `subprocess` and catches `subprocess.SubprocessError` around `Tracker.get` and `Tracker.close`, and `store/shared.py` checks `CalledProcessError` output for `"unknown flag"`. The `bd` transport leaks through the port into a service. Target: a `TrackerError` in `ports/tracker.py`, raised by `adapters/beads` and the fake; services catch only port errors.
+- **Plugin kinds have no API.** `@kind` (`platform.hooks.KINDS`) is a documented extension point, and `docs/extending.md` tells a plugin kind to reuse `app.gitops.worktree`, `merge_or_hold`, `app.agents.run_agent` and `app.kinds.common.fail` and `needs_human`. The built-in kinds (`answer`, `plan`, `rank`, `review`, `work`) share 47 private names of `app/kinds/common.py` (six budget entries, the most names of any owner), so what a kind really needs (`_choose_for`, `_fit`, `_prompt_info`, `_run_time`, `_work`, `_questions`, …) is not reachable by a plugin without private imports, and a plugin that follows the docs imports the composition root. Target: one public kind-runtime module (a small context object passed to the processor) that built-in and plugin kinds use alike; the privates and their budget entries go.
+- **Candidates are split by file, not by interface.** `core/candidates.py` (665 lines, pure) and `app/candidates.py` (2,572 lines, the largest module, 101 functions, starts processes) share 35 private names: `app.candidates` imports 23 of them, `store.ranking` 11 and `app.pipeline.propose` one. The pure part is not a contract; it is the other half of the app module. `core/approval.py` and `app/approval.py` show the same pattern with 12 names.
+- **Package-private bases.** `app/pipeline/run.py` is the private base of `propose`, `release`, `human` and `app/merge.py` (27 names), `app/loop/common.py` of the loop (11 names) and `app/cli/common.py` of the CLI (11 names). Inside one package this is tolerable, but each is also why these files cannot be split without new budget entries (see the reasons in `size-budget.toml`).
+- **Plugin hook events are still emitted inline.** Only `merged` and `closed_unchanged` reach `hooks.emit` through a subscriber; `answered`, `needs_human`, `delegated`, `ticket_done`, `gate_flaky`, `provider_paused`, `provider_resumed` and `notify` are emitted at their call sites (`app/questions.py`, `app/gitops.py`, `app/kinds/`, `app/gate.py`, `app/loop/housekeeping.py`, `adapters/notify.py`). This is the hook half of A2 and belongs to `beads-orch-6sdm8`.
+- **The size ratchet is raised by feature work** (see [Debt ratchets](#debt-ratchets)).
+
+**Still open.**
+
+- A2 (`beads-orch-6sdm8`) and the check of A3 (`beads-orch-ajoz`).
+- The hubs `app/gitops.py` (2,554 lines), `app/candidates.py` (2,572), `app/doctor.py` (2,305) and `app/pipeline/run.py` (1,854); the largest private-name owners are `app.kinds.common` (47 names), `core.candidates` (35), `app.pipeline.run` (27), `app.gitops` (16) and `core.approval` (16).
+- The three unused ports and the Tracker error type above.
 
 ## Review 2026-11-22
 
