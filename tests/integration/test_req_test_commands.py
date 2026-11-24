@@ -693,5 +693,8 @@ def test_req417_proposal_is_created_and_held_when_bd_has_no_metadata(env, monkey
         creates = [a for a in argvs if a[:1] == ["create"] and "Propose b-1" in a]
         assert creates and not any(x.startswith("--metadata") for a in creates for x in a)
         assert any("no metadata" in m for m in ws.logs)
+        assert "Gate command not stored (no metadata)" in (row.get("notes") or "")
+        desc = row.get("description") or ""
+        assert not any(ln.lstrip().lower().startswith("test:") for ln in desc.splitlines())
     finally:
         beads._metadata_support.clear()
