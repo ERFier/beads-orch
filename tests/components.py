@@ -488,6 +488,5 @@ def component_marks(tree: ast.Module) -> list[str | None]:
 TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
     # home: change
     "tests/integration/test_changeflow_security.py": ("beads_orch.app.cli.show",),
-    "tests/integration/test_pipeline_release.py": ("beads_orch.app.loop",),
     "tests/integration/test_req_replan_depends_on.py": ("beads_orch.app.kinds.work",),
 }
