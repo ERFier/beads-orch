@@ -182,14 +182,15 @@ The documentation paths are `docs/**`, `openspec/**`, `changelog.d/**` and a `*.
 Otherwise the suite SHALL select:
 - all unit tests;
 - the changed test files;
-- every integration or e2e module that directly imports any module of a component of a changed `beads_orch` module;
+- every integration or e2e module that directly imports a changed module;
+- every integration or e2e module whose home component is a component of a changed `beads_orch` module, or whose home cannot be read;
 - every test marked `contract` for such a component;
 - every integration or e2e module listed as a reader of a changed documentation path.
 
-A documentation path SHALL select no other test. Every integration or e2e module that locates the checkout from its own file SHALL be listed in the readers table with the documentation paths it reads, which may be none.
+It SHALL NOT select a module only because it starts `orch` or a subprocess or imports a contract module of a changed component. A documentation path SHALL select no other test. Every integration or e2e module that locates the checkout from its own file SHALL be listed in the readers table with the documentation paths it reads, which may be none.
 
 #### Scenario: Source module changed
-- **WHEN** only `src/beads_orch/platform/journal.py` changed, it is no contract module, `tests/integration/test_j.py` imports a module of its component while `tests/integration/test_k.py` imports none
+- **WHEN** only `src/beads_orch/platform/journal.py` changed, it is no contract module of component `telemetry`, `tests/integration/test_j.py` has home `telemetry` while `tests/integration/test_k.py` has home `gate` and imports `beads_orch.app.pool`, a contract module of `telemetry`
 - **THEN** all unit tests and `test_j.py` are selected, and `test_k.py` is deselected
 
 #### Scenario: Shared test infrastructure changed
@@ -206,7 +207,7 @@ A documentation path SHALL select no other test. Every integration or e2e module
 
 #### Scenario: Changelog fragment keeps its reader
 - **WHEN** the changed paths are `src/beads_orch/platform/journal.py` and `changelog.d/+x.added.md`, and `tests/integration/test_extending.py` is listed as a reader of `changelog.d/`
-- **THEN** the importers of the component of `beads_orch.platform.journal`, its marked contract tests and `test_extending.py` are selected, and no other integration or e2e test is
+- **THEN** the modules with the home of `beads_orch.platform.journal`, its marked contract tests and `test_extending.py` are selected, and no other integration or e2e test is
 
 #### Scenario: Prompts and other non-Python files under src are not documentation
 - **WHEN** `src/beads_orch/prompts/worker.md`, `orch.toml` or `tests/fakes/README.md` is among the changed paths
@@ -230,6 +231,14 @@ A documentation path SHALL select no other test. Every integration or e2e module
 
 #### Scenario: Contract tests of the changed component
 - **WHEN** only a non-contract module of component `gate` changed and a unit or integration module carries `contract("gate")` without importing any module of `gate`
+- **THEN** that module is selected
+
+#### Scenario: A test of another home that starts orch
+- **WHEN** only `src/beads_orch/adapters/gatephases.py` changed, and an e2e module with home `change` starts `orch` through the `workspace` fixture without importing a module of `gate`
+- **THEN** that module is deselected
+
+#### Scenario: A home that cannot be read is kept
+- **WHEN** only a non-contract module of `gate` changed, and an integration module has no `component` marker, an unknown name or does not parse
 - **THEN** that module is selected
 
 ### Requirement: The e2e template workspace is built once per session
@@ -365,3 +374,56 @@ REQ-747: A test of either side of a component's contract SHALL carry the marker 
 #### Scenario: Unknown component name
 - **WHEN** a test module sets `pytestmark = pytest.mark.contract("nowhere")`
 - **THEN** the marker check fails and names the module and `nowhere`
+
+### Requirement: Every integration and e2e test module has one home component
+REQ-760: Every `test_*.py` module under `tests/integration` and `tests/e2e` SHALL carry exactly one module-level marker `component(<name>)`, registered in `pyproject.toml`, with `<name>` a key of `COMPONENTS` in `tests/components.py`: the component whose behaviour it tests. A unit test SHALL read the markers with `ast` and fail for a module with none, two, a non-literal or an unknown name, naming the module.
+
+#### Scenario: A module without a home
+- **WHEN** `tests/integration/test_x.py` sets no `component` marker
+- **THEN** the home check fails and names `tests/integration/test_x.py`
+
+#### Scenario: An unknown home
+- **WHEN** a test module sets `pytestmark = [pytest.mark.component("nowhere")]`
+- **THEN** the home check fails and names the module and `nowhere`
+
+#### Scenario: Two homes
+- **WHEN** a test module carries `component("git")` and `component("gate")`
+- **THEN** the home check fails and names the module and both names
+
+#### Scenario: The suite has a home everywhere
+- **WHEN** the check runs on the tree after the homing task
+- **THEN** it passes, and helper modules, `conftest.py` and `tests/unit` need no marker
+
+### Requirement: Integration and e2e tests use other components only through contract modules
+REQ-761: An integration or e2e test module SHALL import a module of a component other than its home only when that module is a contract module. Imports inside functions and under `TYPE_CHECKING` SHALL count. A unit test SHALL resolve imports with `ast` only, without importing the module, and name the test module, the imported module and both components.
+
+#### Scenario: A test reaches into another component
+- **WHEN** a module with `component("dispatch")` imports `beads_orch.services.merge`, a non-contract module of `git`, inside a test function
+- **THEN** the test import check fails and names the module, `beads_orch.services.merge`, `dispatch` and `git`
+
+#### Scenario: Contract and home imports pass
+- **WHEN** a module with `component("dispatch")` imports `beads_orch.app.loop.run`, `beads_orch.app.merge` (a contract module of `git`) and `beads_orch.ports.vcs`
+- **THEN** the test import check passes for it
+
+#### Scenario: The suite follows the rule
+- **WHEN** the check runs on the tree at the change merge
+- **THEN** it passes with no exception table
+
+### Requirement: The selection of a non-contract change stays small
+REQ-762: For each component with a non-contract module, a unit test SHALL run `select_affected` on the real tree for a change of only its largest non-contract module other than an `__init__.py` by line count (ties by name; a change to an `__init__.py` selects everything by design) and fail when it keeps more than 25 % of the `test_*.py` modules under `tests/integration` and `tests/e2e`, naming the component, the module and the count.
+
+#### Scenario: Within the bound
+- **WHEN** the largest non-contract module of `gate` changes and 30 of 342 test modules have home `gate` or import it
+- **THEN** the bound test passes for `gate`
+
+#### Scenario: Above the bound
+- **WHEN** a component's largest non-contract module keeps 90 of 342 test modules
+- **THEN** the bound test fails and names the component, the module and 90
+
+#### Scenario: A package `__init__.py` is not the sample
+- **WHEN** the largest non-contract file of a component is the `__init__.py` of a package
+- **THEN** the bound test measures the largest non-contract module other than `__init__.py`
+
+#### Scenario: A component of contract modules only
+- **WHEN** every module of a component is a contract module
+- **THEN** the bound test skips that component with the reason "contract only"
