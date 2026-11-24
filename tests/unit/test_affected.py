@@ -646,3 +646,55 @@ def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
     items = [item]
     conftest._deselect_unaffected(_Config(), items)  # must not raise
     assert items == ([item] if retained else [])
+
+
+BOUND = 0.25
+
+
+def _largest_non_contract(name: str, root: Path) -> str | None:
+    """The non-contract module other than `__init__.py` of a component with most lines (ties by
+    name), as a path (REQ-762 as amended)."""
+    best: tuple[int, str] | None = None
+    for module in sorted((root / "src" / "beads_orch").rglob("*.py")):
+        dotted = ".".join(module.relative_to(root / "src").with_suffix("").parts)
+        if components.component_of(dotted) != name or components.is_contract(dotted):
+            continue
+        if module.name == "__init__.py":
+            continue
+        lines = len(module.read_text().splitlines())
+        if best is None or lines > best[0]:
+            best = (lines, module.relative_to(root).as_posix())
+    return best[1] if best else None
+
+
+def _bound_failure(name: str, root: Path) -> str | None:
+    module = _largest_non_contract(name, root)
+    assert module is not None
+    kept = select_affected([module], root)
+    assert kept is not None
+    total = sum(1 for t in ("integration", "e2e") for _ in (root / "tests" / t).rglob("test_*.py"))
+    count = sum(1 for p in kept if p.name.startswith("test_"))
+    if count > BOUND * total:
+        return f"component {name}: {module} keeps {count} of {total} integration/e2e modules"
+    return None
+
+
+@pytest.mark.req("REQ-762")
+@pytest.mark.parametrize("name", sorted(components.COMPONENTS))
+def test_req762_largest_module_of_a_component_keeps_at_most_a_quarter(name):
+    root = conftest.TESTS.parent
+    if _largest_non_contract(name, root) is None:
+        pytest.skip("contract only")
+    failure = _bound_failure(name, root)
+    assert failure is None, failure
+
+
+@pytest.mark.req("REQ-762")
+def test_req762_failure_names_component_module_and_count(tmp_path):
+    files = {SRC_JOURNAL: "x = 1\n", "src/beads_orch/platform/other.py": ""}
+    for i in range(4):
+        files[f"tests/integration/test_{i}.py"] = _home("telemetry")
+    _write(tmp_path, files)
+    assert _bound_failure("telemetry", tmp_path) == (
+        f"component telemetry: {SRC_JOURNAL} keeps 4 of 4 integration/e2e modules"
+    )
