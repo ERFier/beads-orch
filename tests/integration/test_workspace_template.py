@@ -4,6 +4,8 @@ import pytest
 
 from tests.conftest import TEMPLATE_BUILDS
 
+pytestmark = pytest.mark.component("ops")
+
 
 def _texts(root):
     return [p.read_bytes() for p in root.rglob("*") if p.is_file()]

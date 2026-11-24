@@ -6,6 +6,7 @@ under their REQ names so each lettered case has exactly one named test.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -21,6 +22,8 @@ from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.platform import util
+
+pytestmark = pytest.mark.component("gate")
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 MARKER = "zz-status-marker-zz"
@@ -72,7 +75,7 @@ def _worktree(tmp_path):
 
 
 def _issue(cmd):
-    return {"description": f"TEST: {cmd}"}
+    return {"metadata": {"test": cmd}}
 
 
 # ------------------------------------------------------------------ REQ-26
@@ -224,8 +227,8 @@ def _ticket(ws, test):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test}",
+        "--metadata",
+        json.dumps({"test": test}),
         "-p",
         "1",
     )["id"]

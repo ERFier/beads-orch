@@ -2,6 +2,11 @@
 
 Cases parse the command line with `cli.build_parser` and call its handler on a temporary git
 repo with the fake gate plugin of `test_req_gate_backends`; the ticket lookup is replaced.
+
+Home: ops. The REQ-394 behaviour under test is `cmd_gate_run` in `app/cli/checks.py` (name
+refusal, temporary replay worktree, remote skip, per-backend lines), a module of `ops`; `app.gate`
+is used only through its contract. The REQ-692 case lives in test_req_gate_run_setup.py under
+`gate`.
 """
 
 from __future__ import annotations
@@ -16,10 +21,12 @@ from beads_orch.platform.config import C
 
 from . import test_req_gate_backends as base
 
+pytestmark = pytest.mark.component("ops")
+
 _calls, _git, _use = base._calls, base._git, base._use
 cfg, fake, repo = base.cfg, base.fake, base.repo  # the fixtures of the controller tests
 
-ITEM = {"id": "t-1", "title": "x", "description": "TEST: true"}
+ITEM = {"id": "t-1", "title": "x", "metadata": {"test": "true"}}
 
 
 @pytest.fixture
@@ -166,17 +173,3 @@ def test_req394_dash_name_refused_before_git(ws, monkeypatch, capsys, dashed):
         )
     assert args.f(args) == 2
     assert "must not start with '-'" in capsys.readouterr().err
-
-
-def test_req692_failing_gate_setup(repo, cfg, tmp_path, monkeypatch):
-    """A gate stage whose `gate_setup` exits 1 fails as env with today's message."""
-    from beads_orch.adapters import gate as gate_adapter
-
-    monkeypatch.setattr(C, "tmp_root", tmp_path / "tmp", raising=False)
-    (tmp_path / "tmp").mkdir()
-    cfg["gate_setup"] = "echo setup-said-no; false"
-    ok, why, kind, flaky = gate_adapter.execute(
-        "db", "true", str(repo), stage="merge", changed=None, rerun=False
-    )
-    assert (ok, kind, flaky) == (False, "env", None)
-    assert why == "gate setup failed (exit 1)\nsetup-said-no\n"

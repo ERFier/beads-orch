@@ -12,6 +12,8 @@ from tests.e2e.test_flow_change_integration import KEY as CHANGE_KEY
 from tests.e2e.test_flow_change_integration import _configure, _drive_to_epic, _plan
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 PYPROJECT = '[tool.towncrier]\ndirectory = "changelog.d"\n'
 FAKE_TOWNCRIER = """#!/bin/bash
@@ -121,7 +123,15 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
     snaps: list = []
     cand = _candidate(ws, "role routing")
     tid = ws.bd(
-        REPO, "create", "Update readme", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Update readme",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     out = ws.orch("release", "after", tid)
     assert tid in out

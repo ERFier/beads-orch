@@ -7,7 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.unit.test_docs_gates import fenced_lines, gates_section
+
+pytestmark = pytest.mark.component("gate")
 
 
 def run_recipe(recipe: str, cwd: Path, report: Path | None) -> int:

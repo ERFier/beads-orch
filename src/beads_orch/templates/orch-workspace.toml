@@ -66,7 +66,7 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # integration_conflict_role: work role (with review_role, run_tests on) that resolves a base/integration-branch conflict through a ticket; empty = merge by hand (default)
 # *_dir / *_file:   paths inside the repo, used in the prompts
 # role_notes_dir:   project-specific rules per role (<dir>/<notes>.md), appended to the prompt
-# test_command:     acceptance gate when a ticket has no TEST: line; empty = no gate
+# test_command:     acceptance gate when a ticket has no gate command (metadata `test`); empty = no gate
 
 [repos.my-system]
 path             = "my-system"
@@ -129,6 +129,7 @@ notes = "Application repo; consumes my-lib."
 # paths   = ["docs/**", "*.md"]
 # command = "make docs"
 # stages  = ["integration", "base"]   # optional; default attempt, integration, base
+# light   = true                      # optional; only for a rule that runs no test suite (admission, ADR-0061)
 
 # [repos.my-app.review_requests]   # push a waiting unit's branch and open a pull/merge request (ADR-0090)
 # provider  = "github"          # or "gitlab", or a plugin's name

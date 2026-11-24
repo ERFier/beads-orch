@@ -20,6 +20,8 @@ from tests.e2e.test_flow_change_integration import (
 )
 from tests.e2e.test_openspec import add_change
 
+pytestmark = pytest.mark.component("gate")
+
 FOLDER = "add-json-export"
 TEST_NAME = "test_slow_export"
 
@@ -150,7 +152,15 @@ def test_over_budget_change_files_one_undispatched_test_debt_candidate(workspace
     _budget_gate(ws)
     add_change(ws)  # commits before the fake bd's db.json exists, so the checkout stays clean
     plain = ws.bd(
-        REPO, "create", "Plain task", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Plain task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     for _ in range(12):
         ws.orch("run", "--once")
@@ -274,7 +284,15 @@ def test_req748_ticket_merge_into_base_runs_the_standalone_command(workspace):
     )
     path.write_text(text, encoding="utf-8")
     plain = ws.bd(
-        REPO, "create", "Plain task", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Plain task",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     for _ in range(12):
         ws.orch("run", "--once")
@@ -309,7 +327,15 @@ def test_req749_loop_runs_the_base_gate_after_a_standalone_merge_and_merges_go_o
     path.write_text(text, encoding="utf-8")
     ids = [
         ws.bd(
-            REPO, "create", f"Plain {n}", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+            REPO,
+            "create",
+            f"Plain {n}",
+            "-t",
+            "task",
+            "-l",
+            "role:impl-simple",
+            "--metadata",
+            '{"test": "true"}',
         )["id"]
         for n in range(3)
     ]
@@ -351,17 +377,20 @@ def test_req749_docs_only_ticket_merge_by_a_base_rule_counts_one_more_and_never_
     )
     path.write_text(text, encoding="utf-8")
 
-    def merge(title, desc):
-        tid = ws.bd(REPO, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", desc)["id"]
+    def merge(title, desc=""):
+        tid = ws.bd(
+            REPO, "create", title, "-t", "task", "-l", "role:impl-simple",
+            "--metadata", '{"test": "true"}', "-d", desc,
+        )["id"]  # fmt: skip
         for _ in range(12):
             ws.orch("run", "--once")
             if ws.issues(REPO)[tid]["status"] == "closed":
                 return tid
         raise AssertionError(f"{title} not merged")
 
-    first = [merge(f"Plain {n}", "TEST: true") for n in range(2)]
+    first = [merge(f"Plain {n}") for n in range(2)]
     assert _state(ws)["base_gate"][REPO]["count"] == 2
-    docs_id = merge("Update readme", "TEST: true\nFAKE_NO_CHANGE")
+    docs_id = merge("Update readme", "FAKE_NO_CHANGE")
     assert (runs / "docs").read_text(encoding="utf-8").split() == ["docs"]  # the rule's command
     assert not (runs / "full").exists()
     entry = _state(ws)["base_gate"][REPO]

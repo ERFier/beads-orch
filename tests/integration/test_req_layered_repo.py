@@ -12,6 +12,8 @@ from beads_orch.platform import layers
 from beads_orch.platform.config import Config, ConfigError
 from beads_orch.platform.layers import effective
 
+pytestmark = pytest.mark.component("foundation")
+
 WORKSPACE = """[workspace]
 root = "."
 system_repo = "app"
@@ -204,7 +206,7 @@ def _gate_flow(workspace, tmp_path, repo_file):
         ws,
         f'test_command = "echo ws >> {marker}"\nrepo_config = ".orch/repo.toml"',
     )
-    tid = _ticket(ws, "no test line here")
+    tid = _ticket(ws, None)
     ws.orch("run", "--once")
     (toolkit / "base-change.txt").write_text("x\n")
     _git(toolkit, "add", "base-change.txt")

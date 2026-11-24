@@ -14,6 +14,8 @@ import pytest
 from beads_orch.app.kinds import common as kinds
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _titled
 
+pytestmark = pytest.mark.component("change")
+
 TARGET = "docs/architecture-target.md"
 
 
@@ -21,7 +23,7 @@ def _review(workspace, marker):
     """Run one pass over a review ticket whose fake agent is told `marker`."""
     ws = workspace()
     _configure(ws)
-    desc = "TEST: true\n" + marker
+    desc = marker
     tid = ws.bd(
         REPO,
         "create",
@@ -32,6 +34,8 @@ def _review(workspace, marker):
         "role:impl-simple,architecture-review",
         "-d",
         desc,
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]

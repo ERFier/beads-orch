@@ -11,6 +11,8 @@ import pytest
 
 from tests.conftest import CONFIG, roles_toml
 
+pytestmark = pytest.mark.component("foundation")
+
 WRITES = {"create", "update", "close", "reopen", "comment", "label", "dep", "remember"}
 MIXED_TAIL = '\n[repos.b]\npath = "b"\nlevel = "repo"\n'
 

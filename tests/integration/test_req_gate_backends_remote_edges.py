@@ -19,6 +19,8 @@ from beads_orch.platform.config import C
 
 from . import test_req_gate_backends as base
 
+pytestmark = pytest.mark.component("gate")
+
 _calls, _git, _merge, _use = base._calls, base._git, base._merge, base._use
 cfg, fake, repo = base.cfg, base.fake, base.repo  # the fixtures of the controller tests
 

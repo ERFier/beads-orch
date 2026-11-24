@@ -18,6 +18,8 @@ from tests.integration.test_req_merge_mechanics import (  # noqa: F401
     g,
 )
 
+pytestmark = pytest.mark.component("tracker")
+
 SHA = "a" * 64
 DEC = {"text": "Imports run in one process", "adr": None, "areas": ["import"], "supersedes": []}
 

@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 MESSAGE = "dispatcher commands are not available inside an agent run"
 
 MARKER_PLUGIN = """

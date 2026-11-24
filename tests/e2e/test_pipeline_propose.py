@@ -9,7 +9,10 @@ import pytest
 
 from beads_orch.app import gate as gates
 
-pytestmark = [pytest.mark.req(r) for r in ("REQ-155", "REQ-156", "REQ-157")]
+pytestmark = [
+    *[pytest.mark.req(r) for r in ("REQ-155", "REQ-156", "REQ-157")],
+    pytest.mark.component("change"),
+]
 
 REPO = "csaf-toolkit"
 STEPS = ["propose", "approve-proposal", "plan"]

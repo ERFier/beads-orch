@@ -13,6 +13,8 @@ from beads_orch.app.approval import Unit
 from beads_orch.core.approval import FileStat, InputsError
 from beads_orch.platform.config import C, key
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 
 

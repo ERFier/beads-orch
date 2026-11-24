@@ -9,6 +9,8 @@ import pytest
 from tests.e2e.test_candidate_ranking import CANDIDATES_CFG, RANK_ROLE, SYS
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _parents, _rev, _state
 
+pytestmark = pytest.mark.component("change")
+
 BATCH = "gate-bugs"
 BRANCH = f"fix/bugs-{BATCH}"
 

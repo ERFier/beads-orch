@@ -28,6 +28,7 @@ from ..adapters.beads.bd import (
     label_rm,
     label_value,
     labels,
+    notes_append,
     open_descendants,
     open_issues,
     ready,
@@ -681,10 +682,23 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     i = issue(db, tid)
     ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     ce = change_epic(db, tid, s)
+    if (
+        ce is None and isinstance(i, dict) and i.get("id")
+    ):  # before any target is used: a held ticket never merges
+        problem = adopt_member(db, i, s, hold=True)[1]
+        if problem is not None:
+            return False, f"{tid} is held: {problem}", "change"
     if ce is not None:
         target = base_of(db)
     elif target is None:
         target = ticket_base(db, i, s)
+    elif i.get("parent") or label_value(i, "change:") is not None:
+        # a parent or a `change:` label may have been added after the merge was queued
+        now = ticket_base(db, i, s)  # a queued target may be stale after a reparent
+        if target != now and now != base_of(db):
+            # never loosen to the base branch here: that skips the integration approval rules
+            log(f"{tid}: merge target {target} replaced by {now} (current change membership)")
+            target = now
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     if ce is not None:
@@ -1076,7 +1090,9 @@ def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | 
         if not isinstance(rid, str) or not rid or rid.startswith("-") or related(tid, rid):
             continue
         d = gates.gate_row(db, row)
-        cands.append(FixCandidate(rid, gates.test_line(d), d.get("description") or ""))
+        cands.append(
+            FixCandidate(rid, (gates.gate_command(d) or ("",))[0], d.get("description") or "")
+        )
     ready_order = [r["id"] for r in ready(db)]
     while True:
         fix = shared_failure_fix(failing, changed, cands, ready_order)
@@ -1147,6 +1163,24 @@ def hold_human(
     notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
     log(f"{tid}: needs human — {why if log_why is None else log_why}")
     emit("needs_human", db=db, tid=tid, why=why)
+
+
+def hold_without_gate(db: str, tid: str, reason: str) -> None:
+    """Hold a ticket whose gate command could not be stored (ADR-0181 Decision 2).
+
+    The note and the log name the reason, never the command. Never raises."""
+    try:
+        log(f"{tid}: gate command not stored ({reason}); held")
+        why = f"Gate command not stored ({reason})."
+        try:
+            notes_append(
+                db, tid, f"{why} Set it with: bd update {tid} --set-metadata test=<command>"
+            )
+        except Exception as e:  # noqa: BLE001 - the label still holds the ticket
+            log(f"{tid}: gate-command note not written: {one_line(str(e), 100)}")
+        hold_human(db, tid, why)
+    except Exception as e:  # noqa: BLE001 - a hold never stops the loop
+        log(f"{tid}: hold for missing gate command failed: {one_line(str(e), 100)}")
 
 
 def needs_human(db, tid, why, title: str | None = None, *, log_why: str | None = None):
@@ -1471,11 +1505,15 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | No
     """The open integration record that `tid` belongs to, else None.
 
     A `blocked` record is skipped unless `held` is true (the hold checks need it)."""
-    for rec in change_repo(s).changes(db):
-        if not rec.integration:
-            continue
-        if rec.done or (rec.blocked and not held):
-            continue
+    open_recs = [
+        r
+        for r in change_repo(s).changes(db)
+        if r.integration and not (r.done or (r.blocked and not held))
+    ]
+    for rec in open_recs:  # an explicit entry (an adopted member) wins over an id match
+        if tid in rec.tickets:
+            return rec
+    for rec in open_recs:
         if is_member(rec, tid):
             return rec
     return None
@@ -1631,17 +1669,39 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
     return k
 
 
-def held_change(db: str, tid: str, s: dict) -> ChangeUnit | None:
-    """The record when `tid` is a member of a change in conflict or blocked."""
+def _resolution_exempt(db: str, tid: str, s: dict, found: ChangeUnit | None) -> bool:
+    """True for the resolution ticket of `found`, its review and a question blocking it."""
+    ct = _ticket_of(found) if found is not None else None
+    if not ct:
+        return False
+    rv = ticket_repo(s).review(db, tid) if tid != ct else None
+    if tid == ct or (rv is not None and rv.review_of == ct):
+        return True  # the resolution ticket and its review pass the hold (ADR-0038)
+    return any(q.id == tid for q in question_repo().questions(db, ct))  # its blocking question
+
+
+def held_change(db: str, tid: str, s: dict, row: dict | None = None) -> ChangeUnit | None:
+    """The record when `tid` is a member of a change in conflict or blocked, or when its change
+    cannot take it (adopt_member: one question, needs-human); the resolution ticket, its review
+    and a question blocking it are never held (ADR-0038)."""
+    if row is None and any(r.integration for r in change_repo(s).changes(db)):
+        try:
+            row = issue(db, tid)
+        except Exception:  # noqa: BLE001 - bd down: the recorded membership alone decides
+            row = None
+    if isinstance(row, dict) and isinstance(row.get("id"), str):
+        rec, problem = adopt_member(db, row, s, hold=True)
+        if problem is not None:
+            # a hold every caller can detect, also when no change record is known (a chain bd
+            # cannot resolve): a transient record that is never stored
+            if rec is None:
+                return MiniChangeRecord(UnitRef(UnitKind.MINI_CHANGE, db, tid), blocked=problem)
+            return rec if rec.blocked else rec.evolve(blocked=problem)
     found = change_of(db, tid, s, held=True)
     if found is None or not (_conflict_of(found) or found.blocked):
         return None
-    ct = _ticket_of(found)
-    rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
-    if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
-        return None  # the resolution ticket and its review pass the hold (ADR-0038)
-    if ct and any(q.id == tid for q in question_repo().questions(db, ct)):
-        return None  # a question that blocks the resolution ticket must run, or both wait
+    if _resolution_exempt(db, tid, s, found):
+        return None
     return found
 
 
@@ -1653,8 +1713,219 @@ def resolution_of(db: str, tid: str, s: dict) -> ChangeUnit | None:
     return None
 
 
+def _parent_chain(db: str, i: dict, stop: set[str]) -> tuple[list[str], bool]:
+    """The bd parent ids of ticket row `i`, nearest first, ending at the first id in `stop` or at
+    the root. The flag is false when the chain cannot be resolved: a cycle, a parent bd cannot
+    show, or a chain beyond 256 levels."""
+    chain: list[str] = []
+    row: dict = i
+    while len(chain) < 256:
+        parent = row.get("parent")
+        if not isinstance(parent, str) or not parent:
+            return chain, True
+        if parent in chain or parent == i.get("id"):
+            return chain, False
+        if not _ID_OK.fullmatch(parent) or parent.startswith("-"):
+            return chain, False
+        chain.append(parent)
+        if parent in stop:
+            return chain, True
+        try:
+            nxt = issue(db, parent)
+        except Exception:  # noqa: BLE001 - a parent bd cannot show makes the chain unresolvable
+            return chain, False
+        if not isinstance(nxt, dict) or nxt.get("id") != parent:
+            return chain, False
+        row = nxt
+    return chain, False
+
+
+def _target_change(
+    db: str, i: dict, s: dict, *, by_label: bool = True
+) -> tuple[ChangeUnit | None, str | None]:
+    """The record a ticket points at, in any state, and why that cannot be told (else None).
+
+    The nearest bd parent that is a change epic wins; the record named by a `change:` label
+    counts only when the parent chain reaches none. A chain that cannot be resolved is a problem,
+    never a silent fall back to the label or the base branch."""
+    tid = i["id"]
+    records = [r for r in change_repo(s).changes(db) if r.integration and r.epic != tid]
+    epics = {r.epic for r in records if r.epic}
+    if epics and isinstance(i.get("parent"), str):
+        chain, ok = _parent_chain(db, i, epics)
+        if not ok:
+            return None, f"its parent chain ({' > '.join(chain)}) cannot be resolved"
+        for rec in records:
+            if chain and rec.epic == chain[-1]:
+                return rec, None
+    label = label_value(i, "change:") if by_label else None
+    if label is not None:
+        named = [r for r in records if PurePosixPath(r.ref.key).name == label]
+        return next((r for r in named if not r.done), named[0] if named else None), None
+    return None, None
+
+
+def _hold_member(db: str, i: dict, why: str) -> None:
+    """File one question and set needs-human for a ticket its change cannot take. A replayed
+    pass finds both and does nothing; only ids and fixed text go into the question."""
+    tid = i["id"]
+    text = f"{tid} cannot join its change: {why}. Which branch should it be based on?"
+    if not any(q.question == text for q in question_repo().questions(db, tid)):
+        from ..services.questions import AskRequest
+        from . import questions as app_questions
+
+        blocked = issue(db, tid)
+        try:
+            app_questions.router().ask(
+                AskRequest(
+                    db=db,
+                    blocks=tid,
+                    question=text,
+                    context="The ticket is under a change epic or carries its change label.",
+                    options={
+                        "A": "base it on the base branch by hand, outside the change",
+                        "B": "fix the change or the ticket's parent, then retry",
+                    },
+                    suggest="B",
+                    answerer="human",
+                ),
+                blocked if isinstance(blocked, dict) else i,
+            )
+        except Exception as e:  # noqa: BLE001 - the hold below still stops the ticket
+            log(f"{tid}: question about its change membership not filed ({type(e).__name__})")
+    live = issue(db, tid)
+    if "needs-human" not in labels(live if isinstance(live, dict) else i):
+        needs_human(db, tid, f"{tid} cannot join its change: {why}")
+
+
+def _held_problem(
+    db: str, i: dict, s: dict, hold: bool, rec: ChangeUnit | None, why: str
+) -> tuple[ChangeUnit | None, str | None]:
+    """The (record, problem) of a ticket its change cannot take; with `hold` the hold is set,
+    except for the resolution ticket of the change, its review and a question blocking it."""
+    if hold:
+        recorded = change_of(db, i["id"], s, held=True)
+        if _resolution_exempt(db, i["id"], s, rec or recorded):
+            return recorded, None
+        _hold_member(db, i, why)
+    return rec, why
+
+
+def _finished_member(db: str, i: dict, s: dict, hold: bool) -> tuple[ChangeUnit | None, str | None]:
+    """An open ticket recorded in (or below a member of) a finished change, with no current
+    parent or label naming another change, is held like any ticket that change cannot take.
+    The change's epic and the tickets orch files for it are not members here."""
+    tid = i["id"]
+    if _orch_own(i, s):
+        return None, None
+    for r in change_repo(s).changes(db):
+        if r.integration and r.done and tid != r.epic and is_member(r, tid):
+            return _held_problem(db, i, s, hold, r, f"change {r.epic or r.key} is finished")
+    return None, None
+
+
+def _no_target(
+    db: str, i: dict, s: dict, hold: bool, recorded: ChangeUnit | None
+) -> tuple[ChangeUnit | None, str | None]:
+    """No current parent or label names a change: a recorded member of a blocked change is held,
+    one of a finished change is held, any other recorded member keeps its record."""
+    if recorded is None:
+        return _finished_member(db, i, s, hold)
+    if recorded.blocked and i["id"] != recorded.epic and not _orch_own(i, s):
+        return _held_problem(
+            db, i, s, hold, recorded, f"change {recorded.epic or recorded.key} is blocked"
+        )
+    return recorded, None
+
+
+def adopt_member(
+    db: str, i: dict, s: dict, *, hold: bool = False, by_label: bool = True, prefix: bool = True
+) -> tuple[ChangeUnit | None, str | None]:
+    """Make a ticket moved under a change epic (or labelled `change:<name>`) a member.
+
+    The current parent chain (else the `change:` label) is read before any stored membership,
+    id prefix or descendant match. An open, unblocked target other than today's record takes the
+    ticket into its `tickets` and the old record drops it. Returns (record, problem): `problem`
+    names why the change cannot take the ticket (finished, blocked, unresolvable chain); nothing
+    changes then. With `hold` a problem files one question and sets needs-human (_hold_member)
+    unless the ticket is the resolution ticket of that change, its review or a question blocking
+    it. `by_label` false ignores the label; `prefix` false leaves a member matched by id prefix
+    alone (the spec sync finds it as a late child of the epic)."""
+    tid = i["id"]
+    recorded = change_of(db, tid, s, held=True)
+    if i.get("parent") is None and not labels(i):
+        found = change_of(db, tid, s)
+        if found is not None:
+            return found, None
+        return _no_target(db, i, s, hold, recorded)
+    rec, problem = _target_change(db, i, s, by_label=by_label)
+    if rec is None:
+        if problem is None:
+            return _no_target(db, i, s, hold, recorded)
+        return _held_problem(db, i, s, hold, None, problem)
+    if rec.done:  # an open recorded or prefix member of a finished change is held as well
+        return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is finished")
+    if rec.blocked:
+        return _held_problem(db, i, s, hold, rec, f"change {rec.epic or rec.key} is blocked")
+    same = recorded is not None and recorded.key == rec.key
+    if recorded is not None and same:
+        if not prefix or tid in recorded.tickets or _orch_own(i, s) or tid == rec.epic:
+            return recorded, None
+        # matched by id prefix only: record it, so completion and the security review see it
+        return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
+    if recorded is not None:
+        _apply(
+            s,
+            recorded,
+            lambda cur: cur.evolve(tickets={k: v for k, v in cur.tickets.items() if k != tid}),
+        )
+    return _apply(s, rec, lambda cur: cur.evolve(tickets={**cur.tickets, tid: ()})), None
+
+
+_OWN_ROLES = ("role:plan", "role:system-plan", "role:spec-archive", "role:system-spec-archive")
+
+
+def _orch_own(i: dict, s: dict) -> bool:
+    """True for a ticket orch files for a change itself: its security review, its fix planning
+    or a planning ticket. A label alone never makes these members (REQ-248 f)."""
+    lbls = labels(i)
+    if any(x in _OWN_ROLES for x in lbls):
+        return True
+    general = getattr(C, "general", {})
+    role = general.get("security_review_role", confkeys.default("general.security_review_role"))
+    if isinstance(role, str) and role and f"role:{role}" in lbls:
+        return True
+    desc = i.get("description")
+    return isinstance(desc, str) and any(
+        ln.startswith(("orch-key: security-review:", "orch-key: security-fixes:"))
+        for ln in desc.splitlines()
+    )
+
+
+def reconcile_members(db: str, s: dict) -> None:
+    """Adopt every open ticket whose parent chain reaches a change epic, or that carries a
+    change's `change:` label, into the change record, before the change's open tickets and
+    security review are collected. The change's own review and planning tickets never join by
+    label (REQ-248 f)."""
+    if not any(r.integration and not r.done for r in change_repo(s).changes(db)):
+        return
+    try:
+        rows = open_issues(db)
+    except Exception as e:  # noqa: BLE001 - a bd failure must not stop the spec sync
+        log(f"{db}: change membership not reconciled: {type(e).__name__}")
+        return
+    for i in rows:
+        if not isinstance(i.get("id"), str):
+            continue
+        if i.get("parent"):
+            adopt_member(db, i, s, by_label=not _orch_own(i, s), prefix=False)
+        elif label_value(i, "change:") is not None and not _orch_own(i, s):
+            adopt_member(db, i, s, prefix=False)
+
+
 def ticket_base(db: str, i: dict, s: dict) -> str:
     """Integration branch for a ticket of an integration change, else the base branch."""
+    adopt_member(db, i, s)
     found = change_of(db, i["id"], s)
     if found is None:
         return base_of(db)
@@ -1669,6 +1940,8 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     """
     tid = i["id"]
     ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
+    if adopt_member(db, i, s, hold=True)[1] is not None:
+        return None  # the change cannot take it: held for a human, no worktree, no agent
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)

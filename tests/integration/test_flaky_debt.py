@@ -14,6 +14,8 @@ from beads_orch.app import gate as gates
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("debt")
+
 DB = "csaf-toolkit"
 GROUP = "tests/a.py::t"
 
@@ -164,7 +166,7 @@ def test_req561_default_unchanged(env, tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     C.repos[DB]["gate_rerun"] = "true"
     first = "echo 'FAILED tests/a.py::t[x]'; exit 1"
-    ok, *_ = gates.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    ok, *_ = gates.run_gate(DB, {"id": "t-1", "metadata": {"test": first}}, str(repo))
     assert ok is True
     lines = [x for x in journal.read() if x["type"] == "gate"]
     assert len(lines) == 2

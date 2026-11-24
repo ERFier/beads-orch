@@ -14,7 +14,11 @@ import re
 import subprocess
 import sys
 
+import pytest
+
 from tests.e2e.test_flow_tool_lists import DB, _commit_bodies, _ran_tools, _seed, _state, _ws
+
+pytestmark = pytest.mark.component("runner")
 
 FORGED = {
     "status": "done",
@@ -46,8 +50,10 @@ def _hook_ticket(ws, hook, role="impl-complex", title="Update readme"):
         "task",
         "-l",
         f"role:{role}",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
     )["id"]
 
 
@@ -93,7 +99,15 @@ def test_req87_b_forged_result_on_the_first_tool_cannot_name_the_second(workspac
 def test_req87_c_codex_run_records_tool_with_no_session_id(workspace):
     ws = _ws(workspace)
     tid = ws.bd(
-        DB, "create", "Update readme", "-t", "task", "-l", "role:impl-complex", "-d", "TEST: true"
+        DB,
+        "create",
+        "Update readme",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     _seed(ws, "anthropic")
     ws.orch("run", "--once")
@@ -119,8 +133,10 @@ def test_req87_edge_defect_commit_after_a_switch_carries_the_second_trailer(work
         "task",
         "-l",
         "role:test",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        "TEST: true\nFAKE_FAIL: quota",
+        "FAKE_FAIL: quota",
     )["id"]
     ws.orch("run", "--once")
     assert _ran_tools(ws, tid) == ["t-claude", "t-codex"]
@@ -142,7 +158,15 @@ def test_req88_a_missing_second_tool_exits_2_before_dispatch(workspace, tmp_path
     tail = tail.replace('cmd = ["agent", "-p", "{prompt}"]', f"cmd = [{json.dumps(missing)}]", 1)
     toml.write_text(head + "[tools.t-codex]" + tail, encoding="utf-8")
     tid = ws.bd(
-        DB, "create", "Listed", "-t", "task", "-l", "role:impl-complex", "-d", "TEST: true"
+        DB,
+        "create",
+        "Listed",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     r = subprocess.run(
         [sys.executable, "-m", "beads_orch", "run", "--once"],

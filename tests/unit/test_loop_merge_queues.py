@@ -242,7 +242,7 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
 
     synced: list[str] = []
     monkeypatch.setattr(gitops, "held_change", lambda db, tid, s: None)
-    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: _unit("db:specs/x"))
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s, held=False: _unit("db:specs/x"))
     monkeypatch.setattr(
         "beads_orch.adapters.git.ops.wt_path", lambda db, tid: Path("/nonexistent/wt")
     )

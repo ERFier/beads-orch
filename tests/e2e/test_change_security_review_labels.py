@@ -16,6 +16,8 @@ from tests.e2e.test_flow_change_integration import (
     _titled,
 )
 
+pytestmark = pytest.mark.component("change")
+
 LABEL = "security-sensitive"
 MODES = pytest.mark.parametrize("approval", ["false", '"policy"'])
 REVIEW = "Security review of change"
@@ -219,7 +221,7 @@ def test_req131_e_label_on_a_mini_change_not_due(workspace, monkeypatch, approva
     _git(ws, "add", ".", repo="sys")
     _git(ws, "commit", "-qm", "label wrapper", repo="sys")
     bug = ws.bd(REPO, "create", "Broken thing", "-t", "bug", "-l", "role:impl-simple")["id"]
-    ws.bd(REPO, "update", bug, "-d", f"TEST: test -f fake-change-{bug}.1.txt")
+    ws.bd(REPO, "update", bug, "--set-metadata", f"test=test -f fake-change-{bug}.1.txt")
     key = f"{REPO}:replan/{bug}"
     nodes = set()
     for _ in range(40):

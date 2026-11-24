@@ -70,6 +70,8 @@ from tests.e2e.test_req106_foreign_review import _gate_ticket as _impl_ticket
 from tests.e2e.test_req106_foreign_review import _holds
 from tests.e2e.test_req_base_sync import _branch, _git, _hook
 
+pytestmark = pytest.mark.component("git")
+
 DONE = 'open(\'.orch-result.json\', \'w\').write(\'{"status": "done", "summary": "x"}\')\n'
 
 
@@ -237,8 +239,8 @@ def test_req106_foreign_unit_of_a_second_db_sharing_the_git_dir(workspace, tmp_p
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: touch gate-marker; echo run >> {marker}\n",
+        "--metadata",
+        json.dumps({"test": f"touch gate-marker; echo run >> {marker}"}),
         "-p",
         "1",
     )["id"]

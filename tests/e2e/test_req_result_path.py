@@ -13,7 +13,11 @@ import re
 from importlib import resources
 from pathlib import Path
 
+import pytest
+
 from beads_orch.app.agents import result_path
+
+pytestmark = pytest.mark.component("runner")
 
 RECORD = (
     "import json, os, sys\n"
@@ -74,8 +78,10 @@ def _epic(ws):
 def _ticket(ws, hook, extra="", role="impl-simple", parent=None):
     up = ["--parent", parent] if parent else []
     return ws.bd(
-        "csaf-toolkit", "create", "Result path", "-t", "task", "-l", f"role:{role}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1", *up,
+        "csaf-toolkit", "create", "Result path", "-t", "task", "-l", f"role:{role}", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}\n{extra}", "-p", "1", *up,
     )["id"]  # fmt: skip
 
 

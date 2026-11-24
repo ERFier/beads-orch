@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import pytest
 
 from beads_orch.adapters.agents import agent_wrapper_files
 from tests.unit.test_agent_wrapper import SRC, WINDOWS
+
+pytestmark = pytest.mark.component("runner")
 
 
 def test_run_writes_wrapper(workspace):
@@ -97,8 +100,8 @@ def _ticket(ws):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]

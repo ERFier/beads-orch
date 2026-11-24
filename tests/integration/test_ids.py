@@ -14,6 +14,8 @@ from beads_orch.platform.config import C
 from beads_orch.platform.util import git
 from beads_orch.store.state import IdNumber
 
+pytestmark = pytest.mark.component("foundation")
+
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):

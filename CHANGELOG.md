@@ -6,6 +6,27 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.73.0] - 2026-11-24
+
+### Changed
+
+- The `## Gate command` section of agent prompts shows the command without the `TEST:` prefix, and the bundled prompts speak of "the gate command"; customised prompts should take over the new wording.
+- When orch cannot store a ticket's gate command in the Beads metadata key `test`, it holds the ticket `needs-human` with the reason instead of writing a `TEST:` line into the description.
+
+### Fixed
+
+- A gate that `gate_rules` narrowed is admitted on the estimate of its own earlier runs and takes no `max_gates` slot when that history is small; without history a rule declared `light = true` is admitted at 256 MB / 0.5 core without a slot, any other rule like a full gate.
+- A run that ends without a result (question, quota, crash) now commits its edits on the ticket branch as 'Work in progress on <id>', so the next dispatch is no longer deferred for a dirty worktree.
+- A ticket its change cannot take (finished, blocked or with an unresolvable parent chain) now asks one question and waits for a human instead of looping.
+- A ticket moved under a change epic with `bd update --parent` is now based on and merged into the change's integration branch.
+- A ticket moved under a change epic with `bd update --parent`, or carrying the change's `change:` label, is now treated as a member of that change: it is based on and merged into the integration branch, and a ticket its change cannot take gets one question and needs-human instead of a loop.
+- Security-review and fix ticket texts of a change now replace control characters in names and titles with `?`.
+
+### Removed
+
+- A `TEST:` line in a ticket description is no longer read as the ticket's gate command; set it with `bd update <id> --set-metadata test=<command>` (ADR-0181).
+
+
 ## [0.72.1] - 2026-11-23
 
 ### Fixed

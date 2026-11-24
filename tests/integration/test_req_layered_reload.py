@@ -10,6 +10,8 @@ import pytest
 from beads_orch.platform import layers
 from beads_orch.platform.config import Config
 
+pytestmark = pytest.mark.component("foundation")
+
 WORKSPACE = """[workspace]
 root = "."
 system_repo = "app"

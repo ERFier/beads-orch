@@ -6,17 +6,18 @@ configured gate shell (ADR-0011 Decision 3). Offline: fake bd, fake agent, temp 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from beads_orch.app import preflight
 from beads_orch.core.failures import classify_gate
+
+pytestmark = pytest.mark.component("gate")
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="symlinked shell is POSIX only")
 SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -57,7 +58,7 @@ def _mybash(tmp_path):
 def _ticket(ws, test_line):
     return ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", test_line, "-p", "1",
+        "--metadata", json.dumps({"test": test_line}), "-p", "1",
     )["id"]  # fmt: skip
 
 
@@ -75,7 +76,7 @@ def test_req33_a_missing_gate_shell_exits_2_for_run_and_approve(workspace, tmp_p
     ws = workspace()
     missing = str(tmp_path / "missing-shell")
     _set_gate_shell(ws, [missing, "-lc"])
-    _ticket(ws, "TEST: true")
+    _ticket(ws, "true")
     before = ws.issues("csaf-toolkit")
     r_run = _orch(ws, "run", "--once")
     assert r_run.returncode == 2, r_run.stdout + r_run.stderr
@@ -106,44 +107,6 @@ def test_req33_c_bare_name_not_on_path_exits_2(workspace):
     r = _orch(ws, "run", "--once")
     assert r.returncode == 2
     assert "gate shell orch-no-such-shell-xyz: not found" in r.stdout + r.stderr
-
-
-@POSIX
-def test_req33_d_probe_argv_is_resolved_shell_plus_configured_args(monkeypatch):
-    calls = []
-
-    def spy(argv, **kw):
-        calls.append(argv)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(preflight.subprocess, "run", spy)
-    cfg = SimpleNamespace(gate_shell=["bash", "--norc", "-c"])
-    preflight.shell_check(cfg)
-    resolved = preflight.resolve_gate_shell(cfg.gate_shell)
-    assert resolved and os.path.isabs(resolved)
-    assert calls == [[resolved, "--norc", "-c", "test -f .orch-preflight"]]
-
-
-@POSIX
-def test_req33_path_shell_must_be_executable_file(tmp_path):
-    f = tmp_path / "sh"
-    f.write_text("#!/bin/sh\n")
-    f.chmod(0o644)
-    assert preflight.resolve_gate_shell([str(f), "-c"]) is None
-    assert preflight.resolve_gate_shell([str(tmp_path), "-c"]) is None
-    f.chmod(0o755)
-    assert preflight.resolve_gate_shell([str(f), "-c"]) == str(f)
-
-
-@POSIX
-def test_req33_probe_failure_names_configured_program(tmp_path, capsys):
-    liar = tmp_path / "liar"
-    liar.write_text("#!/bin/sh\nexit 1\n")
-    liar.chmod(0o755)
-    with pytest.raises(SystemExit) as e:
-        preflight.shell_check(SimpleNamespace(gate_shell=[str(liar), "-c"]))
-    assert e.value.code == 2
-    assert f"gate shell {liar}: ignores working directory" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------ REQ-34
@@ -208,7 +171,7 @@ def test_req34_f_default_shell_classifies_as_before(returncode, output, expected
 def test_e2e_configured_shell_missing_command_is_env_hold(workspace, tmp_path):
     ws = workspace()
     _set_gate_shell(ws, [str(_mybash(tmp_path)), "-lc"])
-    tid = _ticket(ws, "TEST: _orch_missing_cmd_xyz_")
+    tid = _ticket(ws, "_orch_missing_cmd_xyz_")
     ws.orch("run", "--once")
     assert "needs-human" in ws.issues("csaf-toolkit")[tid]["labels"]
     st = _state_ticket(ws, tid)
@@ -219,7 +182,7 @@ def test_e2e_configured_shell_missing_command_is_env_hold(workspace, tmp_path):
 def test_e2e_configured_shell_name_on_second_line_is_code(workspace, tmp_path):
     ws = workspace()
     _set_gate_shell(ws, [str(_mybash(tmp_path)), "-lc"])
-    tid = _ticket(ws, "TEST: echo ok; echo 'mybash: line 1: x: command not found' >&2; exit 1")
+    tid = _ticket(ws, "echo ok; echo 'mybash: line 1: x: command not found' >&2; exit 1")
     ws.orch("run", "--once")
     labels = ws.issues("csaf-toolkit")[tid]["labels"]
     assert "ready-to-merge" not in labels

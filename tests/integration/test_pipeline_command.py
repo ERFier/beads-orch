@@ -23,6 +23,8 @@ from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
 from tests.pipeline_modules import having as pipeline_having
 
+pytestmark = pytest.mark.component("change")
+
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
 GATE_SHELL = ["bash", "-c"]

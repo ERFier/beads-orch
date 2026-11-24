@@ -16,6 +16,8 @@ import pytest
 
 from tests.unit.test_req_agent_env import HOOK
 
+pytestmark = pytest.mark.component("telemetry")
+
 DEAD = 4194305  # above Linux's PID_MAX_LIMIT (2**22): never a live process
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and symlinks")
 
@@ -53,8 +55,10 @@ def test_req251_agent_and_gate_runs_have_own_temp_dirs_and_req253_sweep(
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": f'echo "$TMPDIR $TEMP $TMP" > {gate_env}'}),
         "-d",
-        f'TEST: echo "$TMPDIR $TEMP $TMP" > {gate_env}\nFAKE_HOOK: {hook}',
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )

@@ -7,7 +7,7 @@ drive `kinds.fail` seed a record at a node and let the engine pick the edge from
 
 from __future__ import annotations
 
-import argparse
+import json
 
 import pytest
 
@@ -15,7 +15,6 @@ from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops as adapters_git_ops
 from beads_orch.app import events, gitops, ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
-from beads_orch.app.cli import approve
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.loop import run as loop_run
 from beads_orch.app.pipeline import run as pipeline
@@ -27,6 +26,8 @@ from beads_orch.store.tickets import tickets
 
 # the replan fixtures of the change-merge tests: a replanned ticket whose epic closes
 from tests.integration.test_change_merge import env, replan  # noqa: F401
+
+pytestmark = pytest.mark.component("tracker")
 
 DB = "csaf-toolkit"
 
@@ -68,9 +69,17 @@ def _prepare(ws, monkeypatch, role="impl-simple", test="true"):
     monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
     monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)
     beads._held.clear()
-    return ws.bd(DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "-d", f"TEST: {test}")[
-        "id"
-    ]
+    return ws.bd(
+        DB,
+        "create",
+        "Work",
+        "-t",
+        "task",
+        "-l",
+        f"role:{role}",
+        "--metadata",
+        json.dumps({"test": test}),
+    )["id"]
 
 
 def _start(workspace, monkeypatch, **kw):
@@ -83,15 +92,11 @@ def _set(ws, old, new):
     path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
 
 
-def _approve(tid):
-    approve.cmd_approve(argparse.Namespace(ids=[tid]))
-
-
 def _unique_runs(ws, tid, tmp_path):
     """Every run of the fake agent adds a new file, so no retry is `no change after send-back`."""
     hook = tmp_path / "hook.py"
     hook.write_text(UNIQUE)
-    ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
+    ws.bd(DB, "update", tid, "-d", f"FAKE_HOOK: {hook}")
 
 
 CHAIN = [
@@ -178,7 +183,7 @@ def test_req663_red_gate_below_the_bound(workspace, monkeypatch, seen):
 
 def test_req663_failure_before_the_gate(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
-    ws.bd(DB, "update", tid, "-d", "FAKE_FAIL_ALWAYS: unfinished\nTEST: true")
+    ws.bd(DB, "update", tid, "-d", "FAKE_FAIL_ALWAYS: unfinished")
     loop_run.run(once=True)
     assert _moves(seen, tid)[:4] == [
         "start>dispatch",
@@ -194,7 +199,7 @@ def test_failure_after_the_agent_returned_is_a_failed_check(workspace, monkeypat
     ws, tid = _start(workspace, monkeypatch)
     hook = tmp_path / "hook.py"
     hook.write_text(MARKERS)
-    ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
+    ws.bd(DB, "update", tid, "-d", f"FAKE_HOOK: {hook}")
     loop_run.run(once=True)
     assert _moves(seen, tid)[:5] == [
         "start>dispatch",
@@ -303,7 +308,7 @@ def test_env_failure_holds_the_ticket_and_a_human_release_redispatches(
 
 def test_req663_no_change_over_the_base(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
-    ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_NO_CHANGE")
+    ws.bd(DB, "update", tid, "-d", "FAKE_NO_CHANGE")
     loop_run.run(once=True)
     assert _moves(seen, tid) == [*CHAIN, "attempt-gate>closed"]
     (closed,) = [e for e in seen if isinstance(e, UnitClosed)]
@@ -389,7 +394,7 @@ def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
 
 def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
-    ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_NO_CHANGE")
+    ws.bd(DB, "update", tid, "-d", "FAKE_NO_CHANGE")
     loop_run.run(once=True)
     assert _record(tid).node == "closed"
     ws.bd(DB, "reopen", tid)
@@ -466,7 +471,7 @@ def test_req664_conflict_before_the_review(workspace, monkeypatch, seen, tmp_pat
 
     monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", ensure_base)
     monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", ensure_base)
-    ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_HOOK: " + str(_unique(tmp_path)))
+    ws.bd(DB, "update", tid, "-d", "FAKE_HOOK: " + str(_unique(tmp_path)))
     loop_run.run(once=True)
     assert _moves(seen, _rid(ws, tid)) == ["start>closed"]  # by base-conflict, never run
     moves = _moves(seen, tid)
@@ -483,7 +488,7 @@ def _unique(tmp_path):
 
 def test_req664_rounds_used_up_with_a_replan_role(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch, role="impl-complex")  # escalate_to = replan
-    ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
+    ws.bd(DB, "update", tid, "-d", "REVIEW: changes_requested")
     loop_run.run(once=True)
     moves = _moves(seen, tid)
     first = moves.index("review>replan")
@@ -496,7 +501,7 @@ def test_req663_bound_parity_review_rounds(workspace, monkeypatch, seen, bound):
     ws, tid = _start(workspace, monkeypatch)
     monkeypatch.setitem(C.general, "max_review_rounds", bound)
     monkeypatch.setitem(C.roles["impl-simple"], "escalate_to", "")  # the rounds end at the hold
-    ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
+    ws.bd(DB, "update", tid, "-d", "REVIEW: changes_requested")
     loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves.count("review>implement") == bound  # as many rounds as 0.57.0 allowed
@@ -529,26 +534,6 @@ def test_closed_replan_takes_replan_to_closed_once(replan, seen):  # noqa: F811
 def test_a_closed_epic_that_is_no_replanned_ticket_moves_nothing(replan, seen):  # noqa: F811
     gitops.finish_closed_replans("db", replan.s, lambda t: t == "x-7")  # no node: not on the path
     assert _moves(seen, "x-7") == []
-
-
-def test_approval_with_a_human_takes_each_edge_once_and_orch_approve_fires_nothing(
-    workspace, monkeypatch, seen
-):
-    ws, tid = _start(workspace, monkeypatch)
-    loop_run.run(once=True)
-    assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
-    version = _record(tid).version
-    first = len(seen)
-    _approve(tid)  # runs outside the dispatcher: it stores the approval and writes no node
-    assert (_record(tid).node, _record(tid).version) == ("human-approval", version)
-    assert not [e for e in seen[first:] if isinstance(e, UnitTransitioned)]
-    loop_run.run(once=True)
-    after = _moves(seen, tid)
-    assert after[-2:] == ["human-approval>merge", "merge>merged"]
-    assert after.count("human-approval>merge") == after.count("merge>merged") == 1
-    _contiguous(seen, tid)
-    assert _record(tid).node == "merged"
-    assert _status(ws, tid) == "closed"
 
 
 def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen):

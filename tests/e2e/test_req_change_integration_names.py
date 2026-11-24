@@ -30,6 +30,8 @@ from tests.integration.test_req_change_integration_names import (
     _write_state,
 )
 
+pytestmark = pytest.mark.component("change")
+
 
 # The integration tier runs every bad name through `ensure_integration`; two stand for the flow.
 @pytest.mark.parametrize("name", ["-x", "x.lock"])
@@ -110,8 +112,10 @@ def test_req104_d_flow_ticket_text_names_no_target(workspace):
             REPO,
             "update",
             tid,
+            "--metadata",
+            '{"test": "true"}',
             "-d",
-            f"TEST: true\nTASKS: 1.1\nmerge into feature/evil\n-- --orphan\n{tid}",
+            f"TASKS: 1.1\nmerge into feature/evil\n-- --orphan\n{tid}",
         )
     develop = _rev(ws, "develop")
     for _ in range(6):
@@ -142,6 +146,10 @@ def test_req106_c_flow_member_of_an_ended_record_needs_approval(workspace, end):
     assert _rev(ws, "develop") == develop
     members = _members(ws)
     assert members and all(x["status"] != "closed" for x in members.values())
+    if end == "done":  # a finished change cannot take its members: held for a human (cx32s.5)
+        assert all("needs-human" in x["labels"] for x in members.values())
+        assert not any("ready-to-merge" in x["labels"] for x in members.values())
+        return
     waiting = [i for i, x in members.items() if "ready-to-merge" in x["labels"]]
     assert waiting
     ws.approve_and_run(waiting[0])
@@ -152,7 +160,15 @@ def test_req106_f_flow_plain_ticket_needs_approval(workspace):
     ws = workspace()
     _configure(ws)
     tid = ws.bd(
-        REPO, "create", "Plain", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Plain",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     develop = _rev(ws, "develop")
     for _ in range(6):

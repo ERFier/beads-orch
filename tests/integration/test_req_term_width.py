@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from beads_orch.adapters.strategies import Strategy
 from beads_orch.app import agents
 from beads_orch.app import gate as gates
 from beads_orch.platform.config import C
 from beads_orch.platform.hooks import STRATEGIES
 from tests.integration.test_req_gate_reuse import _git, _issue
+
+pytestmark = pytest.mark.component("ops")
 
 
 def test_lu9q_gate_gets_fixed_terminal_size(monkeypatch, tmp_path):

@@ -9,6 +9,8 @@ from beads_orch.app.loop import housekeeping as hk
 from beads_orch.platform.config import C
 from beads_orch.store.state import load_state, save_state
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 SHARED = "src/beads_orch/shared.py"
 

@@ -7,6 +7,7 @@ variants add the reviewer-start counter, the gate-skipped line and the rendered 
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -14,6 +15,8 @@ import pytest
 
 from beads_orch.adapters.git import ops
 from beads_orch.app import gitops
+
+pytestmark = pytest.mark.component("git")
 
 REPO = "csaf-toolkit"
 
@@ -69,8 +72,10 @@ def _pending_review(ws, title, hook):
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": "touch gate-marker"}),
         "-d",
-        f"TEST: touch gate-marker\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]
@@ -79,9 +84,19 @@ def _pending_review(ws, title, hook):
     return tid
 
 
-def _approvable(ws, desc="TEST: touch gate-marker"):
+def _approvable(ws, test="touch gate-marker"):
     return ws.bd(
-        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-d", desc, "-p", "1"
+        REPO,
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "--metadata",
+        json.dumps({"test": test}),
+        "-p",
+        "1",
     )["id"]
 
 

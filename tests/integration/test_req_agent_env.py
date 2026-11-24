@@ -18,6 +18,8 @@ from tests.conftest import path_behind_fakes, write_failing_bd
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_req_agent_env import HOOK, PROMPTS, SRC
 
+pytestmark = pytest.mark.component("runner")
+
 
 def test_req11_prompts_hide_install(workspace, monkeypatch, tmp_path):
     ws = workspace()
@@ -117,8 +119,10 @@ def _prepare(ws, tmp_path, monkeypatch, n=1):
             "task",
             "-l",
             "role:impl-simple",
+            "--metadata",
+            json.dumps({"test": f"env > {gate}"}),
             "-d",
-            f"TEST: env > {gate}\nFAKE_HOOK: {hook}",
+            f"FAKE_HOOK: {hook}",
             "-p",
             "1",
         )
@@ -239,8 +243,10 @@ def _engine_agent_run(workspace, monkeypatch, tmp_path, endpoint_toml, extra_env
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )

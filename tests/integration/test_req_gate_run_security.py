@@ -20,6 +20,8 @@ from . import test_req_gate_backends as base
 from . import test_req_gate_run as run
 from .test_req_gate_run import ws  # noqa: F401 - the fixture of the replay cases
 
+pytestmark = pytest.mark.component("gate")
+
 _git, _use, cfg, fake, repo = base._git, base._use, base.cfg, base.fake, base.repo
 _run = run._run
 

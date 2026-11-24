@@ -21,6 +21,8 @@ from beads_orch.store import tickets as tickets_store
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 
+pytestmark = pytest.mark.component("git")
+
 
 def g(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
@@ -1336,6 +1338,10 @@ def test_check_changes_blocked_keeps_record_when_branch_creation_fails(cc, monke
 def dmh(cc, monkeypatch):
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": []})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: None)  # a hold, no real bd
+    monkeypatch.setattr(
+        gitops, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
 
     def boom(*a, **k):
@@ -1350,7 +1356,8 @@ def dmh(cc, monkeypatch):
 def test_do_merge_of_a_held_member_waits_with_kind_change(dmh, rec):
     s = dmh["state"](tickets={"db-1.1": ["1.1"]}, **rec)
     ok, why, kind = gitops.do_merge("db", "db-1.1", s, "feature/x")
-    assert (ok, kind) == (False, "change") and TW_KEY in why
+    assert (ok, kind) == (False, "change")
+    assert (TW_KEY in why) if "conflict" in rec else why.startswith("db-1.1 is held: ")  # cx32s.5
 
 
 @pytest.mark.parametrize(("sync", "kind"), [("conflict", "change"), ("retry", "moved")])

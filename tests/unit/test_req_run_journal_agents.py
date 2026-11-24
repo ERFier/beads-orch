@@ -309,6 +309,7 @@ def work_run(cfg, monkeypatch, tmp_path):
         "set_status": lambda *a: None,
         "route_questions": lambda *a: False,
         "handle_unavailable": lambda *a, **k: True,  # ends process_work right after the run
+        "_save_progress": lambda *a: None,  # would run git in the worktree
         "all_dbs": lambda: ["r"],
         "_change_epic": lambda *a: "",
         "_issue_snapshot": lambda *a: set(),

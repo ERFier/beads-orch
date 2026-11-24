@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 LINUX = sys.platform.startswith("linux")
 WRITES = {"update", "reopen", "close", "label", "create", "delete", "comment"}
 BD_HELPER = "import subprocess\ndef bd(*a): subprocess.run(['bd', *a], check=True)\n"
@@ -39,8 +41,10 @@ def _ticket(ws, tmp_path, body, *, role="impl-simple", first="implementer", name
         "task",
         "-l",
         f"role:{role}",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

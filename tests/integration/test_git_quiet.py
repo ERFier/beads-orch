@@ -5,7 +5,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import _quiet_git_environ, git
+
+pytestmark = pytest.mark.component("git")
 
 
 def test_commits_leave_no_maintenance_lock_or_gc_pid(tmp_path: Path):

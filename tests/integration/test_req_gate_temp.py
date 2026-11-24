@@ -17,6 +17,8 @@ from beads_orch.app import gate as gates
 from beads_orch.platform.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
+pytestmark = pytest.mark.component("gate")
+
 
 @pytest.fixture
 def repo(tmp_path):

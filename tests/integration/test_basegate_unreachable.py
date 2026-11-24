@@ -13,6 +13,8 @@ from beads_orch.store.state import load_state
 from tests.integration.test_basegate import bg, count, refs, standalone_merges
 from tests.integration.test_gate_scope import env, g, ran
 
+pytestmark = pytest.mark.component("change")
+
 __all__ = ["bg", "env"]  # the fixtures, imported by name
 
 

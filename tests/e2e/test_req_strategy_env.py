@@ -9,6 +9,8 @@ import uuid
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 # Records argv and a few env values of every agent run, then becomes the fake agent.
 RECORDER = """
 import json, os, sys
@@ -67,10 +69,11 @@ def _runs(out):
     return [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
 
 
-def _ticket(ws, desc="TEST: true"):
+def _ticket(ws, test="true"):
     return ws.bd(
-        "csaf-toolkit", "create", "T", "-t", "task", "-l", "role:impl-simple", "-d", desc, "-p", "1"
-    )["id"]
+        "csaf-toolkit", "create", "T", "-t", "task", "-l", "role:impl-simple",
+        "--metadata", json.dumps({"test": test}), "-p", "1",
+    )["id"]  # fmt: skip
 
 
 def _drive(ws, rounds=6):
@@ -86,7 +89,7 @@ def test_req74_a_three_distinct_session_ids(workspace, tmp_path):
     out = _setup(ws, tmp_path, "claude-code")
     flag = tmp_path / "flag"
     # first gate run is red, the second green: two work runs of one ticket, then its review
-    tid = _ticket(ws, f"TEST: test -f {flag} || {{ touch {flag}; false; }}")
+    tid = _ticket(ws, f"test -f {flag} || {{ touch {flag}; false; }}")
     _drive(ws)
     runs = _runs(out)
     assert len(runs) >= 3, runs

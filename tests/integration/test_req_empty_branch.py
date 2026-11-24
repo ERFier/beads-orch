@@ -14,6 +14,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import BRANCH, REPO, _configure, _git, _plan, _titled
 
+pytestmark = pytest.mark.component("git")
+
 HOOKS = """
 import json
 from pathlib import Path
@@ -100,8 +102,10 @@ def _noop(ws, title="Do nothing", role="impl-simple", test="true"):
         "task",
         "-l",
         f"role:{role}",
+        "--metadata",
+        json.dumps({"test": test}),
         "-d",
-        f"TEST: {test}\nFAKE_NO_CHANGE",
+        "FAKE_NO_CHANGE",
         "-p",
         "1",
     )["id"]

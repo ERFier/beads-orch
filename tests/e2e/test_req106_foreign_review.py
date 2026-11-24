@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+
+import pytest
 
 from tests.e2e.test_flow import _state_ticket
 from tests.e2e.test_flow_change_integration import REPO, _rev
 from tests.e2e.test_req106_foreign_merge import _steal_hook
 from tests.e2e.test_req_base_sync import _branch
+
+pytestmark = pytest.mark.component("git")
 
 
 def _holds(ws):
@@ -30,8 +35,10 @@ def _gate_ticket(ws, marker, hook=""):
         "feature",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": f"touch gate-marker; echo run >> {marker}"}),
         "-d",
-        f"TEST: touch gate-marker; echo run >> {marker}\n{hook}",
+        hook,
         "-p",
         "1",
     )["id"]

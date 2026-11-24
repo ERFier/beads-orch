@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+
+import pytest
 
 from tests.e2e.test_flow import _state_ticket
 from tests.e2e.test_flow_change_integration import (
@@ -22,6 +25,8 @@ from tests.e2e.test_flow_change_integration import (
 )
 from tests.e2e.test_req_base_sync import _branch, _git, _hook
 
+pytestmark = pytest.mark.component("git")
+
 
 def _gate_ticket(ws, marker, hook=""):
     """A ticket whose gate records every run in `marker`."""
@@ -33,8 +38,10 @@ def _gate_ticket(ws, marker, hook=""):
         "docs",
         "-l",
         "role:arch",
+        "--metadata",
+        json.dumps({"test": f"touch gate-marker; echo run >> {marker}"}),
         "-d",
-        f"TEST: touch gate-marker; echo run >> {marker}\n{hook}",
+        hook,
         "-p",
         "1",
     )["id"]
@@ -167,7 +174,7 @@ def test_req106_replanned_ticket_with_its_own_mini_change_branch_merges(workspac
     ws = workspace()
     _configure(ws)
     bug = ws.bd(REPO, "create", "Broken thing", "-t", "bug", "-l", "role:impl-simple")["id"]
-    ws.bd(REPO, "update", bug, "-d", f"TEST: test -f fake-change-{bug}.1.txt")
+    ws.bd(REPO, "update", bug, "--set-metadata", f"test=test -f fake-change-{bug}.1.txt")
     branch = f"fix/replan-{bug}"
     for _ in range(40):
         ws.orch("run", "--once")

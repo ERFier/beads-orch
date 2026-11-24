@@ -7,6 +7,8 @@ import pytest
 from beads_orch.adapters import agents as adapters_agents
 from beads_orch.app import agents
 
+pytestmark = pytest.mark.component("runner")
+
 # --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
 
 

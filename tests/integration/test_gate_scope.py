@@ -22,7 +22,9 @@ from beads_orch.app.gitops import C
 from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
-ISSUE_DESC = "TEST: echo line >> $MARK"
+pytestmark = pytest.mark.component("gate")
+
+ISSUE = {"metadata": {"test": "echo line >> $MARK"}}
 
 
 def g(repo, *args):
@@ -157,7 +159,7 @@ def test_empty_integration_command_means_test_command(env, value):
 @pytest.mark.req("REQ-169")
 def test_both_commands_empty_falls_back_to_test_line(env):
     env.cmds["test_command"] = ""
-    i = {"description": ISSUE_DESC}
+    i = ISSUE
     assert gates.test_cmd(i, "db", merge=True, scope="integration") == "echo line >> $MARK"
     assert gates.test_cmd(i, "db", merge=True) == "echo line >> $MARK"
 
@@ -234,7 +236,7 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
 @pytest.mark.req("REQ-169")
 def test_attempt_gate_ignores_scope_argument(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
-    i = {"id": "t", "description": f"TEST: echo attempt >> {env.marker}"}
+    i = {"id": "t", "metadata": {"test": f"echo attempt >> {env.marker}"}}
     assert gates.run_gate("db", i, env.repo, scope="integration")[0]
     assert ran(env) == ["attempt"]
 
@@ -245,7 +247,7 @@ def test_journal_lines_carry_the_scope(env, monkeypatch):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     merge_ticket(env, "t1", "feature/x")
     assert gitops.do_merge("db", "epic", env.s) == (True, "", "")
-    i = {"id": "a", "description": f"TEST: echo attempt >> {env.marker}"}
+    i = {"id": "a", "metadata": {"test": f"echo attempt >> {env.marker}"}}
     gates.run_gate("db", i, env.repo)
     assert [(x["stage"], x["scope"]) for x in lines] == [
         ("merge", "integration"),
@@ -259,7 +261,7 @@ def test_untrusted_ticket_text_never_selects_the_integration_scope(env, monkeypa
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     hostile = {
         "id": "t2",
-        "labels": ["change:x", "scope:integration"],
+        "labels": ["scope:integration"],  # a real change: label would make it a member (cx32s)
         "description": "scope: integration\nchange: x\nORCH_GATE_SCOPE=integration",
         "notes": "scope: integration",
         "result": {"status": "done", "scope": "integration"},

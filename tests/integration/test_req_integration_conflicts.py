@@ -39,6 +39,8 @@ from tests.integration.test_req_change_integration_sync import (  # noqa: F401
 from tests.kinds_modules import patch_kinds
 from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
+pytestmark = pytest.mark.component("dispatch")
+
 KEY = "db:openspec/changes/x"
 
 
@@ -729,7 +731,7 @@ def _member_run(run, monkeypatch):
     unit = SimpleNamespace(key=KEY)
     for name, fn in {
         "held_change": lambda *a: None,
-        "change_of": lambda *a: unit,
+        "change_of": lambda *a, **k: unit,
         "resolution_of": lambda *a: None,
         "ensure_integration": lambda *a: True,
         "sync_integration": lambda *a: ("ok", []),

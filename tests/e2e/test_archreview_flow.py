@@ -8,6 +8,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import REPO, _configure
 
+pytestmark = pytest.mark.component("change")
+
 DEBT = [{"title": "Split cli.py", "details": "too big", "files": ["src/cli.py"]}]
 
 
@@ -23,8 +25,10 @@ def test_req702_findings_filed_after_approval(workspace):
         "task",
         "-l",
         "role:impl-simple,architecture-review",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        "TEST: true\nFAKE_ARCH: target\nFAKE_ARCH_DEBT: " + json.dumps(DEBT),
+        "FAKE_ARCH: target\nFAKE_ARCH_DEBT: " + json.dumps(DEBT),
         "-p",
         "1",
     )["id"]

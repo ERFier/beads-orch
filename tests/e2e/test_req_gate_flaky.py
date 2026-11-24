@@ -18,6 +18,8 @@ from datetime import date
 
 import pytest
 
+pytestmark = pytest.mark.component("gate")
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 DB = "csaf-toolkit"
@@ -75,8 +77,8 @@ def _docs_ticket(ws, test_line):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test_line}",
+        "--metadata",
+        json.dumps({"test": test_line}),
         "-p",
         "1",
     )["id"]

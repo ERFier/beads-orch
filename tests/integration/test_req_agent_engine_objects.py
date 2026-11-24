@@ -15,6 +15,8 @@ from beads_orch.platform.config import Config
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_agent_wrapper import SRC
 
+pytestmark = pytest.mark.component("runner")
+
 
 class Run:
     def __init__(self, ws, tmp_path, monkeypatch, table='[containers]\nengine = "podman"\n'):
@@ -51,8 +53,10 @@ class Run:
             "task",
             "-l",
             "role:impl-simple",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-d",
-            f"TEST: true\n{marker}",
+            f"{marker}",
             "-p",
             "1",
         )["id"]
@@ -262,8 +266,10 @@ def _hook_ticket(run, tmp_path, body, test="true"):
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": test}),
         "-d",
-        f"TEST: {test}\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

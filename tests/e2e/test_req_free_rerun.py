@@ -17,6 +17,8 @@ import pytest
 from beads_orch.adapters import agents as adapters_agents
 from beads_orch.app import agents
 
+pytestmark = pytest.mark.component("change")
+
 LINUX = sys.platform.startswith("linux")
 LIMIT = "You've hit your session limit \u00b7 resets 3pm (Europe/Berlin)"
 NETWORK = "API Error: Unable to connect to API (ConnectionRefused)"
@@ -51,8 +53,10 @@ def _setup(workspace, tmp_path, agent="claude-code", *, plugin=None, body="", ti
 
 def _ticket(ws, hook, extra="", role="impl-simple"):
     return ws.bd(
-        "csaf-toolkit", "create", "Rerun", "-t", "task", "-l", f"role:{role}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1",
+        "csaf-toolkit", "create", "Rerun", "-t", "task", "-l", f"role:{role}", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}\n{extra}", "-p", "1",
     )["id"]  # fmt: skip
 
 

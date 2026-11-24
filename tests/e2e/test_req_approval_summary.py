@@ -40,6 +40,8 @@ from tests.e2e.test_flow_change_integration import (
     _state,
 )
 
+pytestmark = pytest.mark.component("tracker")
+
 NOTE = "\n[cut by orch at 4000 characters]"
 PREFIX = "Review summary (agent-written, not used for the approval decision):"
 QUOTA = "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)"
@@ -820,7 +822,7 @@ def test_req133_d_a_raising_run_is_a_failed_summary_and_the_next_ticket_is_dispa
     _room_for_new_work(c.ws)
     nxt = c.ws.bd(
         REPO, "create", "Update changelog", "-t", "task", "-l", "role:impl-simple",
-        "-d", "TEST: true", "-p", "4",
+        "--metadata", '{"test": "true"}', "-p", "4",
     )["id"]  # fmt: skip
     out = c.passes(8)
     assert f"{c.tid}: summary failed: run raised RuntimeError" in out

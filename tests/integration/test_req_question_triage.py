@@ -8,6 +8,8 @@ import pytest
 
 from tests.integration.test_agentcli import run_agentcli
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 SPY = """
 import json
@@ -43,7 +45,9 @@ def sent(ws):
 
 
 def ticket(ws, role="impl-simple"):
-    return ws.bd(DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "-d", "TEST: true")["id"]
+    return ws.bd(
+        DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "--metadata", '{"test": "true"}'
+    )["id"]
 
 
 def ask(ws, tid, question="May this ticket also change tests/affected.py?", who="human"):

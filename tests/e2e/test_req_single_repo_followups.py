@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+pytestmark = pytest.mark.component("ops")
+
 THREATS = {"new_threats": [{"threat": "x", "system": True}, {"threat": "y"}]}
 MITIGATIONS = (
     b'{"status": "done", "summary": "s", "new_mitigations": [{"id": "REQ-1", "measure": "m"}]}'
@@ -38,8 +42,10 @@ def test_req57_b_single_repo_mitigations_planned_with_plan_role(workspace, tmp_p
         "task",
         "-l",
         "role:security-arch",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

@@ -17,7 +17,7 @@ from beads_orch.platform.config import C
 from beads_orch.ports.tracker import Issue, Tracker
 from tests.fakes.tracker import MemoryTracker
 
-pytestmark = pytest.mark.contract("tracker")
+pytestmark = [pytest.mark.contract("tracker"), pytest.mark.component("tracker")]
 
 
 @pytest.fixture(params=["beads", "memory"])

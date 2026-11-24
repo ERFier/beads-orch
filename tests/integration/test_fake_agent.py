@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 FAKE = str(Path(__file__).parents[1] / "fakes" / "agent")
 
 
@@ -543,7 +545,7 @@ def test_planner_hands_test_commands_except_for_the_fallback_ticket(tmp_path):
     assert r.returncode == 0, r.stderr
     got = json.loads(result.read_text(encoding="utf-8"))
     fallback, tested = got["created"]
-    assert got["test_commands"] == {tested: "true"}
+    assert got["test_commands"] == {fallback: "test -f delete.py", tested: "test -d ."}
 
     def description(ticket: str) -> str:
         out = subprocess.run(
@@ -552,7 +554,7 @@ def test_planner_hands_test_commands_except_for_the_fallback_ticket(tmp_path):
         shown = json.loads(out)
         return str((shown[0] if isinstance(shown, list) else shown)["description"])
 
-    assert "TEST: test -f delete.py" in description(fallback)
+    assert "TEST: false" in description(fallback)  # a line that must be ignored
     assert "TEST:" not in description(tested)
 
 

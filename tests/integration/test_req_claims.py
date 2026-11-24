@@ -12,6 +12,8 @@ from beads_orch.app.kinds import delegate, work
 from beads_orch.platform.config import C
 from beads_orch.store import state
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 HOOK = """import json, os, subprocess
 out = subprocess.run(['bd', 'show', os.environ['ORCH_TICKET'], '--json'],
@@ -36,8 +38,10 @@ def _ticket(ws, tmp_path, name="claims"):
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

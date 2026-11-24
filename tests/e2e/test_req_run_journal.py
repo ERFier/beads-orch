@@ -12,6 +12,8 @@ import pytest
 from beads_orch.platform import journal
 from tests.e2e.test_flow import _state_ticket
 
+pytestmark = pytest.mark.component("telemetry")
+
 DB = "csaf-toolkit"
 
 # Prints the markers on stdout and stderr, writes a result whose status is not a plain word.
@@ -81,10 +83,11 @@ def _journal_lines(ws):
     return journal.read(ws.sys / ".orchestra" / journal.FILE_NAME)
 
 
-def _ticket(ws, desc="TEST: true", title="Hand-written result", role="impl-simple"):
-    return ws.bd(DB, "create", title, "-t", "task", "-l", f"role:{role}", "-d", desc, "-p", "1")[
-        "id"
-    ]
+def _ticket(ws, desc="", title="Hand-written result", role="impl-simple"):
+    return ws.bd(
+        DB, "create", title, "-t", "task", "-l", f"role:{role}", "--metadata",
+        '{"test": "true"}', "-d", desc or title, "-p", "1",
+    )["id"]  # fmt: skip
 
 
 def _hook_file(tmp_path, body):
@@ -141,7 +144,7 @@ def test_req111_c_no_prompt_output_result_or_environment_value_is_journaled(
     pmark, env_mark = f"PROMPT-MARK-{uuid.uuid4()}", "ENV-MARK"
     monkeypatch.setenv("ORCH_TEST_SECRET", env_mark)
     hook = _hook_file(tmp_path, MARK_HOOK)
-    tid = _ticket(ws, f"TEST: true\nFAKE_HOOK: {hook}\n{pmark}")
+    tid = _ticket(ws, f"FAKE_HOOK: {hook}\n{pmark}")
     out = ws.orch("run", "--once")
     # the prompt really carried the marker and the run really printed (so the check below can fail)
     assert tid in out
@@ -169,7 +172,7 @@ def test_req532_work_run_line_carries_the_prompt_size(workspace, tmp_path, monke
     ws = workspace()
     pmark, env_mark = f"PROMPT-MARK-{uuid.uuid4()}", "ENV-MARK"
     monkeypatch.setenv("ORCH_TEST_SECRET", env_mark)
-    tid = _ticket(ws, f"TEST: true\n{pmark}")
+    tid = _ticket(ws, pmark)
     ws.orch("run", "--once")
     agent = [x for x in _journal_lines(ws) if x["type"] == "agent" and x["ticket"] == tid]
     assert agent

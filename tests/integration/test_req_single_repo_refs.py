@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+
 from beads_orch.adapters.git import ops
 from beads_orch.platform.config import C
 from tests.e2e.test_req_single_repo_refs import _load
+
+pytestmark = pytest.mark.component("ops")
 
 
 def test_req62_b_single_repo_reference_all_snapshots_only_app(workspace):

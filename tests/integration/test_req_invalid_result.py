@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 
 def _hook(tmp_path, body: str):
     """A FAKE_HOOK whose Python `body` builds `data` (bytes); it is written as the result file.
@@ -31,8 +33,10 @@ def _run(ws, hook) -> tuple[str, str, list[str]]:
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

@@ -19,7 +19,7 @@ from beads_orch.platform.config import C
 from beads_orch.ports.gate_runner import GateOutcome, GateRequest
 from tests.fakes.gate import ScriptedGate
 
-pytestmark = pytest.mark.contract("gate")
+pytestmark = [pytest.mark.contract("gate"), pytest.mark.component("gate")]
 
 # case -> (test command, gate_setup, outcome the gate reports)
 CASES = {
@@ -57,7 +57,7 @@ def _ticket_gate(monkeypatch, checkout: Path, command: str, setup: str) -> gates
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "tmp_root", None, raising=False)
-    issue = {"id": "t-1", "description": f"TEST: {command}"}
+    issue = {"id": "t-1", "metadata": {"test": command}}
     state = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
     return gates.TicketGate(state, "db", "t-1", issue, "main")
 
@@ -117,23 +117,22 @@ def test_req695_fake_starts_no_process(monkeypatch, checkout):
 
 
 @pytest.mark.req("REQ-693")
-def test_req693_gate_command_first_test_line_wins():
-    """A second TEST:-like line after the first never replaces it (ADR-0082)."""
-    item = {"id": "t-1", "description": "Intro\ntest: first one\nTEST: second\n  Test: third"}
-    assert gates.gate_command(item) == ("first one", "description")
-    assert gates.test_line(item) == "first one"
+def test_req693_gate_command_from_metadata_test():
+    """The gate command is the string value of metadata `test`, stripped (ADR-0181)."""
+    item = {"id": "t-1", "metadata": {"test": " `first one` "}, "description": "Intro"}
+    assert gates.gate_command(item) == ("first one", "field")
 
 
 @pytest.mark.req("REQ-693")
 @pytest.mark.parametrize("value", [1, None, ["true"], {"a": 1}, True])
 def test_req693_non_string_metadata_test_ignored(value, monkeypatch):
-    """A non-string `metadata.test` is ignored and logged once per ticket; the TEST: line is used."""
+    """A non-string `metadata.test` is ignored and logged once per ticket."""
     lines: list[str] = []
     monkeypatch.setattr(gates, "log", lines.append)
     monkeypatch.setattr(gates, "_NON_STRING_TEST_LOGGED", set())
-    item = {"id": "t-9", "metadata": {"test": value}, "description": "TEST: a\nTEST: b"}
+    item = {"id": "t-9", "metadata": {"test": value}, "description": "plain text"}
     for _ in range(3):
-        assert gates.gate_command(item) == ("a", "description")
+        assert gates.gate_command(item) is None
     assert lines == ["t-9: metadata test is not a string, ignored"]
 
 

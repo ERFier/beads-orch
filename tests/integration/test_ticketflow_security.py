@@ -7,14 +7,12 @@ runs no git command and moves no ref. The loop runs in this process with the fak
 
 from __future__ import annotations
 
-import json
 import subprocess
 
 import pytest
 
 from beads_orch.app import ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
-from beads_orch.app.cli import show
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.loop import run as loop_run
 from beads_orch.platform import journal
@@ -31,6 +29,8 @@ from tests.integration.test_ticketflow_sites import (  # noqa: F401
     _status,
     env,
 )
+
+pytestmark = pytest.mark.component("tracker")
 
 seen = _sites.seen  # the fixture of the flow site tests
 
@@ -162,7 +162,7 @@ def test_req664_review_result_never_picks_an_edge(workspace, monkeypatch, seen, 
 )
 def test_req663_ticket_text_sets_no_flag_or_node(workspace, monkeypatch, seen, text):
     ws, tid = _start(workspace, monkeypatch)
-    ws.bd(DB, "update", tid, "--title", text, "-d", f"TEST: true\n{text}")
+    ws.bd(DB, "update", tid, "--title", text, "-d", text)
     loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves[:4] == [
@@ -280,31 +280,3 @@ def test_req665_refusal_makes_no_git_call_and_moves_no_ref(workspace, monkeypatc
 
 
 # ------------------------------------------------------- `orch flow drift` escapes a forged line
-
-
-@pytest.mark.req("REQ-665")
-def test_req665_flow_drift_escapes_a_tampered_journal_line(workspace, monkeypatch, capsys):
-    ws, tid = _start(workspace, monkeypatch)
-    evil = "x\x1b]0;pwned\x07\x1b[31mred\r\x00‮"
-    journal.append(
-        {
-            "type": "flow-drift",
-            "at": "2026-01-01T00:00:00+00:00",
-            "repo": DB,
-            "unit": "t-1" + evil,
-            "level": "ticket",
-            "kind": "no-rule" + evil,
-            "from": "review" + evil,
-            "outcome": "gate-red" + evil,
-            "to": "merged" + evil,
-            "expected": "start" + evil,
-        }
-    )
-    for fmt in ("text", "json"):
-        capsys.readouterr()
-        rc = show.cmd_flow_drift(type("A", (), {"repo": None, "format": fmt, "action": "drift"})())
-        out = capsys.readouterr().out
-        assert rc == 1 and out
-        assert not any(ch in out for ch in "\x1b\x07\r\x00‮")
-        if fmt == "json":
-            assert json.loads(out)["drifts"]

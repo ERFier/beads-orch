@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,8 @@ from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow_change_integration import REPO, _state
 from tests.e2e.test_openspec import TASKS, add_change
 from tests.fakes.vcs import merge_into as _vcs_merge_into
+
+pytestmark = pytest.mark.component("change")
 
 DB = "db"
 EPIC = "db-1"
@@ -63,6 +66,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("beads_orch.app.gitops.git", rec)
     humans: list[tuple[str, str]] = []
     monkeypatch.setattr(gitops, "save_state", lambda s: None)
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})  # no real bd for a hold
+    monkeypatch.setattr(
+        gitops, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: humans.append((tid, why)))
     return repo, calls, humans
 

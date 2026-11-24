@@ -20,6 +20,8 @@ from beads_orch.store.changes import changes as change_repo
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_gitops import patch_vcs
 
+pytestmark = pytest.mark.component("git")
+
 
 def g(repo: Path, *args: str) -> str:
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

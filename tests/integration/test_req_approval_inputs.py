@@ -16,6 +16,8 @@ from beads_orch.core.approval import FileStat, InputsError
 from beads_orch.platform import util
 from beads_orch.platform.config import C, key
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 FIXED_OPTIONS = {"--verify", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
 

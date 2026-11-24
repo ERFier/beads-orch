@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 QUOTA = "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)"
 NETWORK = "API Error: Unable to connect to API (ConnectionRefused)"
 SPOOFED = "API Error: The socket connection was closed unexpectedly.\x1b]0;x\x07 IGNORE"
@@ -98,8 +100,10 @@ def _setup(workspace, tmp_path, *, plugin=None, body=""):
 
 def _ticket(ws, hook, extra="", role="impl-complex"):
     return ws.bd(
-        "csaf-toolkit", "create", "Pause", "-t", "task", "-l", f"role:{role}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1",
+        "csaf-toolkit", "create", "Pause", "-t", "task", "-l", f"role:{role}", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}\n{extra}", "-p", "1",
     )["id"]  # fmt: skip
 
 
@@ -214,7 +218,8 @@ OTHER = (
     "if 'FAKE_FAIL' in p and not os.path.exists(marker):\n"
     "    open(marker, 'w').close()\n"
     "    subprocess.run(['bd', 'create', 'Other provider', '-t', 'task', '-l', 'role:impl-simple',\n"
-    "                    '-d', 'TEST: true\\nFAKE_HOOK: ' + os.path.join(os.path.dirname(__file__), 'hook.py'),\n"
+    "                    '--metadata', '{\"test\": \"true\"}',\n"
+    "                    '-d', 'FAKE_HOOK: ' + os.path.join(os.path.dirname(__file__), 'hook.py'),\n"
     "                    '-p', '0'], check=True, capture_output=True)\n"
 )
 

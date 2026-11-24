@@ -17,6 +17,8 @@ from tests.integration.test_change_merge import env  # noqa: F401  (fixture)
 from tests.integration.test_gate_debt import DB, fill
 from tests.integration.test_test_budget import budget, merge  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.component("change")
+
 AT = "2026-11-09T10:00:00Z"
 COMMIT = "e1ada9c2" + "0" * 32
 

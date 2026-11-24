@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 
+import pytest
+
 from beads_orch.platform.config import C
+
+pytestmark = pytest.mark.component("review-requests")
 
 RR = '\n[repos.csaf-toolkit.review_requests]\nprovider = "{provider}"\nproject = "acme/app"\n{token}\n'
 TOKEN_LINE = 'token = { secret = "gh", env = "GH_TOKEN" }'  # noqa: S105
@@ -44,8 +49,8 @@ def test_req462_gate_command_reads_the_environment(workspace, tmp_path):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        f"TEST: env > {gate}",
+        "--metadata",
+        json.dumps({"test": f"env > {gate}"}),
         "-p",
         "1",
     )

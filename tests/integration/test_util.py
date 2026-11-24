@@ -13,6 +13,8 @@ import pytest
 from beads_orch.platform import util
 from tests.conftest import PROC_DEADLINE
 
+pytestmark = pytest.mark.component("foundation")
+
 # ---------------------------------------------------------------------------
 # resolve() — bare name present on PATH
 # ---------------------------------------------------------------------------

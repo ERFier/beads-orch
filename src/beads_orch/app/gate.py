@@ -18,6 +18,7 @@ from ..adapters.beads.bd import flaky_note, issue
 from ..adapters.gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
 from ..adapters.notify import event as notify_event
 from ..adapters.notify import ticket_text
+from ..core.admission import is_rule_work
 from ..platform import hooks, journal
 from ..platform.config import GATE_STAGES, C, base_of, key
 from ..platform.hooks import emit
@@ -28,23 +29,14 @@ from ..services.gate import GatePlan
 from ..store.tickets import _thaw
 from ..store.tickets import tickets as ticket_repo
 
-
-def _test_line_entry(i: dict) -> str | None:
-    """Find the first TEST: line, distinguishing an empty value from no line."""
-    for line in (i.get("description") or "").splitlines():
-        if line.strip().upper().startswith("TEST:"):
-            return line
-    return None
-
-
 _NON_STRING_TEST_LOGGED: set[str] = set()
 
 
 def gate_command(i: dict) -> tuple[str, str] | None:
-    """The ticket's gate command and its source: `metadata.test` first, else the TEST: line.
+    """The ticket's gate command: the string `metadata.test`, stripped (ADR-0181 Decision 1).
 
-    Returns (command, "field" | "description"), or None when neither exists (ADR-0082). A
-    `test` value that is not a string is ignored and logged once per ticket and process.
+    Returns (command, "field"), or None when the key is missing or not a string. The
+    description is never read. A non-string `test` is logged once per ticket and process.
     """
     metadata = i.get("metadata")
     value = metadata.get("test") if isinstance(metadata, dict) else None
@@ -55,16 +47,7 @@ def gate_command(i: dict) -> tuple[str, str] | None:
         if tid not in _NON_STRING_TEST_LOGGED:
             _NON_STRING_TEST_LOGGED.add(tid)
             log(f"{tid}: metadata test is not a string, ignored")
-    line = _test_line_entry(i)
-    if line is None:
-        return None
-    return line.split(":", 1)[1].strip().strip("`"), "description"
-
-
-def test_line(i: dict) -> str:
-    """The ticket's gate command, without consulting configured commands."""
-    found = gate_command(i)
-    return found[0] if found is not None else ""
+    return None
 
 
 def gate_row(db: str, i: dict) -> dict:
@@ -92,11 +75,11 @@ def test_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> s
 
 
 def selected_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> str:
-    """Merge: the scope's command, else test_command, else the TEST: line.
+    """Merge: the scope's command, else test_command, else the ticket's gate command.
 
     The scope's command is `integration_test_command` for scope "integration" and
     `standalone_test_command` for scope "standalone" when it is a non-blank string.
-    Attempt: TEST: line, attempt_test_command, test_command; `scope` is ignored when merge
+    Attempt: gate command, attempt_test_command, test_command; `scope` is ignored when merge
     is False.
     """
     if merge:
@@ -234,7 +217,9 @@ def journal_run(
     rules: Sequence[str] | None = None,
 ) -> None:
     """Journal one gate run: the one rule for every gate, a rerun is stage "rerun" with
-    `rerun_of` the stage it reruns."""
+    `rerun_of` the stage it reruns. Only a rule key is journalled as `admission`; a full gate
+    keeps its historic line."""
+    adm = run.admission if run.admission and is_rule_work(run.admission[0]) else None
     journal_gate(
         ticket=ticket,
         repo=db,
@@ -261,6 +246,10 @@ def journal_run(
         hang=run.hang,
         idle_max_s=run.idle_max_s,
         flaky_tests=run.flaky_tests,
+        admission=adm[0] if adm else None,
+        est_mem_mb=adm[1] if adm else None,
+        est_cores=adm[2] if adm else None,
+        est_source=adm[3] if adm else None,
     )
 
 
@@ -300,6 +289,10 @@ def run_gate(
     selected, check, cmd, rule_stage = plan.selected, plan.check, plan.cmd, plan.stage
     paths, by_rules, rule_names, rule_note = plan.paths, plan.by_rules, plan.names, plan.note
     track = st is not None and not merge
+    tables = {r.get("name"): r for r in C.repos[db].get("gate_rules") or [] if isinstance(r, dict)}
+    declared_light = bool(rule_names) and all(
+        tables.get(n, {}).get("light") is True for n in rule_names or ()
+    )
     plain = gate_adapter.stage_backends(db, rule_stage) == ["shell"]
     remote = any(
         issubclass(cls, RemoteBackend)
@@ -395,6 +388,8 @@ def run_gate(
                 changed=stage_changed(),
                 tree=tree or "",
                 info=info,
+                rules=rule_names,
+                light=declared_light,
             )
         finally:
             gate_adapter.remove_gate_files(files)

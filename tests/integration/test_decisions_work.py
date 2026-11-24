@@ -9,6 +9,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _titled
 
+pytestmark = pytest.mark.component("tracker")
+
 PATCH = (
     "import json,os,sys;p=os.environ['ORCH_RESULT_FILE'];r=json.load(open(p));"
     "r['decision']=json.load(open(sys.argv[1]));json.dump(r,open(p,'w'))"
@@ -31,9 +33,20 @@ def _setup(workspace, field, *, no_change=False):
     )
     path.write_text(text, encoding="utf-8")
     _git(ws, "commit", "-qam", "Wrap", repo="sys")
-    desc = "TEST: true" + ("\nFAKE_NO_CHANGE" if no_change else "")
+    desc = ["-d", "FAKE_NO_CHANGE"] if no_change else []
     tid = ws.bd(
-        REPO, "create", "Do nothing", "-t", "task", "-l", "role:impl-simple", "-d", desc, "-p", "1"
+        REPO,
+        "create",
+        "Do nothing",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        *desc,
+        "--metadata",
+        '{"test": "true"}',
+        "-p",
+        "1",
     )["id"]
     ws.orch("run", "--once", "--max", "1")
     return ws, tid

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.e2e.test_flow_change_integration import (
     KEY,
     REPO,
@@ -14,6 +16,8 @@ from tests.e2e.test_flow_change_integration import (
     _rev,
     _state,
 )
+
+pytestmark = pytest.mark.component("tracker")
 
 NOTIFY_PLUGIN = """
 import json
@@ -46,7 +50,9 @@ def _ws(workspace, tmp_path, approval='"policy"', table="", integration=False, r
 
 
 def _ticket(ws, title, labels="role:impl-simple"):
-    return ws.bd(REPO, "create", title, "-t", "task", "-l", labels, "-d", "TEST: true")["id"]
+    return ws.bd(
+        REPO, "create", title, "-t", "task", "-l", labels, "--metadata", '{"test": "true"}'
+    )["id"]
 
 
 def _passes(ws, n=3):

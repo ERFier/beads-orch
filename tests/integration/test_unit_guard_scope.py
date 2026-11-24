@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from tests.unit.conftest import _refuse
+
+pytestmark = pytest.mark.component("foundation")
 
 
 def test_processes_start_outside_the_unit_tier():

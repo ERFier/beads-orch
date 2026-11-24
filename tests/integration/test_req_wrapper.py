@@ -14,6 +14,8 @@ import pytest
 import beads_orch
 from beads_orch.adapters.agents import agent_wrapper_files
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = Path(beads_orch.__file__).parent.parent
 WINDOWS = os.name == "nt"
 NAME = "orch-agent.cmd" if WINDOWS else "orch-agent"
@@ -34,9 +36,19 @@ def _run(ws, python=None, src=SRC):
     )
 
 
-def _ticket(ws, desc="TEST: true"):
+def _ticket(ws, test="true"):
     return ws.bd(
-        "csaf-toolkit", "create", "T", "-t", "task", "-l", "role:impl-simple", "-d", desc, "-p", "1"
+        "csaf-toolkit",
+        "create",
+        "T",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": test}),
+        "-p",
+        "1",
     )["id"]
 
 
@@ -173,8 +185,8 @@ def test_req15_e_agent_env_has_no_pythonpath(workspace, tmp_path):
         "task",
         "-l",
         "role:dumper",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )

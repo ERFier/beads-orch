@@ -10,6 +10,8 @@ import pytest
 
 from tests.unit.test_req_install_check import HOOK, PLUGIN
 
+pytestmark = pytest.mark.component("foundation")
+
 # ---------------------------------------------------------------- (a) unit
 
 
@@ -62,8 +64,10 @@ def _setup(workspace, monkeypatch, tmp_path, mode):
             "task",
             "-l",
             "role:impl-simple",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-d",
-            f"TEST: true\nFAKE_HOOK: {hook}",
+            f"FAKE_HOOK: {hook}",
             "-p",
             prio,
         )["id"]

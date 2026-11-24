@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.integration.test_req_result_file import NAME, PLAN_HOOK, _plan_ticket
+
+pytestmark = pytest.mark.component("runner")
 
 
 def test_req77_c_plan_run_from_a_nested_repo_is_processed_as_done(workspace, tmp_path):
@@ -35,8 +39,10 @@ def test_req77_e_orch_reads_only_the_path_it_computed(workspace, tmp_path):
         encoding="utf-8",
     )
     tid = ws.bd(
-        "csaf-toolkit", "create", "Redirect", "-t", "task", "-l", "role:impl-simple", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n", "-p", "1",
+        "csaf-toolkit", "create", "Redirect", "-t", "task", "-l", "role:impl-simple", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}\n", "-p", "1",
     )["id"]  # fmt: skip
     out = ws.orch("run", "--max", "1")
     assert json.loads((other / NAME).read_bytes()) == {"status": "done"}  # written, never read

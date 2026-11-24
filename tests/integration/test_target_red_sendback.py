@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -11,6 +12,8 @@ from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gitops
 from beads_orch.platform import config as config_module
 from tests.e2e.test_flow import _state_ticket
+
+pytestmark = pytest.mark.component("change")
 
 ITEM = {"id": "t-1", "description": "Files: own.txt"}
 
@@ -55,7 +58,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s, held=False: None)
     monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo
 
@@ -111,8 +114,10 @@ def _target_red_ticket(ws):
         "docs",
         "-l",
         "role:arch",
+        "--metadata",
+        json.dumps({"test": "touch attempt-gate-ran"}),
         "-d",
-        "TEST: touch attempt-gate-ran\nFiles: README.md",
+        "Files: README.md",
         "-p",
         "1",
     )["id"]

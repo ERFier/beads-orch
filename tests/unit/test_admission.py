@@ -346,3 +346,17 @@ def test_stage_3_ticket_is_held_while_gate_waits_count_and_admitted_after(monkey
     # an expedited ticket keeps its exemption
     mark = [{"db": "app", "kind": "ticket", "id": "s3", "since": "t"}]
     assert ids(app_dispatch.order([s3], {}, [], mark, lambda: 0, lambda: 2)) == ["s3"]
+
+
+def test_admission_rule_gate_release_hold_and_swap_name_estimate_source():
+    from beads_orch.core.admission import RULE_MARK
+
+    work = f"merge{RULE_MARK}docs"
+    gate = need(gate=True, mem=256.0, cores=0.5, work=work, source="declared-light")
+    note = " (rule gate estimate 256 MB, 0.5 cores, declared-light)"
+    limits = ResourceLimits(max_gates=4)
+    why = M.resource(gate, [], limits, READ, False, release_waits=True)
+    assert why == f"{RELEASE_HOLD}{note}"
+    limits = ResourceLimits(memory_reserve_mb=500)
+    why = M.resource(gate, [need()], limits, READ, True)
+    assert why == f"swap use growing{note}"

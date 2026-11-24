@@ -22,6 +22,8 @@ from tests.e2e.test_flow import (
     _wait_state_exists,
 )
 
+pytestmark = pytest.mark.component("runner")
+
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
 
 # tests/unit/test_config.py runs every session flag form through the loader; a bare flag and an
@@ -100,10 +102,10 @@ def _bd_writes(log):
 
 
 def _ticket(ws, hook=None):
-    desc = "TEST: true" + (f"\nFAKE_HOOK: {hook}" if hook else "")
+    desc = f"FAKE_HOOK: {hook}" if hook else "Update readme"
     return ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", desc, "-p", "1",
+        "--metadata", '{"test": "true"}', "-d", desc, "-p", "1",
     )["id"]  # fmt: skip
 
 

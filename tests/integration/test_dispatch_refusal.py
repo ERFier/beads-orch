@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
-from beads_orch.app.cli import main
+import pytest
+
 from beads_orch.app.loop import run
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
+
+pytestmark = pytest.mark.component("dispatch")
 
 DB = "csaf-toolkit"
 
@@ -25,9 +30,17 @@ def _setup(workspace, monkeypatch):
     monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [DB])
     monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
     monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)  # DB has a pipeline here
-    tid = ws.bd(DB, "create", "Ready", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true")[
-        "id"
-    ]
+    tid = ws.bd(
+        DB,
+        "create",
+        "Ready",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+    )["id"]
     return ws, tid
 
 
@@ -65,6 +78,14 @@ def test_dispatch_live_refusal_is_shown_by_status_and_queue_all(workspace, monke
     assert ws.issues(DB)[tid]["status"] == "open"
     line = f"Not starting: {tid} is dispatchable but refused: agent hold of pipeline {DB}"
     for argv in (["status"], ["queue", "--all"]):
-        capsys.readouterr()
-        main.main(argv)
-        assert line in capsys.readouterr().out
+        # a process: the refusal file is what it reads; stdout kept apart from stderr
+        r = subprocess.run(
+            [sys.executable, "-m", "beads_orch", *argv],
+            cwd=ws.sys,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        assert r.returncode == 0, r.stderr
+        assert line in r.stdout

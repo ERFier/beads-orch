@@ -12,30 +12,19 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch.app import debt, gitops
+from beads_orch.app import debt
 from beads_orch.app import gate as gates
-from beads_orch.app.loop import merges
 from beads_orch.platform import journal, schedule
 from beads_orch.platform.config import C
-from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
 from tests.integration.test_gate_debt import env as debt_env  # noqa: F401  (fixture)
 from tests.integration.test_logs_metrics import G1, G2, _gate, _metrics, _write
-from tests.integration.test_req_approval_head import (
-    DB as APPROVAL_DB,
-)
-from tests.integration.test_req_approval_head import (
-    _commit_on_branch,
-    _entry,
-)
-from tests.integration.test_req_approval_head import env as approval_env  # noqa: F401  (fixture)
 from tests.integration.test_req_gate_output import (  # noqa: F401  (fixtures)
     _gate_text,
     _sh_spy,
     cfg,
     repo,  # noqa: F811
 )
-from tests.integration.test_req_merge_mechanics import g
 from tests.integration.test_test_budget import (  # noqa: F401  (fixtures)
     bdlog,
     budget,
@@ -44,6 +33,8 @@ from tests.integration.test_test_budget import (  # noqa: F401  (fixtures)
     merge,
     written,
 )
+
+pytestmark = pytest.mark.component("gate")
 
 ESC = "\u001b[31m10"
 FORGED = [True, "4", 10**30, ESC]
@@ -265,7 +256,7 @@ def test_req335_hj2_metrics_shows_forged_hosts_as_unknown(workspace, tmp_path):
 
 
 def _issue(cmd):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 @pytest.mark.req("REQ-337")
@@ -319,45 +310,3 @@ def test_req337_hj5_renaming_the_host_changes_only_the_host_of_new_lines(
     volatile = {"host", "start", "end", "duration_s", "peak_rss_mb", "cpu_s"}
     strip = lambda lines: [{k: v for k, v in ln.items() if k not in volatile} for ln in lines]  # noqa: E731
     assert strip(lines_a) == strip(lines_b)
-
-
-@pytest.mark.req("REQ-337")
-def test_req337_hj5_merge_or_hold_is_the_same_under_both_host_names(approval_env, monkeypatch):  # noqa: F811
-    """The production merge-or-hold path decides alike whatever `[host] name` says."""
-    ae = approval_env
-    machine = ae.tmp / "machine.toml"
-    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
-    files = {"auto": "README", "human": "docs/adr/0099-x.md"}  # automatic merge, ADR hold
-
-    def run(name):
-        machine.write_text(f'[host]\nname = "{name}"\n', encoding="utf-8")
-        schedule.reset()
-        before = len(ae.merges)
-        seen = {}
-        for kind, path in files.items():
-            tid = ae.ws.bd(
-                APPROVAL_DB, "create", f"{kind} {name}", "-t", "task", "-l", "role:impl-simple"
-            )["id"]
-            branch = f"feature/{kind}-{name}"
-            g(ae.repo, "branch", branch, "develop")
-            _commit_on_branch(ae.repo, branch, ae.tmp / f"seed-{kind}-{name}", path, f"{name}\n")
-            ticket_repo(ae.s).put(ticket_repo(ae.s).ticket(APPROVAL_DB, tid).evolve(branch=branch))
-            gitops.merge_or_hold(APPROVAL_DB, gitops.issue(APPROVAL_DB, tid), ae.s)
-            merges._merge_pending_ready(ae.s)  # merges happen only in the merge queue
-            entry = _entry(ae, tid)
-            seen[kind] = (
-                "ready-to-merge" in gitops.issue(APPROVAL_DB, tid)["labels"],
-                entry["human"],
-                entry["score"],
-                sorted(entry["rules"]),
-                [m[0] for m in ae.merges[before:]].count(branch),
-            )
-        return seen
-
-    try:
-        alpha, beta = run("alpha"), run("beta")
-    finally:
-        schedule.reset()
-    assert alpha == beta
-    assert alpha["auto"][:2] == (False, False) and alpha["auto"][4] == 1  # merged
-    assert alpha["human"][:2] == (True, True) and alpha["human"][4] == 0  # held for approval

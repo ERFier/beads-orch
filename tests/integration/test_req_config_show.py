@@ -13,6 +13,8 @@ from beads_orch.app.loop.recovery import _acquire_lock
 from beads_orch.platform.config import C
 from tests.conftest import git, run_with_deadline
 
+pytestmark = pytest.mark.component("foundation")
+
 RULES = """
 [[repos.csaf-toolkit.gate_rules]]
 name = "docs"

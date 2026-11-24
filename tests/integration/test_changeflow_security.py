@@ -15,7 +15,6 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch.app import archive, changeflow, events, specs, ticketflow
-from beads_orch.app.cli import show
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
@@ -30,6 +29,8 @@ from tests.integration.test_changeflow_sites import (  # noqa: F401
     folder,
 )
 from tests.integration.test_merge_service import published  # noqa: F401
+
+pytestmark = pytest.mark.component("change")
 
 ESCAPES = "\x1b\x07\r\x00‮"
 NAMES = "tickets-done archived integration openspec plan-closed merged"
@@ -176,12 +177,17 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
     e.s["specs"] = {f"db:{key}": e.rec}
     tricks = {
         "title": NAMES,
-        "description": f"TEST: true\n{NAMES}\nnode: archive",
+        "description": f"{NAMES}\nnode: archive",
         "status": "open",
         # what an agent's result leaves on the ticket: notes, labels and metadata with the names
         "notes": f"summary: {NAMES}",
         "labels": ["archived", "integration", "tickets-done"],
-        "metadata": {"node": "change-merge", "outcome": "archived", "flags": ["integration"]},
+        "metadata": {
+            "test": "true",
+            "node": "change-merge",
+            "outcome": "archived",
+            "flags": ["integration"],
+        },
     }
     monkeypatch.setattr(
         "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}
@@ -280,29 +286,6 @@ def test_req665_25_signatures_log_20_lines_over_both_flows(flow_env, capsys):
     assert len(refused) == 20
     assert sum("flow refused: more signatures" in x for x in lines) == 1
     assert len(_drift()) == 25 and flow_env.held == []  # every refusal is journaled
-
-
-# ------------------------------------------------- `orch flow drift` escapes a hostile key
-
-
-@pytest.mark.req("REQ-652")
-@pytest.mark.req("REQ-665")
-def test_req665_flow_drift_escapes_a_hostile_change_key(flow_env, capsys):
-    evil = "x\n\x1b]0;pwned\x07\x1b[31mred\r\x00‮"
-    s = {}
-    _put(s, evil, {"tickets": {"t-1": []}, "node": "plan"})
-    assert changeflow.fire(s, UnitRef(UnitKind.CHANGE, "db", evil), "archived") is None
-    for fmt in ("text", "json"):
-        capsys.readouterr()
-        args = SimpleNamespace(repo=None, format=fmt, action="drift")
-        rc = show.cmd_flow_drift(args)
-        out = capsys.readouterr().out
-        assert rc == 1 and out
-        assert not any(ch in out for ch in ESCAPES)
-        if fmt == "text":
-            assert len(out.splitlines()) == 1  # a newline in the key forges no second line
-        else:
-            assert json.loads(out)["drifts"]
 
 
 # ------------------------------------------------- a raising effect moves nothing

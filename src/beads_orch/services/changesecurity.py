@@ -93,7 +93,8 @@ def fixes_key(db: str, key: str, round_: int) -> str:
 
 
 def _line(text: str) -> str:
-    return " ".join(str(text).split())
+    safe = "".join(ch if ch in "\n\r\t" or ch.isprintable() else "?" for ch in str(text))
+    return " ".join(safe.split())
 
 
 def review_title(name: str, round_: int) -> str:
@@ -136,7 +137,7 @@ def review_description(
     tickets: Sequence[tuple[str, str]],
     req_ids: Sequence[str],
 ) -> str:
-    """The review ticket text; no line starts with `TEST:`; at most TEXT_MAX_BYTES bytes."""
+    """The review ticket text (the ticket has no gate command); at most TEXT_MAX_BYTES bytes."""
     n_tickets = min(len(tickets), MAX_TICKETS)
     n_ids = min(len(req_ids), MAX_IDS)
 

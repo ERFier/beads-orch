@@ -7,6 +7,7 @@ with the fake `bd` for the REQ-10 end-to-end cases.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -21,6 +22,8 @@ from beads_orch.app.loop import merges
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 from tests.fakes.vcs import merge_into as _vcs_merge_into
+
+pytestmark = pytest.mark.component("dispatch")
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 ISSUE = {"id": "t-1", "title": "x", "labels": ["role:impl-simple"]}
@@ -527,8 +530,8 @@ def _ticket(ws):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]

@@ -11,6 +11,10 @@ import json
 import re
 import subprocess
 
+import pytest
+
+pytestmark = pytest.mark.component("runner")
+
 DB = "csaf-toolkit"
 TOOLS = """
 [tools.t-claude]
@@ -46,7 +50,17 @@ def _ws(workspace):
 
 def _ticket(ws, title, marker=""):
     return ws.bd(
-        DB, "create", title, "-t", "task", "-l", "role:impl-complex", "-d", f"TEST: true\n{marker}"
+        DB,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"{marker}",
     )["id"]
 
 

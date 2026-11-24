@@ -10,6 +10,10 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
+pytestmark = pytest.mark.component("runner")
+
 DB = "csaf-toolkit"
 TOOLS = """
 [tools.t-claude]
@@ -41,7 +45,17 @@ def _ws(workspace):
 
 def _ticket(ws, marker="", role="impl-complex", title="Listed"):
     return ws.bd(
-        DB, "create", title, "-t", "task", "-l", f"role:{role}", "-d", f"TEST: true\n{marker}"
+        DB,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        f"role:{role}",
+        "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"{marker}",
     )["id"]
 
 

@@ -14,6 +14,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 DB = "csaf-toolkit"
 TOOLS = """
 [tools.t-claude]
@@ -58,8 +60,10 @@ def _ticket(ws, description=""):
         "task",
         "-l",
         "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\n{description}",
+        f"{description}",
     )["id"]
 
 

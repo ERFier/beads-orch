@@ -8,6 +8,8 @@ import pytest
 
 from beads_orch.store.state import flagged
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 RELEASE = (
     f'\n[repos.{REPO}.release]\nsteps = ["human:approve", "release"]\n'

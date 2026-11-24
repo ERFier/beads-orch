@@ -15,6 +15,8 @@ from beads_orch.platform.config import C
 from beads_orch.store import decisions
 from beads_orch.store.state import load_state, save_state
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 TICKET = {"id": "t-1", "title": "T", "description": "d", "labels": ["area:import"]}
 

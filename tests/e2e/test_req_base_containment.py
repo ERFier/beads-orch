@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
 from tests.integration.test_req_base_containment import (
     REPO,
@@ -21,6 +23,8 @@ from tests.integration.test_req_base_containment import (
     _reviewer_hook,
     _reviews,
 )
+
+pytestmark = pytest.mark.component("git")
 
 
 def test_req98_a_nonconflicting_base_move_is_in_head_when_the_reviewer_starts(workspace, tmp_path):
@@ -99,7 +103,10 @@ def test_req98_d_nonconflicting_moved_base_runs_the_merge_gate_on_the_merged_tre
         encoding="utf-8",
     )
     runs, stale = tmp_path / "gate-runs", tmp_path / "stale-gate"
-    tid = _approvable(ws, f"TEST: echo run >> {runs}; test -f other.txt || touch {stale}")
+    tid = ws.bd(
+        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-p", "1",
+        "--metadata", json.dumps({"test": f"echo run >> {runs}; test -f other.txt || touch {stale}"}),
+    )["id"]  # fmt: skip
     ws.orch("run", "--max", "1")
     runs.unlink()
     stale.unlink(missing_ok=True)

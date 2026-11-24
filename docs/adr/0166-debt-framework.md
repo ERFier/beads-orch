@@ -2,7 +2,7 @@
 
 Status: Accepted · Date: 2026-11-09 · Candidate `beads-orch-ypmp` (coverage: partial) · Ticket `beads-orch-xdbhf.3` · Spec `openspec/changes/debt-framework` · Capability `debt-framework` (ADDED REQ-712 to REQ-721); `gate-debt` (MODIFIED REQ-537 and the unnumbered requirements "A gate target is configured per repo", "orch files one ticket when the gate exceeds its target", "The debt check never stops the loop", "The debt ticket carries the data and the pruning rules"); `flaky-debt` (MODIFIED REQ-558, REQ-560) · Amends [ADR-0028](0028-gate-scope-and-test-debt.md) (gate-debt output becomes a P1 candidate; `gate_debt_role` is accepted and ignored, `orch doctor` warns) · Builds on [ADR-0029](0029-test-budget.md) and [ADR-0034](0034-test-budget-measurement.md) (test budget, test debt), [ADR-0113](0113-flaky-debt.md) (flaky debt), [ADR-0119](0119-target-architecture.md) (layers, strangler rule), [ADR-0122](0122-events-outbox.md) (outbox and subscriber registry), [ADR-0129](0129-event-reactions.md) (`app/reactions.py`) and [ADR-0095](0095-mechanism-guide.md) (feature and guide page)
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0176](0176-gate-debt-trend.md) (D1).
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0176](0176-gate-debt-trend.md) (D1); [ADR-0181](0181-gate-command-only-from-metadata.md) (D4).
 
 ## Context
 

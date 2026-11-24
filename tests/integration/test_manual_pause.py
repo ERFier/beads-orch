@@ -30,6 +30,8 @@ from tests.e2e.test_req_provider_pause import (
 )
 from tests.e2e.test_req_provider_pause import _state as _loop_state
 
+pytestmark = pytest.mark.component("dispatch")
+
 MESSAGE = "dispatcher commands are not available inside an agent run"
 
 
@@ -350,8 +352,10 @@ def test_req188_d_manual_expiry_emits_resumed_and_a_raising_handler_is_survived(
 
 def _toolkit_ticket(ws, title, hook):
     return ws.bd(
-        "csaf-toolkit", "create", title, "-t", "task", "-l", "role:impl-simple", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+        "csaf-toolkit", "create", title, "-t", "task", "-l", "role:impl-simple", "--metadata",
+        json.dumps({"test": "true"}),
+        "-d",
+        f"FAKE_HOOK: {hook}", "-p", "1",
     )["id"]  # fmt: skip
 
 

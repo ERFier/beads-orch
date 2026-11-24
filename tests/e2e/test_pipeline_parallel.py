@@ -15,6 +15,8 @@ from beads_orch.platform.util import parse_time, utc_z
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 STEPS = ["close-candidates", "release", "propose", "plan"]
 PYPROJECT = '[tool.towncrier]\ndirectory = "changelog.d"\n'

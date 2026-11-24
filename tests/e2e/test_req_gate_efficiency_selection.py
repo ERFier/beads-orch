@@ -16,6 +16,8 @@ from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.platform.config import Config
 
+pytestmark = pytest.mark.component("gate")
+
 OLD = 'require_approval = true\ntest_command = "true"'
 
 BAD_VALUES = [
@@ -39,7 +41,7 @@ def _repo(monkeypatch, **keys):
 
 
 def _issue(test_line):
-    return {"description": f"TEST: {test_line}" if test_line else "no test line"}
+    return {"metadata": {"test": test_line}} if test_line else {"description": "no test line"}
 
 
 def _cfg(tmp_path, repo=""):

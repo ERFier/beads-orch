@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
+
+pytestmark = pytest.mark.component("git")
 
 NOTE = (
     "A merge of `develop` into your branch is in progress with conflicts in: README. "
@@ -37,8 +42,10 @@ def _ticket(ws, extra="", title="Update readme", role="arch"):
         "docs",
         "-l",
         f"role:{role}",
+        "--metadata",
+        '{"test": "touch gate-marker"}',
         "-d",
-        f"TEST: touch gate-marker\n{extra}",
+        extra or title,
         "-p",
         "1",
     )["id"]
@@ -209,8 +216,8 @@ def test_merge_gate_sees_base_despite_dirty_worktree(workspace):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: touch gate-out; test -f other.txt || touch {stale}",
+        "--metadata",
+        json.dumps({"test": f"touch gate-out; test -f other.txt || touch {stale}"}),
         "-p",
         "1",
     )["id"]

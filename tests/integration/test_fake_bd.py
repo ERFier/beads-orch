@@ -22,6 +22,8 @@ import pytest
 
 from tests.unit.test_fake_bd import _BIN, _FAKES, _PARITY_PREFIX
 
+pytestmark = pytest.mark.component("tracker")
+
 # ── parity helpers ────────────────────────────────────────────────────────────
 
 

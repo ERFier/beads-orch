@@ -18,6 +18,8 @@ from tests.e2e.test_flow import (
 )
 from tests.e2e.test_req_sendbacks import _bd_writes, _issue, _ticket
 
+pytestmark = pytest.mark.component("tracker")
+
 BAD = [
     pytest.param("-1", id="negative"),
     pytest.param("1.5", id="float"),
@@ -84,7 +86,7 @@ def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch
         started = tmp_path / f"started{n}"
         tid = ws.bd(
             DB, "create", f"New {n}", "-t", "task", "-l", "role:impl-simple", "-p", "1",
-            "-d", f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+            "--metadata", '{"test": "true"}', "-d", f"FAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
         )["id"]  # fmt: skip
         markers[tid] = started
 

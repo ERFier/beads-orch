@@ -5,7 +5,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
+
+pytestmark = pytest.mark.component("change")
 
 
 def _approve_and_merge(ws, tid):
@@ -48,8 +52,8 @@ def _sent_back(ws):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: touch attempt-gate-ran",
+        "--metadata",
+        '{"test": "touch attempt-gate-ran"}',
         "-p",
         "1",
     )["id"]

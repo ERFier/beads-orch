@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 
 

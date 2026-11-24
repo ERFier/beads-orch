@@ -11,6 +11,8 @@ import beads_orch
 from beads_orch.adapters import specs as adapters_specs
 from tests.e2e.test_openspec import TASKS, add_change, archives, change_tickets, git
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 NAME = "add-json-export"
 LABEL = f"change:{NAME}"
@@ -118,7 +120,7 @@ def test_req40_b_replan_labels_only_descendants_and_logs_the_sibling(
         "if 'failed repeatedly' in p.splitlines()[0]:\n"
         "    def mk(n):\n"
         "        r = subprocess.run(['bd', 'create', n, '-t', 'task', '-l', 'role:impl-simple',\n"
-        "                            '--parent', tid, '-d', 'TEST: true', '--json'],\n"
+        "                            '--parent', tid, '--metadata', '{\"test\": \"true\"}', '--json'],\n"
         "                           capture_output=True, text=True)\n"
         "        return json.loads(r.stdout)['id']\n"
         f"    kids = [mk('Sub 1'), mk('Sub 2'), {sibling!r}]\n"
@@ -136,8 +138,10 @@ def test_req40_b_replan_labels_only_descendants_and_logs_the_sibling(
         root,
         "-l",
         f"role:impl-simple,{LABEL}",
+        "--metadata",
+        '{"test": "false"}',
         "-d",
-        f"TEST: false\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
     )["id"]
     out = ws.orch("run", "--max", "5")
     assert "escalated impl-complex → replan" in out, out

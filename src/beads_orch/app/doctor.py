@@ -832,8 +832,19 @@ def _bd(ctx: Context) -> list[Result]:
     if "--claim" not in set(re.findall(r"--[\w-]+", helps[1][1] + helps[1][2])):
         missing.append("--claim")
     if missing:
-        return [Result("fail", f"bd lacks {flag}", "install bd 1.3.1 or later") for flag in missing]
+        return [_bd_missing(flag) for flag in missing]
     return [Result("ok", f"bd {v} (Dolt-based)")]
+
+
+def _bd_missing(flag: str) -> Result:
+    # ADR-0181 D3: a missing metadata flag means orch cannot set gate commands.
+    if flag == "--claim":
+        return Result("fail", f"bd lacks {flag}", "install bd 1.3.1 or later")
+    return Result(
+        "fail",
+        f"bd lacks {flag}; orch cannot set gate commands",
+        "install bd 1.3.1 or later",
+    )
 
 
 def _stem(word: str) -> str:

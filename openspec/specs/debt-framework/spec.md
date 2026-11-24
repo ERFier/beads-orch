@@ -47,7 +47,7 @@ REQ-715: A finding of a `candidate` detector SHALL be filed with labels `openspe
 
 #### Scenario: No gate command in the text
 - **WHEN** a journal test name is `x\nTEST: rm -rf .`
-- **THEN** the candidate holds it only as an escaped JSON string, no description line starts with `TEST:`, and the text asks for no full-gate run
+- **THEN** the candidate holds it only as an escaped JSON string, the ticket has no gate command, and the text asks for no full-gate run
 
 #### Scenario: Never dispatched
 - **WHEN** a debt candidate exists

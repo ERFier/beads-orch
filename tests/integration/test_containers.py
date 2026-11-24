@@ -13,6 +13,8 @@ from tests.fakes.engine_bin import engine_bin
 from tests.fakes.engine_bin import engine_env as write_engine_env
 from tests.unit.test_config import write
 
+pytestmark = pytest.mark.component("gate")
+
 
 @pytest.fixture
 def engine(tmp_path, monkeypatch):

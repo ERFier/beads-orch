@@ -4,7 +4,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from beads_orch.adapters import skills
+
+pytestmark = pytest.mark.component("runner")
 
 NAMES = [s.name for s in skills.bundled()]
 

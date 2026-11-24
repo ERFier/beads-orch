@@ -19,6 +19,8 @@ from beads_orch.app import gate as gates
 from beads_orch.platform import schedule, util
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("gate")
+
 
 def _git(path, *args):
     return subprocess.run(
@@ -50,7 +52,7 @@ def cfg(monkeypatch):
 
 
 def _issue(cmd="true"):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 def _spy(monkeypatch):
@@ -93,8 +95,8 @@ def _docs_ticket(ws, test_line):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test_line}",
+        "--metadata",
+        json.dumps({"test": test_line}),
         "-p",
         "1",
     )["id"]

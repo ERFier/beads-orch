@@ -10,8 +10,12 @@ from __future__ import annotations
 import os
 import shutil
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
 from tests.e2e.test_req_base_sync import _conflicting, _git, _head, _hook, _ticket
+
+pytestmark = pytest.mark.component("git")
 
 DB = "csaf-toolkit"
 DONE = 'open(\'.orch-result.json\', \'w\').write(\'{"status": "done", "summary": "x"}\')\n'

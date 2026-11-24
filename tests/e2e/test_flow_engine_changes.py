@@ -7,6 +7,8 @@ archive come from the outbox, and the journal holds no `flow-drift` line.
 
 from __future__ import annotations
 
+import pytest
+
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
@@ -18,6 +20,8 @@ from tests.e2e.test_flow_change_integration import (
     _state,
 )
 from tests.e2e.test_flow_engine import _drift_lines, _sequences
+
+pytestmark = pytest.mark.component("change")
 
 
 def test_req688_openspec_change_end_to_end(workspace):

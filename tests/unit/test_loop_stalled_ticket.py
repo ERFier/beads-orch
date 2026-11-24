@@ -245,7 +245,7 @@ SHOWN = {
     "status": "open",
     "issue_type": "task",
     "labels": ["role:r"],
-    "description": "TEST: true",
+    "metadata": {"test": "true"},
 }
 
 

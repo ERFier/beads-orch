@@ -10,6 +10,8 @@ from beads_orch.app.agents import render
 from beads_orch.platform.config import C
 from tests.e2e.test_flow import _next_ticket_in_process, _parent_with_children, _state_ticket
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 
 
@@ -28,7 +30,14 @@ def test_req41_a_replan_children_hold_then_dispatch_as_impl_complex(workspace, m
     first = _create(ws, "First", "--parent", root)
     ws.bd(DB, "close", first)
     tid = _create(
-        ws, "Add broken thing", "--parent", root, "-l", "role:impl-simple", "-d", "TEST: false"
+        ws,
+        "Add broken thing",
+        "--parent",
+        root,
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "false"}',
     )
     assert tid == f"{root}.2"
     out = ws.orch("run", "--max", "5")
@@ -59,7 +68,14 @@ def test_req41_b_open_sibling_with_same_digits_does_not_hold(workspace, monkeypa
     for n in range(1, 21):
         if n == 2:
             tid = _create(
-                ws, "Held?", "--parent", root, "-l", "role:impl-simple", "-d", "TEST: true"
+                ws,
+                "Held?",
+                "--parent",
+                root,
+                "-l",
+                "role:impl-simple",
+                "--metadata",
+                '{"test": "true"}',
             )
             ws.bd(DB, "update", tid, "--status", "open")
         else:
@@ -80,7 +96,7 @@ def test_req41_c_hold_log_once_per_child_set(workspace, monkeypatch, capsys):
         assert loop.next_ticket()[1] is None
     out = capsys.readouterr().out
     assert out.count(f"{tid}: held by open sub-tickets: {tid}.1\n") == 1
-    ws.bd(DB, "create", "Kid 2", "-t", "task", "--parent", tid, "-d", "TEST: true")
+    ws.bd(DB, "create", "Kid 2", "-t", "task", "--parent", tid, "--metadata", '{"test": "true"}')
     for _ in range(2):
         assert loop.next_ticket()[1] is None
     out = capsys.readouterr().out
@@ -102,7 +118,9 @@ def test_req41_c_hold_log_truncates_long_child_lists(workspace, monkeypatch, cap
 def test_req41_d_epic_with_open_children_is_not_skipped(workspace, monkeypatch):
     ws = workspace()
     loop = _next_ticket_in_process(ws, monkeypatch)
-    epic = ws.bd(DB, "create", "Epic", "-t", "epic", "-l", "role:arch", "-d", "TEST: true")["id"]
+    epic = ws.bd(
+        DB, "create", "Epic", "-t", "epic", "-l", "role:arch", "--metadata", '{"test": "true"}'
+    )["id"]
     _create(ws, "Kid", "--parent", epic)
     # the fake `bd ready` never lists epics (like a bd that hides them): offer it explicitly
     monkeypatch.setattr("beads_orch.app.loop.order.ready", lambda db: [{"id": epic}])
@@ -155,8 +173,8 @@ def _ready_ticket(ws, tmp_path):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        '{"test": "true"}',
         "-p",
         "1",
     )["id"]

@@ -9,6 +9,8 @@ import pytest
 from beads_orch.platform.config import DEFAULT_GATE_SHELL, C
 from beads_orch.services.gate import compose
 
+pytestmark = pytest.mark.component("gate")
+
 
 @pytest.mark.parametrize(
     ("commands", "returncode"),
