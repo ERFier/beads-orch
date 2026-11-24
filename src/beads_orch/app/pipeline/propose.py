@@ -412,6 +412,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         carry_policy.PROPOSE,
         carry_policy.Parent(change_ticket, (parent_row or {}).get("priority")),
     )
+    has_metadata = metadata_support(db)  # probed before the create passes --metadata
     try:
         tid, _ = create_child(
             db,
@@ -422,13 +423,15 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
             change_ticket,
             "task",
             None,
-            {"test": cmd},
+            {"test": cmd} if has_metadata else None,
             key=f"propose:{run}:{rec.index}:{batch}",
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return Outcome("fail", f"proposal not created: {type(ex).__name__}")
     flags.publish_created("pipeline", db, tid, carry_policy.PROPOSE, change_ticket)
-    if not metadata_support(db) or not read_back_metadata(db, tid, "test", cmd):
+    if not has_metadata:
+        hold_without_gate(db, tid, "no metadata")
+    elif not read_back_metadata(db, tid, "test", cmd):
         reason = write_gate_command(db, tid, cmd)  # never raises
         if reason != "field":
             hold_without_gate(db, tid, reason)

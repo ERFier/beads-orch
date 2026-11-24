@@ -14,8 +14,8 @@ lines = 1019
 reason = "added by beads-orch-5n7ai: blocks_chain and BlocksGraphIncomplete are the cycle check beside blocks_ids/depends_transitively in this adapter (every bd call goes through it); cannot move in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/agents.py"]
-lines = 1057
-reason = "recorded at ratchet start; 1057 after merging develop into feature/replan-beads-orch-tis1u; reduce through the size-debt candidate"
+lines = 1056
+reason = "recorded at ratchet start; beads-orch-npu8o.10 added the $SECURITY_REQS rendering beside the repo values passed to the template in render_parts; it cannot move out in this change; reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/candidates.py"]
 lines = 2572
@@ -31,7 +31,7 @@ reason = "ratchet start 2141; REQ-736, REQ-742, gate_trend_pct, detached-checkou
 
 [files."src/beads_orch/app/gitops.py"]
 lines = 2554
-reason = "raised from 2168 by t0ato.5, c3pex.4, 8xg3x.4, tis1u.9, tis1u.10 and beads-orch-cx32s (membership adoption helpers use this module's private repos; cannot move in this change); size-debt candidate"
+reason = "raised by cx32s (membership adoption) and tis1u.10 (hold_without_gate beside hold_human/notes_append, whose private helpers it uses; a split needs a new module and boundary entries); size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034

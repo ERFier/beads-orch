@@ -421,7 +421,7 @@ def test_req293_proposed_pin_dropped(propose_env, monkeypatch, state, pins):
     [
         (True, True, 0, []),
         (True, False, 1, [("ct-1.1", "no metadata")]),  # failed read: one retry, then the hold
-        (False, True, 1, [("ct-1.1", "no metadata")]),  # no metadata support: the writer says so
+        (False, True, 0, [("ct-1.1", "no metadata")]),  # no metadata: created bare, then held
     ],
 )
 def test_req417_propose_writes_the_field_or_holds(propose_env, field, read_back, writer, held):
@@ -430,7 +430,7 @@ def test_req417_propose_writes_the_field_or_holds(propose_env, field, read_back,
     propose._propose(env.ctx(env.entry))
     desc, meta = env.child_args[0]
     assert "TEST:" not in desc  # the description holds orch's text only
-    assert meta == {"test": "true"}
+    assert meta == ({"test": "true"} if field else None)  # no --metadata without bd support
     assert len(env.fallbacks) == writer and env.holds == held
     assert env.entry["ticket"] == "ct-1.1"
 
@@ -660,6 +660,7 @@ def test_req31_h_proposal_has_no_gate_line(propose_env, monkeypatch):
         lambda db, tid: _issue(int(tid[2:]), id=tid, title=hostile, description=hostile),
     )
     env = propose_env
+    env.field = True
     propose._propose(env.ctx(env.entry))
     desc, meta = env.child_args[0]
     assert "rm -rf /" in desc  # the candidate data is there, only as escaped JSON text

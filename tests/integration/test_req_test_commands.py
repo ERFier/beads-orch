@@ -639,3 +639,37 @@ def test_the_hold_lives_from_job_start_until_the_result_is_saved(env, monkeypatc
         assert seen["after_close"] == [run] and seen["child_after_close"] == []
     assert held() == []
     assert _queued([kid], load_state()) == [kid]
+
+
+def test_req417_proposal_is_created_and_held_when_bd_has_no_metadata(env, monkeypatch):
+    """The proposal ticket is created without --metadata, then held (ADR-0181 Decision 2)."""
+    from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app import gitops
+    from beads_orch.app.pipeline import propose
+
+    ws = env
+    monkeypatch.setattr(beads, "_metadata_support", {})
+    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", beads.log)
+    monkeypatch.setattr(gitops, "log", beads.log)
+    parent = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    has_metadata = beads.metadata_support(DB)
+    tid, below = beads.create_child(
+        DB,
+        "Propose b",
+        "text",
+        ["role:proposer"],
+        2,
+        parent,
+        "task",
+        None,
+        {"test": "true"} if has_metadata else None,
+        key="propose:r:0:b",
+    )
+    assert not has_metadata and below
+    # the same decision the propose step takes: a created ticket without field is held
+    gitops.hold_without_gate(DB, tid, "no metadata")
+    row = ws.bd(DB, "show", tid)[0]
+    assert "needs-human" in row["labels"] and gates.gate_command(row) is None
+    assert propose.metadata_support is beads.metadata_support
+    beads._metadata_support.clear()

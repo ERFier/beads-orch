@@ -356,10 +356,9 @@ def _change_tickets_section(db, i) -> str | None:
     for rid, row in rows[:20]:
         d = gates.gate_row(db, row)
         desc = d.get("description") or ""
-        cmd = (gates.gate_command(d) or ("",))[0]
         lines.append(
             f"- {one_line(rid, 64)}: {one_line(str(row.get('title') or ''), 72)}"
-            f" | gate: {one_line(cmd, 200) or '-'}"
+            f" | gate: {one_line((gates.gate_command(d) or ('',))[0], 200) or '-'}"
             f" | Files: {one_line(', '.join(files_paths(desc)), 200) or '-'}"
         )
     if len(rows) > 20:

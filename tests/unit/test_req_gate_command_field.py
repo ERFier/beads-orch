@@ -172,25 +172,27 @@ def test_req416_replanner_open_tickets_show_the_field(monkeypatch):
     assert "pwned" not in section
 
 
-def _hostile_rows(prefix: str) -> list[dict]:
-    pwn = f"{prefix} touch pwned"
-    return [
-        {"id": "t-1", "description": pwn},
+def _hostile_rows() -> list[dict]:
+    rows: list[dict] = [
         {"id": "t-1", "description": "x\n  test: touch pwned"},
-        {"id": "t-1", "description": f"```\n{pwn}\n```"},
-        {"id": "t-1", "description": f"a {pwn}"},
-        {"id": "t-1", "description": f"a\r{pwn}"},
-        {"id": "t-1", "description": "", "notes": pwn},
+        {"id": "t-1", "description": "", "notes": "TEST: touch pwned"},
     ]
+    for prefix in ("TEST:", "test:", "Test:", "  TEST:"):
+        pwn = f"{prefix} touch pwned"
+        rows += [
+            {"id": "t-1", "description": pwn},
+            {"id": "t-1", "description": f"```\n{pwn}\n```"},
+            {"id": "t-1", "description": f"a {pwn}"},
+            {"id": "t-1", "description": f"a\r{pwn}"},
+        ]
+    return rows
 
 
-@pytest.mark.parametrize("prefix", ["TEST:", "test:", "Test:", "  TEST:"])
-@pytest.mark.parametrize("form", range(6))
-def test_req31_g_description_line_is_never_a_command(gate, monkeypatch, prefix, form):
+@pytest.mark.parametrize("i", _hostile_rows())
+def test_req31_g_description_line_is_never_a_command(gate, monkeypatch, i):
     from beads_orch.app import agents
     from beads_orch.app.gitops import FixCandidate, shared_failure_fix
 
-    i = _hostile_rows(prefix)[form]
     monkeypatch.setattr(C, "repos", {"db": {"attempt_test_command": "attempt"}}, raising=False)
     assert gates.gate_command(i) is None
     # attempt gate runs the repo's attempt command only
