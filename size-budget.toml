@@ -73,6 +73,10 @@ reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _
 lines = 4677
 reason = "recorded at ratchet start; reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (member dependency assert) and beads-orch-mvcry.5 (REQ-760 component marker must sit in the module; no move allowed)"
 
+[files."tests/integration/test_gitops.py"]
+lines = 1502
+reason = "raised for the REQ-760 component marker of beads-orch-cx32s (afabb077), which must sit in the module (beads-orch-mvcry.5); carried by beads-orch-mvcry.20.4 (answer beads-orch-mvcry.24); the tests stay in this file; reduce through the size-debt candidate"
+
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1787
 reason = "recorded at ratchet start; reduce through the size-debt candidate; raised by beads-orch-wo9pm.5 (restart test needs the fixtures) and beads-orch-mvcry.5 (REQ-760 component marker must sit in the module; no move allowed)"
