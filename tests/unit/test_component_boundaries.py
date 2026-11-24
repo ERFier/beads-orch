@@ -224,24 +224,14 @@ def module_violations(
     return found
 
 
-def import_debt_problems(
-    root: Path, components: Mapping[str, Component], debt: Mapping[str, tuple[str, ...]]
-) -> list[str]:
+def import_debt_problems(root: Path, components: Mapping[str, Component]) -> list[str]:
     """REQ-761: imports of non-contract modules of other components by integration/e2e tests."""
-    violations = module_violations(root, components)
     out = []
-    for rel, items in violations.items():
+    for rel, items in module_violations(root, components).items():
         for line, home, target, theirs in items:
-            if target not in debt.get(rel, ()):
-                out.append(
-                    f"{rel}:{line} ({home}) imports {target} ({theirs}), "
-                    "which is not a contract module"
-                )
-    for rel, targets in debt.items():
-        occurring = {t for _, _, t, _ in violations.get(rel, [])}
-        for target in targets:
-            if target not in occurring:
-                out.append(f"debt entry {rel} imports {target} no longer occurs")
+            out.append(
+                f"{rel}:{line} ({home}) imports {target} ({theirs}), which is not a contract module"
+            )
     return out
 
 
@@ -523,7 +513,7 @@ def debt_tree(tmp_path: Path, imports: str) -> Path:
 
 def test_req761_function_level_import_of_a_non_contract_module_is_named(tmp_path):
     root = debt_tree(tmp_path, "def test_f():\n    import beads_orch.services.merge\n")
-    problems = import_debt_problems(root, debt_map(), {})
+    problems = import_debt_problems(root, debt_map())
     assert len(problems) == 1
     for part in ("tests/integration/test_x.py", "beads_orch.services.merge", "dispatch", "git"):
         assert part in problems[0]
@@ -535,23 +525,17 @@ def test_req761_imports_of_contract_modules_pass(tmp_path):
         "from beads_orch.app.loop import run\nimport beads_orch.app.merge\n"
         "from beads_orch.ports import vcs\n",
     )
-    assert import_debt_problems(root, debt_map(), {}) == []
+    assert import_debt_problems(root, debt_map()) == []
 
 
-def test_req761_type_checking_import_counts_and_a_stale_debt_entry_is_named(tmp_path):
+def test_req761_type_checking_import_is_counted(tmp_path):
     root = debt_tree(
         tmp_path,
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
         "    import beads_orch.services.merge\n",
     )
-    key = "tests/integration/test_x.py"
-    assert len(import_debt_problems(root, debt_map(), {})) == 1
-    assert import_debt_problems(root, debt_map(), {key: ("beads_orch.services.merge",)}) == []
-    stale = import_debt_problems(
-        root, debt_map(), {key: ("beads_orch.services.merge", "beads_orch.app.old")}
-    )
-    assert len(stale) == 1 and "beads_orch.app.old" in stale[0] and key in stale[0]
+    assert len(import_debt_problems(root, debt_map())) == 1
 
 
-def test_req761_the_real_tree_imports_only_contract_modules_apart_from_the_debt():
-    assert import_debt_problems(ROOT, real.COMPONENTS, real.TEST_IMPORT_DEBT) == []
+def test_req761_the_real_tree_imports_only_contract_modules():
+    assert import_debt_problems(ROOT, real.COMPONENTS) == []

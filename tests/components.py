@@ -481,8 +481,3 @@ def component_marks(tree: ast.Module) -> list[str | None]:
             literal = isinstance(arg, ast.Constant) and isinstance(arg.value, str)
             marks.append(arg.value if isinstance(arg, ast.Constant) and literal else None)
     return marks
-
-
-# Temporary (REQ-761, design Decision 2): integration/e2e imports of non-contract modules of
-# another component, per test module, grouped by home. Rewrite tickets remove their entries.
-TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {}
