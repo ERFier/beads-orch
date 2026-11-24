@@ -163,8 +163,10 @@ def _save_progress(path, tid: str, why: str, review: bool) -> None:
     """Commit the edits of a run that ended without a result, so the next dispatch can update
     the worktree (update_checkout refuses a dirty one). Not for a review (read-only, REQ-701)
     and not in the middle of a base merge."""
+    if review:
+        return
     merging = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
-    if review or merging.returncode == 0 or unmerged_paths(path):
+    if merging.returncode == 0 or unmerged_paths(path):
         return
     commit_all(
         path,
