@@ -147,9 +147,7 @@ def test_full_flow_from_system_plan_to_merged_work(workspace):
     assert planned["metadata"]["test"] == "test -f delete.py"
 
     subjects = log(ws, "csaf-toolkit", "log", "--no-merges", "--format=%s", "develop").splitlines()
-    # commits made within the same second have no stable order, so compare as a set
-    # the first run of the implementation ticket ends with a question (no result): its edits are
-    # committed as work in progress, the rerun adds the 'Continue work' commit
+    # same-second commits have no stable order: compare as a set; the rerun after a question commits
     assert set(subjects) >= {
         "Continue work on csaf-toolkit-001.2",
         "Test account deletion security cases",

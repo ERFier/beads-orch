@@ -70,8 +70,8 @@ lines = 1047
 reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4734
-reason = "ratchet start; raised by beads-orch-0bpgk.5, tis1u.5, tis1u.9 (shared flow fixtures) and beads-orch-ulk7d (+1 line, its e2e test shares the flow fixtures, cannot move in this change); size-debt candidate"
+lines = 4733
+reason = "ratchet start; raised by beads-orch-0bpgk.5 (member dependency test), beads-orch-tis1u.5 (gate commands in metadata), beads-orch-tis1u.9 (+23, ADR-0181 e2e test shares the flow fixtures, cannot move in this change); size-debt candidate"
 
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1785
