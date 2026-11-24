@@ -6,10 +6,26 @@ import subprocess
 
 import pytest
 
-HOOK = 'open("wip.txt", "w").write("unfinished work\\n")\n'
+HOOK = """\
+import os, subprocess
+here = os.path.dirname(__file__)
+if not os.path.exists(os.path.join(here, "edited")):
+    open("wip.txt", "w").write("unfinished work\\n")
+    open(os.path.join(here, "edited"), "w").close()
+    if "CRASH" in p:
+        EXIT = 1
+else:
+    wip = open("wip.txt").read().strip() if os.path.exists("wip.txt") else "missing"
+    log = subprocess.run(["git", "log", "--format=%s", "HEAD"], capture_output=True,
+                         text=True, check=True).stdout
+    head = ("wip-in-head" if f"Work in progress on {tid} (run ended without a result" in log
+            else "no-wip")
+    with open(os.path.join(here, "resumed"), "a") as f:
+        f.write(wip + " + " + head + "\\n")
+"""
 
 
-@pytest.mark.parametrize("fail", ["FAKE_FAIL: quota", "FAKE_FAIL_ALWAYS: unfinished"])
+@pytest.mark.parametrize("fail", ["FAKE_FAIL: quota", "CRASH"])
 def test_a_run_ended_by_quota_or_crash_commits_its_edits(workspace, tmp_path, fail):
     ws = workspace(single=True)
     hook = tmp_path / "hook.py"
@@ -18,12 +34,18 @@ def test_a_run_ended_by_quota_or_crash_commits_its_edits(workspace, tmp_path, fa
         "app", "create", "Update readme", "-t", "task", "-l", "role:impl-simple",
         "--metadata", '{"test": "true"}', "-p", "1", "-d", f"FAKE_HOOK: {hook}\n{fail}",
     )["id"]  # fmt: skip
-    out = "".join(ws.orch("run", "--once") for _ in range(3))
+    out = ""
+    for _ in range(4):  # the failure occurs once; then the same ticket starts again
+        out += ws.orch("run", "--once")
+        if (tmp_path / "resumed").exists():
+            break
     git = lambda *a: subprocess.run(  # noqa: E731
         ["git", *a], cwd=ws.root / "app", capture_output=True, text=True, check=True
     ).stdout  # fmt: skip
+    assert out.count(f"{tid} (app): starting") >= 2, out
+    resumed = (tmp_path / "resumed").read_text(encoding="utf-8").splitlines()
+    assert resumed[0] == "unfinished work + wip-in-head", resumed
     assert f"Work in progress on {tid} (run ended without a result" in git(
         "log", "--all", "--format=%s"
     )
-    assert "wip.txt" in git("log", "--all", "--name-only", "--format=")
     assert "deferred" not in out

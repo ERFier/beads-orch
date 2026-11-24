@@ -26,10 +26,11 @@ def test_no_result_run_commits_work_in_progress_on_the_ticket_branch(
         work, "git", lambda *a, **k: SimpleNamespace(returncode=0 if merging else 1)
     )
     monkeypatch.setattr(work, "unmerged_paths", lambda p: unmerged)
-    monkeypatch.setattr(work, "commit_all", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(work, "commit_all", lambda *a, **k: calls.append((a, k)))
     work._save_progress("/wt", "t-1", "question asked", review)
     assert bool(calls) is committed
     if committed:
-        assert calls[0][1] == (
+        assert calls[0][0][1] == (
             "Work in progress on t-1 (run ended without a result: question asked)"
         )
+        assert calls[0][1] == {"allow_empty": True}  # an unchanged worktree is marked too

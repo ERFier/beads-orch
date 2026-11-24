@@ -172,6 +172,7 @@ def _save_progress(path, tid: str, why: str, review: bool) -> None:
         path,
         f"Work in progress on {tid} (run ended without a result: {why})",
         "Committed by orch: the run ended without a result file; the next run continues from here.",
+        allow_empty=True,
     )
 
 
