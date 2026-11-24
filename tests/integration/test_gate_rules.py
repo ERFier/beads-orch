@@ -166,8 +166,8 @@ def test_req322_attempt(env):
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     assert attempt(env, {})[0]
     assert ran(env) == ["docs"]
-    # the ticket's TEST: line wins
-    i = {"id": "t", "description": f"TEST: echo line >> {env.marker}"}
+    # the ticket's gate command wins
+    i = {"id": "t", "metadata": {"test": f"echo line >> {env.marker}"}}
     assert attempt(env, {}, i)[0]
     assert ran(env) == ["docs", "line"]
     # the check prefix stays and the recorded command holds the rule's command

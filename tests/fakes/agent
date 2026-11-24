@@ -159,7 +159,7 @@ if spec and "**repo architect**" in first and "refining" in first and "## Change
             subprocess.run(["bd", "close", old, "--reason", "Withdrawn: task removed from the spec"], check=True)
     res({"status": "done", "created": created, "spec_tasks_covered": added + changed,
          "spec_tasks_withdrawn": removed,
-         "test_commands": {i: "true" for i in created}}); sys.exit(0)
+         "test_commands": {i: "test -d ." for i in created}}); sys.exit(0)
 if spec and "**repo architect**" in first and "refining" in first:
     folder, ref, ids, fmt = spec
     epic_desc = f"Spec feature\nSpec tasks: {', '.join(ids)}" if os.environ.get("FAKE_EPIC_SPEC_TASKS") else "x"
@@ -180,7 +180,7 @@ if spec and "**repo architect**" in first and "refining" in first:
     for t in todo:
         created.append(bd("create", f"Implement spec task {t}", "-t", "task", "-l", "role:impl-simple", "--parent", E,
                           "-d", f"Spec: {ref}\nSpec tasks: {t}")["id"])
-    cmds = {i: "true" for i in created}
+    cmds = {i: "test -d ." for i in created}
     if followup:
         later = [t for t in ids if t not in todo]
         if later:
@@ -224,10 +224,10 @@ elif "**repo architect**" in first and "refining" in first:
     epic = re.search(r"--parent (\S+)`", p) or re.search(r"--parent ([\w.-]+)", p)
     E = tid.split(".")[0]
     if db == "csaf-toolkit":
-        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive" + os.environ.get("FAKE_PLAN_KID_LABELS", ""), "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py" + os.environ.get("FAKE_PLAN_KID_DESC", ""))  # keeps its line: the fallback
+        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive" + os.environ.get("FAKE_PLAN_KID_LABELS", ""), "--parent", E, "-d", "Goal: delete\nTEST: false" + os.environ.get("FAKE_PLAN_KID_DESC", ""))  # the description line must be ignored (ADR-0181): the gate command is the metadata key test
         t = bd("create", "Test account deletion security cases", "-t", "task", "-l", "role:test", "--parent", E, "-d", "x")
         subprocess.run(["bd", "dep", "add", t["id"], i["id"]])
-        res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {t["id"]: "true"}})
+        res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {i["id"]: "test -f delete.py", t["id"]: "test -d ."}})
     else:
         res({"status": "done", "created": []})
 elif "**architecture reviewer**" in first:
@@ -373,7 +373,7 @@ elif "failed repeatedly" in first:
                "--parent", kids[0], "-d", "x")
     if os.environ.get("FAKE_REPLAN_UNFINISHED"):
         sys.exit(0)  # the sub-tickets exist, but no result is written
-    out = {"status": "done", "created": kids, "test_commands": {k: "true" for k in kids}}
+    out = {"status": "done", "created": kids, "test_commands": {k: "test -d ." for k in kids}}
     if os.environ.get("FAKE_REPLAN_EXTRA_CREATED"):  # JSON list appended to `created` verbatim
         out["created"] = kids + json.loads(os.environ["FAKE_REPLAN_EXTRA_CREATED"])
     if os.environ.get("FAKE_REPLAN_DEPENDS_ON"):

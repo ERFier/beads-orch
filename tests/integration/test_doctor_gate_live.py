@@ -333,13 +333,13 @@ def test_plain_doctor_runs_inside_an_agent_run(app, monkeypatch, tmp_path):
 
 
 def _ticket_with_test_line(ws_app, marker):
-    """A ticket in the fake bd of `app` whose description carries a `TEST:` line."""
+    """A ticket in the fake bd of `app` whose metadata `test` carries a gate command."""
     import subprocess
 
     env = os.environ | {"BEADS_DIR": str(ws_app / ".beads")}
     subprocess.run(
-        ["bd", "create", "--title", f"TEST: touch {marker}", "--description",
-         f"TEST: touch {marker}", "--json"],
+        ["bd", "create", "--title", f"TEST: touch {marker}", "--metadata",
+         json.dumps({"test": f"touch {marker}"}), "--json"],
         cwd=ws_app, env=env, capture_output=True, text=True, check=True,
     )  # fmt: skip
 

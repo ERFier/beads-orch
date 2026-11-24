@@ -21,7 +21,7 @@ def _review(workspace, marker):
     """Run one pass over a review ticket whose fake agent is told `marker`."""
     ws = workspace()
     _configure(ws)
-    desc = "TEST: true\n" + marker
+    desc = marker
     tid = ws.bd(
         REPO,
         "create",
@@ -32,6 +32,8 @@ def _review(workspace, marker):
         "role:impl-simple,architecture-review",
         "-d",
         desc,
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "1",
     )["id"]

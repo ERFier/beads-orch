@@ -100,10 +100,10 @@ def _bd_writes(log):
 
 
 def _ticket(ws, hook=None):
-    desc = "TEST: true" + (f"\nFAKE_HOOK: {hook}" if hook else "")
+    desc = f"FAKE_HOOK: {hook}" if hook else "Update readme"
     return ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", desc, "-p", "1",
+        "--metadata", '{"test": "true"}', "-d", desc, "-p", "1",
     )["id"]  # fmt: skip
 
 

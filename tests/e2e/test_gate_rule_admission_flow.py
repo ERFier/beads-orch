@@ -113,15 +113,16 @@ def _flow(ws, runs_cmds, *, seed_docs: bool):
     # the docs ticket waits for approval, so its merge starts after the full gate's ticket exists
     docs_id = ws.bd(
         TOOLKIT, "create", "Update readme", "-t", "task", "-l", "role:impl-simple",
-        "-d", "TEST: true\nFAKE_NO_CHANGE",
+        "-d", "FAKE_NO_CHANGE", "--metadata", '{"test": "true"}',
     )["id"]  # fmt: skip
     for _ in range(6):
         ws.orch("run", "--once")
         if ws.orch("pending").strip():
             break
     full_id = ws.bd(
-        PIPELINE, "create", "Plain one", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
-    )["id"]
+        PIPELINE, "create", "Plain one", "-t", "task", "-l", "role:impl-simple",
+        "--metadata", '{"test": "true"}',
+    )["id"]  # fmt: skip
     assert ws.approve_all()
     for _ in range(12):
         ws.orch("run", "--once", timeout=300)

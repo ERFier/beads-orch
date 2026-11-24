@@ -65,7 +65,7 @@ def test_req561_flaky_rerun_with_test_ids(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "repos", {"db": {"gate_rerun": "true"}}, raising=False)
     first = "echo 'FAILED tests/test_a.py::test_x[gitlab]'; exit 1"
-    ok, *_ = gates.run_gate("db", {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    ok, *_ = gates.run_gate("db", {"id": "t-1", "metadata": {"test": first}}, str(repo))
     assert ok is True
     lines = [x for x in journal.read() if x["type"] == "gate"]
     run1, run2 = (
@@ -102,7 +102,7 @@ def test_req561_hostile_output_yields_only_bounded_checked_ids(tmp_path, monkeyp
     ids = [*hostile[:3], *good[:6], *hostile[3:], *good[6:]]
     body = "; ".join(f"echo 'FAILED {t}'" for t in ids)
     first = f"{body}; exit 1"
-    ok, *_ = gates.run_gate("db", {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    ok, *_ = gates.run_gate("db", {"id": "t-1", "metadata": {"test": first}}, str(repo))
     assert ok is True
     rerun = [x for x in _gate_lines() if x["stage"] == "rerun"]
     assert len(rerun) == 1
@@ -118,7 +118,7 @@ def test_req561_failed_rerun_has_no_flaky_tests(tmp_path, monkeypatch):
     repo = _gate_env(tmp_path, monkeypatch)
     monkeypatch.setattr(C, "repos", {"db": {"gate_rerun": "exit 1"}}, raising=False)
     cmd = "echo 'FAILED tests/test_a.py::t'; exit 1"
-    ok, *_ = gates.run_gate("db", {"id": "t-1", "description": f"TEST: {cmd}"}, str(repo))
+    ok, *_ = gates.run_gate("db", {"id": "t-1", "metadata": {"test": cmd}}, str(repo))
     assert ok is False
     lines = _gate_lines()
     assert [x["stage"] for x in lines].count("rerun") == 1
@@ -128,7 +128,7 @@ def test_req561_failed_rerun_has_no_flaky_tests(tmp_path, monkeypatch):
 @pytest.mark.req("REQ-561")
 def test_req561_passing_first_run_has_no_rerun_line(tmp_path, monkeypatch):
     repo = _gate_env(tmp_path, monkeypatch)
-    ok, *_ = gates.run_gate("db", {"id": "t-1", "description": "TEST: true"}, str(repo))
+    ok, *_ = gates.run_gate("db", {"id": "t-1", "metadata": {"test": "true"}}, str(repo))
     assert ok is True
     lines = _gate_lines()
     assert lines and all(x["stage"] != "rerun" for x in lines)
@@ -139,7 +139,7 @@ def test_req561_passing_first_run_has_no_rerun_line(tmp_path, monkeypatch):
 def test_req561_timed_out_first_run_has_no_flaky_tests(tmp_path, monkeypatch):
     repo = _gate_env(tmp_path, monkeypatch, timeout_s=1)
     cmd = "echo 'FAILED tests/test_a.py::t'; sleep 30"
-    ok, *_ = gates.run_gate("db", {"id": "t-1", "description": f"TEST: {cmd}"}, str(repo))
+    ok, *_ = gates.run_gate("db", {"id": "t-1", "metadata": {"test": cmd}}, str(repo))
     assert ok is False
     lines = _gate_lines()
     assert all("flaky_tests" not in x for x in lines)

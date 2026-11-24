@@ -31,9 +31,20 @@ def _setup(workspace, field, *, no_change=False):
     )
     path.write_text(text, encoding="utf-8")
     _git(ws, "commit", "-qam", "Wrap", repo="sys")
-    desc = "TEST: true" + ("\nFAKE_NO_CHANGE" if no_change else "")
+    desc = ["-d", "FAKE_NO_CHANGE"] if no_change else []
     tid = ws.bd(
-        REPO, "create", "Do nothing", "-t", "task", "-l", "role:impl-simple", "-d", desc, "-p", "1"
+        REPO,
+        "create",
+        "Do nothing",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        *desc,
+        "--metadata",
+        '{"test": "true"}',
+        "-p",
+        "1",
     )["id"]
     ws.orch("run", "--once", "--max", "1")
     return ws, tid

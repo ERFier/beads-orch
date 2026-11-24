@@ -57,7 +57,7 @@ def _writes(log):
 def _ticket(ws):
     return ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", "TEST: true", "-p", "1",
+        "--metadata", '{"test": "true"}', "-p", "1",
     )["id"]  # fmt: skip
 
 
@@ -155,7 +155,7 @@ def test_req32_e_one_popen_argument_list_no_shell_true(monkeypatch, tmp_path, sh
     monkeypatch.setattr(util.subprocess, "Popen", spy)
     wt = tmp_path / "wt"
     wt.mkdir()
-    ok, _why, _kind = gates.run_gate("r", {"description": "TEST: true"}, wt)
+    ok, _why, _kind = gates.run_gate("r", {"metadata": {"test": "true"}}, wt)
     assert ok
     assert len(calls) == 1
     args, kw = calls[0]

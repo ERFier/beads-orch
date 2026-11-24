@@ -237,8 +237,8 @@ def test_req106_foreign_unit_of_a_second_db_sharing_the_git_dir(workspace, tmp_p
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: touch gate-marker; echo run >> {marker}\n",
+        "--metadata",
+        json.dumps({"test": f"touch gate-marker; echo run >> {marker}"}),
         "-p",
         "1",
     )["id"]

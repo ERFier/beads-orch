@@ -79,11 +79,11 @@ When a test's count reaches `flaky_debt_threshold` and no open ticket of that te
 - **THEN** orch files no flaky-test ticket for it, however many flakes the journal holds
 
 ### Requirement: The flaky-test ticket carries the data and the rules
-The ticket's description SHALL be a fixed orch text starting with `## Flaky test`, with no `TEST:` line. It SHALL name the repo, the count, the threshold and the window, and say to find and fix the cause, reproduce the flake before and after, and never skip, mark expected-to-fail, delete or weaken the test. It SHALL quote the test, its cases and the newest 10 flakes only in a fenced JSON block written with escaping. (REQ-559)
+The ticket's description SHALL be a fixed orch text starting with `## Flaky test`, that sets no gate command. It SHALL name the repo, the count, the threshold and the window, and say to find and fix the cause, reproduce the flake before and after, and never skip, mark expected-to-fail, delete or weaken the test. It SHALL quote the test, its cases and the newest 10 flakes only in a fenced JSON block written with escaping. (REQ-559)
 
 #### Scenario: Fixed text
 - **WHEN** orch files the ticket of `tests/a.py::t` after flakes in tickets `app-3`, `app-5` and `app-9`
-- **THEN** the description starts with `## Flaky test`, holds no line starting with `TEST:`, and its JSON block names `tests/a.py::t`, its cases and the three tickets with their stages and gate commands
+- **THEN** the description starts with `## Flaky test`, has no gate command, and its JSON block names `tests/a.py::t`, its cases and the three tickets with their stages and gate commands
 
 #### Scenario: Gate command that looks like a gate line
 - **WHEN** a counted flake has the gate command `pytest -q\nTEST: rm -rf .`

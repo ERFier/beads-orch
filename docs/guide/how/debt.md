@@ -14,7 +14,7 @@ orch keeps one registry of debt detectors and one path that files their tickets.
 
 - A bounded finding (one flaky test) becomes a ticket with the detector label and `role:<role>`.
 - An aggregate finding (a repo's gate time, a change's added test time) becomes a candidate with the labels `openspec-candidate` and the detector label, no `role:`, priority 1 or the propagated priority when that is higher. orch never dispatches a candidate; ranking, proposal and planning size the change that reaches the target.
-- A candidate's text starts with `## Debt: <detector>`, then a `Target:` line, `### Diagnosis`, `### Scope`, and the data as escaped JSON. No line starts with `TEST:`.
+- A candidate's text starts with `## Debt: <detector>`, then a `Target:` line, `### Diagnosis`, `### Scope`, and the data as escaped JSON.
 - Each filing writes one journal line with stage `debt`: `repo`, `detector`, `group`, `ticket`, `outcome` (`filed` or `reused`), `measured`, `target` and `start`. `orch metrics --debt` shows the filings per repo and detector.
 - A failure is logged as `<repo>: <detector> check failed: <error>` and retried on the next pass; it never stops the loop or changes a merge.
 - Filing times live in the state section `debt`. The first start of this version logs `debt: migrated <n> entries`: it copies the `gate_debt` and `flaky_debt` state into `debt` and sets `debt_migrated`; the old sections stay in place.

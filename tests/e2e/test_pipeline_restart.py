@@ -128,7 +128,17 @@ def _orch(ws, *args):
 
 def _ticket(ws, title="Work"):
     return ws.bd(
-        REPO, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1"
+        REPO,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+        "-p",
+        "1",
     )["id"]
 
 
@@ -247,8 +257,8 @@ def test_req154_g_an_install_change_during_an_agent_run_still_stops_the_loop(
             "task",
             "-l",
             "role:impl-simple",
-            "-d",
-            "TEST: true",
+            "--metadata",
+            '{"test": "true"}',
             "-p",
             "2",
         )["id"],
@@ -390,8 +400,10 @@ def _sleeper_in(ws, repo, title, prio, *flags):
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        "\n".join(["TEST: true", *flags]),
+        "\n".join(flags),
         "-p",
         str(prio),
     )["id"]
@@ -612,8 +624,10 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
         "task",
         "-l",
         "role:impl-simple,security-sensitive",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\n{hold}",  # held like Slow: it cannot finish before the command hold
+        f"{hold}",  # held like Slow: it cannot finish before the command hold
         "-p",
         "2",
     )["id"]
@@ -672,7 +686,7 @@ def _pool_wait(self, timeout):
     if timeout == 0 and _at_restart.is_set() and not _published.is_set():
         _held.set()  # held right after the collect, before the next offers
         assert _published.wait(30)
-        _bd.bd_create(os.environ["LATE_DB"], "Late", "TEST: true", ["role:impl-simple"], 3)
+        _bd.bd_create(os.environ["LATE_DB"], "Late", "late", ["role:impl-simple"], 3, metadata={"test": "true"})
     elif _published.is_set():
         _after[0] += 1
         if _after[0] == 3:
@@ -762,7 +776,7 @@ def _pool_wait(self, timeout):
     if _published.is_set() and not os.path.exists(_log):
         _after[0] += 1
         if _after[0] == 1:  # work that appears once the restart is pending must not start
-            _bd.bd_create(os.environ["LATE_DB"], "Late", "TEST: true", ["role:impl-simple"], 3)
+            _bd.bd_create(os.environ["LATE_DB"], "Late", "late", ["role:impl-simple"], 3, metadata={"test": "true"})
         if _after[0] == int(os.environ["WAITS"]):
             _touch(os.environ["RELEASE"])
     return ended

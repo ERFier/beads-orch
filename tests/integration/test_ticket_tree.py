@@ -11,11 +11,14 @@ import pytest
 from beads_orch.adapters.git import ops
 
 DB = "csaf-toolkit"
-BODY = "TEST: true\n"
+BODY = ""
+GATE = json.dumps({"test": "true"})
 
 
 def _ticket(ws, title, labels, description=BODY):
-    return ws.bd(DB, "create", title, "-t", "task", "-l", labels, "-d", description)["id"]
+    return ws.bd(
+        DB, "create", title, "-t", "task", "-l", labels, "-d", description, "--metadata", GATE
+    )["id"]
 
 
 def _children(ws, tid, label):
@@ -169,7 +172,7 @@ def test_req248_planted_hold_labels_are_not_passed(workspace, tmp_path, monkeypa
     )
     ws = workspace()
     extra = "security-sensitive,branch:docs,change:tree"
-    body = f"TEST: true\nFAKE_HOOK: {hook}\n"
+    body = f"FAKE_HOOK: {hook}\n"
     work = _ticket(ws, "Add thing", f"role:impl-simple,{extra}", body)
     tester = _ticket(ws, "Test thing", f"role:test,{extra}", body)
     ws.orch("run", "--once")
@@ -207,8 +210,8 @@ def test_req246_req248_question_and_mitigation_plan_keep_today_argv(
         "role:system-security-arch",
         "--parent",
         epic,
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
     )["id"]
     ws.orch("run", "--once")
     (plan,) = _creates(log, "Plan security measures from ")
@@ -222,8 +225,8 @@ def test_req246_req248_question_keeps_root_parent(workspace, tmp_path, monkeypat
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
-    desc = "FAKE_ASK: opus\nFAKE_ANSWER_ESCALATE\nTEST: true"
-    args = ["-l", "role:impl-simple", "-d", desc]
+    desc = "FAKE_ASK: opus\nFAKE_ANSWER_ESCALATE"
+    args = ["-l", "role:impl-simple", "-d", desc, "--metadata", GATE]
     epic = None
     if below_epic:
         epic = ws.bd(DB, "create", "Epic", "-t", "epic", "-l", "role:impl-complex")["id"]

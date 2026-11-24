@@ -117,8 +117,10 @@ def _prepare(ws, tmp_path, monkeypatch, n=1):
             "task",
             "-l",
             "role:impl-simple",
+            "--metadata",
+            json.dumps({"test": f"env > {gate}"}),
             "-d",
-            f"TEST: env > {gate}\nFAKE_HOOK: {hook}",
+            f"FAKE_HOOK: {hook}",
             "-p",
             "1",
         )
@@ -239,8 +241,10 @@ def _engine_agent_run(workspace, monkeypatch, tmp_path, endpoint_toml, extra_env
         "task",
         "-l",
         "role:impl-simple",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )

@@ -167,7 +167,7 @@ notes/*
 | REQ-152 | security | [(command records hold no output and no secrets of orch's own making — *change-pipeline*, ADR-0026 D5)](REQ-152.md) |
 | REQ-153 | security | [(the release moves only configured refs forward, creates only a new tag, never pushes and commits only the changelog — *](REQ-153.md) |
 | REQ-154 | security | [(`restart-self` runs the same installed orch once, at a safe point — *change-pipeline* "Restart of orch itself", ADR-002](REQ-154.md) |
-| REQ-155 | security | [(the proposer gets candidate text only as bounded, escaped data below orch's own `TEST:` line — *change-pipeline* "Propo](REQ-155.md) |
+| REQ-155 | security | [(the proposer gets candidate text only as bounded, escaped data below orch's own text (amended by ADR-0181: the gate com](REQ-155.md) |
 | REQ-156 | security | [(a proposal reaches the base only through the gates and, by default, `orch approve`; autonomy 3 is bounded — *change-pip](REQ-156.md) |
 | REQ-157 | security | [(close-candidates and plan notes write only to live candidates, with fixed text, never a role — *change-pipeline* (close](REQ-157.md) |
 | REQ-158 | security | [(holds never stop the loop, never dispatch, and carry only cleaned, redacted output — *change-pipeline* "Failed steps ho](REQ-158.md) |
@@ -186,10 +186,10 @@ notes/*
 | REQ-171 | security | [(JUnit reports are parsed with limits and only known fields — *run-journal* "Test reports", ADR-0028 D4)](REQ-171.md) |
 | REQ-172 | security | [(the report never changes a gate, and its directory is orch's and removed — *acceptance-gate*, *run-journal*, ADR-0028 D](REQ-172.md) |
 | REQ-173 | merged | into REQ-110, case (h) |
-| REQ-174 | security | [(the debt ticket carries no `TEST:` line, is filed at most once per window and never stops the loop — *gate-debt*, ADR-0](REQ-174.md) |
+| REQ-174 | security | [(the debt ticket carries no gate command (before ADR-0181: no `TEST:` line), is filed at most once per window and never](REQ-174.md) |
 | REQ-175 | security | [(this repo's selector reads only the data file, executes nothing and selects everything when unsure — *test-harness*, AD](REQ-175.md) |
 | REQ-176 | spec | acceptance-gate: integration_test_command is validated; gate-debt: A gate target is configured per repo |
-| REQ-177 | security | [(the test-debt candidate and its notes carry no `TEST:` line, no agent-chosen title and no role — *test-budget*, ADR-002](REQ-177.md) |
+| REQ-177 | security | [(the test-debt candidate and its notes carry no gate command (before ADR-0181: no `TEST:` line), no agent-chosen title a](REQ-177.md) |
 | REQ-178 | spec | test-budget: A change over budget is noted and becomes a candidate |
 | REQ-179 | spec | test-budget: The budget check never changes the merge |
 | REQ-180 | spec | test-budget: Each change's test cost is measured from the journal |

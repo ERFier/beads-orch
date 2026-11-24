@@ -2,7 +2,7 @@
 
 Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-9tio` · Spec `openspec/changes/flaky-debt` · Builds on [ADR-0022](0022-run-journal-and-usage.md) (run journal), [ADR-0049](0049-gate-profile-journal.md) (gate lines), [ADR-0079](0079-gate-backends.md) (gate backends and the rerun), [ADR-0086](0086-layered-config.md) (key catalogue and classes) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0164](0164-architecture-review.md) (D3): a newly filed flaky ticket also requests an architecture review; [ADR-0166](0166-debt-framework.md) (D3): filing via debt framework; state flaky_debt replaced by debt[flaky-debt]; REQ-558/560 modified. Edited in place: 2026-11-09: new flaky ticket calls app.archreview.request_review (ADR-0164).
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0164](0164-architecture-review.md) (D3): a newly filed flaky ticket also requests an architecture review; [ADR-0166](0166-debt-framework.md) (D3): filing via debt framework; state flaky_debt replaced by debt[flaky-debt]; REQ-558/560 modified; [ADR-0181](0181-gate-command-only-from-metadata.md) (D5). Edited in place: 2026-11-09: new flaky ticket calls app.archreview.request_review (ADR-0164).
 
 > **Note (2026-11-09):** The flaky-debt check is now a detector of the debt framework ([ADR-0166](0166-debt-framework.md)).
 

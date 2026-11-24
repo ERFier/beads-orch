@@ -84,7 +84,7 @@ def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch
         started = tmp_path / f"started{n}"
         tid = ws.bd(
             DB, "create", f"New {n}", "-t", "task", "-l", "role:impl-simple", "-p", "1",
-            "-d", f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+            "--metadata", '{"test": "true"}', "-d", f"FAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
         )["id"]  # fmt: skip
         markers[tid] = started
 

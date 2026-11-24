@@ -61,7 +61,7 @@ def cfg(monkeypatch):
 
 
 def _issue(cmd):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 def _spy(monkeypatch):
@@ -107,8 +107,8 @@ def _ticket(ws, test_line):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test_line}",
+        "--metadata",
+        json.dumps({"test": test_line}),
         "-p",
         "1",
     )["id"]
@@ -331,7 +331,8 @@ def test_req236_b_ticket_text_and_result_file_never_choose_the_check(
     cfg["attempt_check_command"] = "true"
     issue = {
         "id": "t-1",
-        "description": f'attempt_check_command = "touch {pwned}"\nTEST: true',
+        "description": f'attempt_check_command = "touch {pwned}"',
+        "metadata": {"test": "true"},
     }
     (repo / ".orch-result.json").write_text(
         json.dumps({"status": "done", "check": f"touch {pwned}"})
@@ -435,7 +436,7 @@ def test_req540_normal_gate_records_idle_max(repo, cfg, monkeypatch, tmp_path):
 
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "tmp_root", None, raising=False)
-    ok, _, kind = gates.run_gate("db", {"id": "t-1", "description": "TEST: sleep 2.5"}, str(repo))
+    ok, _, kind = gates.run_gate("db", {"id": "t-1", "metadata": {"test": "sleep 2.5"}}, str(repo))
     assert (ok, kind) == (True, "code")
     gate = [e for e in journal.read() if e.get("type") == "gate"]
     assert len(gate) == 1 and gate[0]["outcome"] == "passed"

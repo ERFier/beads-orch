@@ -26,12 +26,12 @@ lines = 1282
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."src/beads_orch/app/doctor.py"]
-lines = 2294
-reason = "ratchet start 2141; +9 bdpnz.9 gate-field probe; +55 bdne1.10; +54 l5r2j.10; x7qd5.6 gate_trend_pct; 5i2t6 +27 detached-checkout probe; shares doctor.py private helpers, a split needs a new module plus boundary entries; reduce via size-debt candidate"
+lines = 2305
+reason = "ratchet start 2141; REQ-736, REQ-742, gate_trend_pct, detached-checkout probe; beads-orch-tis1u.11 +11 gate wording; gate-selection probe merged from develop (beads-orch-tis1u.19); shares private helpers, cannot move; size-debt candidate"
 
 [files."src/beads_orch/app/gitops.py"]
-lines = 2533
-reason = "raised by beads-orch-cx32s: membership adoption (adopt_member, _target_change, _parent_chain, _hold_member, held_change) uses change_of, is_member and this module's private repos; moving it needs a new module and boundary entries; reduce via size-debt candidate"
+lines = 2554
+reason = "raised by cx32s (membership adoption) and tis1u.10 (hold_without_gate beside hold_human/notes_append, whose private helpers it uses; a split needs a new module and boundary entries); size-debt candidate"
 
 [files."src/beads_orch/app/kinds/common.py"]
 lines = 1034
@@ -70,8 +70,8 @@ lines = 1047
 reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4676
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-0bpgk.5 (the flow test asserts the member dependency and log line; the test stays in this file)"
+lines = 4733
+reason = "ratchet start; raised by beads-orch-0bpgk.5 (member dependency test), beads-orch-tis1u.5 (gate commands in metadata), beads-orch-tis1u.9 (+23, ADR-0181 e2e test shares the flow fixtures, cannot move in this change); size-debt candidate"
 
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1785

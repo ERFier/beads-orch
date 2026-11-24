@@ -484,8 +484,8 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        '{"test": "true"}',
         "-p",
         "0",
     )["id"]
@@ -608,6 +608,17 @@ def test_rerun_of_a_member_with_a_kept_worktree_gets_the_moved_base(workspace, t
     record = tmp_path / "checkouts.txt"
     ws = workspace()
     _configure(ws, gate=f"test -f {ok}", record_checkout=record)
+    # bd stores a bare `true` as a JSON boolean, so the member's gate command "true" is never a
+    # metadata string (ADR-0181: no description fallback); the attempt gate must pass by itself.
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            "integration_branches = true\n",
+            'integration_branches = true\nattempt_test_command = "true"\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
     _plan(ws)
     member = "csaf-toolkit-001.2"
     failed = ""

@@ -36,7 +36,7 @@ When `[repos.<db>] fix_command` is a non-empty string, orch SHALL run it in the 
 When the fix command exits non-zero, times out or its `gate_setup` fails, orch SHALL log `<ticket>: fix command failed (<cause>)`, add the same text to the ticket history, and go on to the commit and the attempt gate with the worktree as the command left it. It SHALL NOT count an attempt, set a label or hold the ticket for it. (REQ-685)
 
 #### Scenario: Fixer exits non-zero
-- **WHEN** `fix_command` is `touch partial && exit 3` and the agent reports `done` with work that passes the ticket's `TEST:` line
+- **WHEN** `fix_command` is `touch partial && exit 3` and the agent reports `done` with work that passes the ticket's gate command
 - **THEN** orch logs `fix command failed (exit 3)`, the commit contains `partial`, and the attempt gate passes
 
 #### Scenario: Fixer setup fails

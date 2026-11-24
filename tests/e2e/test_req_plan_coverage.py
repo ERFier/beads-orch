@@ -31,7 +31,7 @@ def bd(*x):
 def epic():
     return bd("create", "Spec feature", "-t", "epic", "-d", "x", "--parent", tid.split(".")[0])["id"]
 def mk(title, line, typ="task", labels="role:impl-simple", parent=None):
-    a = ["create", title, "-t", typ, "-l", labels, "-d", "Spec: " + ref + "\\n" + line + "\\nTEST: true"]
+    a = ["create", title, "-t", typ, "-l", labels, "-d", "Spec: " + ref + "\\n" + line, "--metadata", '{"test": "true"}']
     if parent:
         a += ["--parent", parent]
     return bd(*a)["id"]

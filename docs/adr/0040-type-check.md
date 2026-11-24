@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-25 · Builds on ADR-0004 and ADR-0035 (stdlib-only runtime package, dev tools in the `dev` extra with upper bounds), ADR-0011 (gate script, `gate_setup`, `ORCH_GATE_STATUS`), ADR-0013 (gate rerun, Decision 3; gate reuse), ADR-0022 (run journal), ADR-0028 (gate scope) · Amends ADR-0011 (one new `ORCH_GATE_STATUS` value) and the rerun requirement REQ-49
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0181](0181-gate-command-only-from-metadata.md) (D1).
+
 ## Context
 
 This change takes two candidates (`openspec/changes/type-check/proposal.md`):

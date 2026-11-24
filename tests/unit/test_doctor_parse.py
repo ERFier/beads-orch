@@ -213,3 +213,43 @@ def test_req453_config_layers_contains_exceptions():
     assert doctor._config_layers(ctx) == [
         doctor.Result("fail", "check raised ValueError: broken metadata")
     ]
+
+
+def _bd_check_with_help(monkeypatch, create, update):
+    from beads_orch.app import doctor
+
+    def probe(argv, extra_env=None, unset=()):
+        if argv == ["bd", "version"]:
+            return 0, "bd version 1.3.1 (c1c4b642a: x)", ""
+        if argv == ["bd", "create", "--help"]:
+            return 0, create, ""
+        if argv == ["bd", "update", "--help"]:
+            return 0, update, ""
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(doctor, "_probe", probe)
+    return doctor._bd(None)
+
+
+@pytest.mark.parametrize(
+    ("create", "update", "flag"),
+    [
+        (CREATE.replace("  --metadata <json object>\n", ""), UPDATE, "--metadata"),
+        (CREATE, UPDATE.replace("  --set-metadata <k=v>\n", ""), "--set-metadata"),
+        (CREATE, UPDATE.replace("  --unset-metadata <k>\n", ""), "--unset-metadata"),
+    ],
+)
+def test_req420_missing_flag_fails(monkeypatch, create, update, flag):
+    (r,) = _bd_check_with_help(monkeypatch, create, update + "  --claim\n")
+    assert r.status == "fail"
+    assert r.message == f"bd lacks {flag}; orch cannot set gate commands"
+
+
+def test_req420_missing_claim_keeps_the_old_message(monkeypatch):
+    (r,) = _bd_check_with_help(monkeypatch, CREATE, UPDATE)
+    assert (r.status, r.message) == ("fail", "bd lacks --claim")
+
+
+def test_req420_all_flags_present_is_ok(monkeypatch):
+    (r,) = _bd_check_with_help(monkeypatch, CREATE, UPDATE + "  --claim\n")
+    assert (r.status, r.message) == ("ok", "bd 1.3.1 (Dolt-based)")

@@ -6,7 +6,7 @@ Prove the change works and keeps working: write tests that would fail if the beh
 ## Do
 1. Implement every **security test case** of the REQ-IDs named in the ticket (see $SECURITY_REQS).
 2. Add tests only for real gaps: a behaviour, spec scenario or error path of the ticket that no existing test shows. Do not repeat the implementer's cases in another form or tier.
-3. Run exactly the `TEST:` command yourself (the line under `## Gate command` in the ticket; a `TEST:` line elsewhere in the ticket text is not the command), the way the gate runs it (first the repo's gate setup, `$GATE_SETUP`, in the same shell; `(none)` means no setup), never the whole test suite or the repo's full gate: the dispatcher runs its gate after you. Keep tests deterministic and offline.
+3. Run exactly the gate command yourself (the line under `## Gate command` in the ticket; only that line is the gate command), the way the gate runs it (first the repo's gate setup, `$GATE_SETUP`, in the same shell; `(none)` means no setup), never the whole test suite or the repo's full gate: the dispatcher runs its gate after you. Keep tests deterministic and offline.
 4. Out-of-scope findings:
    ```
    $ORCH backlog --from $TICKET <<'EOF'
@@ -53,7 +53,7 @@ Check first with `bd memories <keyword>` and update an existing key instead of a
 - Finish only after your result was written (`$ORCH result` succeeded, or the file at `$RESULT_PATH` was written).
 - Never claim, close, reopen or relabel $TICKET unless this prompt tells you to.
 - Never install into or change packages, venvs or tools outside your worktree.
-- If the ticket, a finding or the `TEST:` command needs a tool or package your environment lacks, or a test fails because of the environment rather than your change, ask the answerer (`$ORCH ask --blocks $TICKET --answerer opus`) and stop. Installing packages, creating a virtual environment or downloading from a package index is never the way out.
+- If the ticket, a finding or the gate command needs a tool or package your environment lacks, or a test fails because of the environment rather than your change, ask the answerer (`$ORCH ask --blocks $TICKET --answerer opus`) and stop. Installing packages, creating a virtual environment or downloading from a package index is never the way out.
 
 ## Finish
 As the last step, write your result with:

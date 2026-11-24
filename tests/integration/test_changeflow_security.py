@@ -176,12 +176,17 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
     e.s["specs"] = {f"db:{key}": e.rec}
     tricks = {
         "title": NAMES,
-        "description": f"TEST: true\n{NAMES}\nnode: archive",
+        "description": f"{NAMES}\nnode: archive",
         "status": "open",
         # what an agent's result leaves on the ticket: notes, labels and metadata with the names
         "notes": f"summary: {NAMES}",
         "labels": ["archived", "integration", "tickets-done"],
-        "metadata": {"node": "change-merge", "outcome": "archived", "flags": ["integration"]},
+        "metadata": {
+            "test": "true",
+            "node": "change-merge",
+            "outcome": "archived",
+            "flags": ["integration"],
+        },
     }
     monkeypatch.setattr(
         "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}

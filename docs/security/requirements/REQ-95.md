@@ -41,6 +41,10 @@ orch's `base_gate.<db>.since` (at most 50, each fullmatching `_ID_OK` and not st
 an escaped `json.dumps(..., ensure_ascii=True, sort_keys=True)` block in a fence, so no line of the
 description starts with `TEST:` after `strip().upper()`. No id MUST become a command, an argument of
 its own or a path.
+(amended by ADR-0181) In (i), "the `TEST:` text" of another ticket is its gate command from
+`gate_command` (metadata `test`), compared as tokens only; "each ticket's own `TEST:` line" reads
+"each ticket's own metadata `test`"; a description `TEST:` line is neither compared nor run (REQ-31
+(g)).
 
 Offline, `tests/test_gitops.py` unit + flow with a fake gate and a `Popen` spy:
 
@@ -81,3 +85,6 @@ Yes ((j) leading `-` skip recommended)
       title, type, priority and labels are as stated, whose description lists `TEST:x` and
       `tests/unit/test_a.py::test_x` only inside the JSON block, `app.gate.test_cmd` of the created
       issue equals the repo's command, and no file `pwned` exists.
+
+- (amended by ADR-0181) (i) the candidate's text `$(touch pwned) tests/e2e/test_pause.py` is its
+  metadata `test`; the same text only as a description `TEST:` line → no match from it.

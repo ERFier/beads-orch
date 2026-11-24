@@ -99,7 +99,10 @@ def test_req98_d_nonconflicting_moved_base_runs_the_merge_gate_on_the_merged_tre
         encoding="utf-8",
     )
     runs, stale = tmp_path / "gate-runs", tmp_path / "stale-gate"
-    tid = _approvable(ws, f"TEST: echo run >> {runs}; test -f other.txt || touch {stale}")
+    tid = ws.bd(
+        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-p", "1",
+        "--metadata", json.dumps({"test": f"echo run >> {runs}; test -f other.txt || touch {stale}"}),
+    )["id"]  # fmt: skip
     ws.orch("run", "--max", "1")
     runs.unlink()
     stale.unlink(missing_ok=True)
