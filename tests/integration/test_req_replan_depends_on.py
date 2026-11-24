@@ -2,19 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
-from contextlib import nullcontext
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from beads_orch.app import gate as gates
-from beads_orch.app import specs
-from beads_orch.app.agents import Part
-from beads_orch.app.kinds import common as kinds
-from beads_orch.app.kinds import plan, work
+from beads_orch.app.kinds import plan
 from beads_orch.platform.config import C
 from tests.e2e.test_flow import _state_ticket
 
@@ -37,13 +29,7 @@ def env(workspace, monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     logs: list[str] = []
     monkeypatch.setattr("beads_orch.app.kinds.common.log", logs.append)
-    monkeypatch.setattr("beads_orch.app.kinds.work.log", logs.append)
-    monkeypatch.setattr("beads_orch.app.kinds.review.log", logs.append)
     monkeypatch.setattr("beads_orch.app.kinds.plan.log", logs.append)
-    monkeypatch.setattr("beads_orch.app.kinds.answer.log", logs.append)
-    monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
-    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
-    monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
     monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
     monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     ws.bdlog, ws.logs = log, logs
@@ -250,119 +236,27 @@ def test_req38_f_option_like_and_mixed_entries_never_reach_bd(env):
     assert not {"--help", "a b", 7} & set(argv)
 
 
-@pytest.mark.parametrize("kind", ["plan", "work"])
-def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
-    ws = env
+@pytest.mark.parametrize("role", ["plan", "impl-simple"])
+def test_req38_h_other_kinds_ignore_depends_on(workspace, tmp_path, role):
+    """A plan or work result that lists `depends_on` changes no dependency (REQ-38 (h)).
+
+    The fake agent runs through `orch run`; its hook writes the result with the field.
+    """
+    ws = workspace()
     other = _create(ws, "Other", "-l", "change:x")
-    tid = _create(ws, "Work", "-l", "change:x")
-    ws.bdlog.unlink(missing_ok=True)
-    res = {"status": "done", "created": [], "depends_on": [other], "summary": "s"}
-    meta = {"kind": "ok", "tool": "fake"}
-    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "fake")
-    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "fake")
-    ran = []
-
-    def run_agent(*a, **k):
-        ran.append(a)
-        return True, dict(res), dict(meta)
-
-    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
-    monkeypatch.setattr("beads_orch.app.kinds.common.render", lambda *a, **k: "")
-    monkeypatch.setattr("beads_orch.app.kinds.rank.render", lambda *a, **k: "")
-    monkeypatch.setattr("beads_orch.app.kinds.summary.render", lambda *a, **k: "")
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.common.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
+    ran = tmp_path / "ran"
+    hook = tmp_path / "hook.py"
+    hook.write_text(
+        "import json, subprocess\n"
+        f"open({str(ran)!r}, 'a').close()\n"
+        "res = {'status': 'done', 'created': [], 'depends_on': [%r], 'summary': 's'}\n"
+        "subprocess.run(orch + ['result'], input=json.dumps(res), text=True, check=True)\n"
+        "EXIT = 0\n" % other
     )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.review.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.plan.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.answer.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.common.ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.review.ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.plan.ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.answer.ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")]
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.plan.snapshot_lease", lambda *a, **k: nullcontext(Path("/snap"))
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.answer.snapshot_lease", lambda *a, **k: nullcontext(Path("/snap"))
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.rank.snapshot_lease", lambda *a, **k: nullcontext(Path("/snap"))
-    )
-    monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.common._questions",
-        lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.work._questions",
-        lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.plan._questions",
-        lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
-    )
-    monkeypatch.setattr(
-        "beads_orch.app.kinds.answer._questions",
-        lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
-    )
-    monkeypatch.setattr("beads_orch.app.kinds.common.handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr("beads_orch.app.kinds.work.handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr("beads_orch.app.kinds.review.handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr("beads_orch.app.kinds.plan.handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr("beads_orch.app.kinds.answer.handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr("beads_orch.app.kinds.rank.handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr("beads_orch.app.kinds.work.save_state", lambda *a: None)
-    monkeypatch.setattr("beads_orch.app.kinds.rank.save_state", lambda *a: None)
-    monkeypatch.setattr("beads_orch.app.kinds.plan.specs", specs)
-    s = {"tickets": {}, "index": {}, "paused": {}}
-    i = ws.bd(DB, "show", tid)[0]
-    if kind == "plan":
-        plan._process_meta(DB, i, "plan", {"kind": "plan"}, s, "plan")
-        assert f"{tid}: plan done, created []" in ws.logs
-    else:
-        monkeypatch.setattr(
-            "beads_orch.app.kinds.work.ticket_worktree", lambda *a: (str(ws.sys), "b")
-        )
-        monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a: "main")
-        monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a: "main")
-        monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a: "main")
-        monkeypatch.setattr("beads_orch.app.kinds.work.sync_with_base", lambda *a, **k: True)
-        monkeypatch.setattr(
-            "beads_orch.app.kinds.work.reference_lease", lambda *a, **k: nullcontext(("/snap", []))
-        )
-        monkeypatch.setattr(
-            "beads_orch.app.kinds.review.reference_lease",
-            lambda *a, **k: nullcontext(("/snap", [])),
-        )
-        monkeypatch.setattr(
-            "beads_orch.app.kinds.summary.reference_lease",
-            lambda *a, **k: nullcontext(("/snap", [])),
-        )
-        monkeypatch.setattr("beads_orch.app.kinds.work.commit_all", lambda *a, **k: None)
-        monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, ""), raising=False)
-        with contextlib.suppress(Exception):  # only the dep and log lines matter after the run
-            work.process_work(DB, i, "w", {"kind": "work"}, s)
-    assert len(ran) == 1
-    assert dep_adds(ws) == []
-    assert not any("depends_on" in x for x in ws.logs)
+    tid = _create(ws, "Work", "-l", f"role:{role},change:x", "-d", f"TEST: true\nFAKE_HOOK: {hook}")
+    out = ""
+    for _ in range(3):
+        out += ws.orch("run", "--once")
+    assert ran.exists()
+    assert ws.issues(DB)[tid]["deps"] == []
+    assert "depends_on" not in out and "waits for" not in out

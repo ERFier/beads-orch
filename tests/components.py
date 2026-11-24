@@ -485,7 +485,4 @@ def component_marks(tree: ast.Module) -> list[str | None]:
 
 # Temporary (REQ-761, design Decision 2): integration/e2e imports of non-contract modules of
 # another component, per test module, grouped by home. Rewrite tickets remove their entries.
-TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
-    # home: change
-    "tests/integration/test_req_replan_depends_on.py": ("beads_orch.app.kinds.work",),
-}
+TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {}
