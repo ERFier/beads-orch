@@ -487,9 +487,7 @@ def component_marks(tree: ast.Module) -> list[str | None]:
 # another component, per test module, grouped by home. Rewrite tickets remove their entries.
 TEST_IMPORT_DEBT: dict[str, tuple[str, ...]] = {
     # home: change
-    "tests/integration/test_change_security_review.py": ("beads_orch.app.kinds.review",),
     "tests/integration/test_changeflow_security.py": ("beads_orch.app.cli.show",),
     "tests/integration/test_pipeline_release.py": ("beads_orch.app.loop",),
     "tests/integration/test_req_replan_depends_on.py": ("beads_orch.app.kinds.work",),
-    "tests/integration/test_req_threat_tickets_to_change.py": ("beads_orch.app.kinds.review",),
 }
