@@ -71,7 +71,7 @@ reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _
 
 [files."tests/e2e/test_flow.py"]
 lines = 4734
-reason = "ratchet start; raised by beads-orch-0bpgk.5 (member dependency test), beads-orch-tis1u.5 (gate commands in metadata), beads-orch-tis1u.9 (+23, ADR-0181 e2e test shares the flow fixtures, cannot move in this change), beads-orch-mvcry.5 (REQ-760 component marker must sit in the module; no move allowed); size-debt candidate"
+reason = "ratchet start; raised by 0bpgk.5, tis1u.5, tis1u.9 (ADR-0181 e2e test shares the flow fixtures), mvcry.5 (REQ-760 component marker must sit in the module); size-debt candidate"
 
 [files."tests/integration/test_gitops.py"]
 lines = 1502
