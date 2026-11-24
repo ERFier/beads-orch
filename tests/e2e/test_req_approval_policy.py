@@ -36,6 +36,8 @@ from tests.e2e.test_flow_change_integration import (
     _state,
 )
 
+pytestmark = pytest.mark.component("tracker")
+
 PLUGIN = """
 import json
 import os

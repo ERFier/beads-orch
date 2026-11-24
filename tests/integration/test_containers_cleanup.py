@@ -14,6 +14,8 @@ from beads_orch.platform.config import Config
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_agent_wrapper import SRC
 
+pytestmark = pytest.mark.component("gate")
+
 
 def obj(name, project=None):
     labels = {containers.COMPOSE_PROJECT_KEY: project} if project else {}

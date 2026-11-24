@@ -5,9 +5,13 @@ from __future__ import annotations
 import subprocess
 import sys
 
+import pytest
+
 from beads_orch.core import itemdocs
 from beads_orch.core.itemdocs import REQ, Item
 from beads_orch.platform.util import git
+
+pytestmark = pytest.mark.component("runner")
 
 SINGLE = (
     "# Security requirements\n\n## Requirement index\n\nIntro.\n\n"

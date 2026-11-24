@@ -6,6 +6,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _parents, _rev, _state
 
+pytestmark = pytest.mark.component("change")
+
 
 @pytest.fixture(autouse=True)
 def _python_bd(monkeypatch):

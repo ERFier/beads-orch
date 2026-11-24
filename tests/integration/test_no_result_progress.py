@@ -6,6 +6,8 @@ import subprocess
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 HOOK = """\
 import os, subprocess
 here = os.path.dirname(__file__)

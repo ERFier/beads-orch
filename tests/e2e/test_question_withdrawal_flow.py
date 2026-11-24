@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+pytestmark = pytest.mark.component("tracker")
+
 
 def test_question_closed_without_answer_is_withdrawn_and_asker_not_restarted(workspace):
     """An unanswered question keeps its asker idle; once its ticket closes it is withdrawn once."""

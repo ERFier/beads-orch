@@ -18,6 +18,8 @@ from beads_orch.platform.config import C
 from beads_orch.store import state
 from beads_orch.store.changes import changes
 
+pytestmark = pytest.mark.component("change")
+
 DB = "db"
 NAME = "add-x"
 KEY = f"openspec/changes/{NAME}"

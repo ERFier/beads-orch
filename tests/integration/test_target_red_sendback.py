@@ -13,6 +13,8 @@ from beads_orch.app import gitops
 from beads_orch.platform import config as config_module
 from tests.e2e.test_flow import _state_ticket
 
+pytestmark = pytest.mark.component("change")
+
 ITEM = {"id": "t-1", "description": "Files: own.txt"}
 
 

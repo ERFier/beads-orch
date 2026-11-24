@@ -15,6 +15,8 @@ from beads_orch.store.ranking import ranking
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_candidates_cli import RANK_ROLE, _cand, _put, _run
 
+pytestmark = pytest.mark.component("change")
+
 DB = "csaf-toolkit"
 TID = "sys-41"
 CAND = "openspec-candidate"

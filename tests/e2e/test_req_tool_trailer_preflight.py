@@ -14,7 +14,11 @@ import re
 import subprocess
 import sys
 
+import pytest
+
 from tests.e2e.test_flow_tool_lists import DB, _commit_bodies, _ran_tools, _seed, _state, _ws
+
+pytestmark = pytest.mark.component("runner")
 
 FORGED = {
     "status": "done",

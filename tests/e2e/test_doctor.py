@@ -11,7 +11,10 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts"),
+    pytest.mark.component("ops"),
+]
 
 PLUGIN = """
 from beads_orch.app import doctor

@@ -31,6 +31,8 @@ from tests.integration.test_pipeline_follow_up import (  # noqa: F401 - fixtures
 )
 from tests.pipeline_modules import having as pipeline_having
 
+pytestmark = pytest.mark.component("change")
+
 env = fx.env  # the fixture of the follow-up tests: a temporary repo with the fake bd
 AT = "2026-11-06T10:00:00Z"
 COMMIT = "e1ada9c2" + "0" * 32

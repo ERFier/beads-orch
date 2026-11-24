@@ -15,6 +15,8 @@ from beads_orch.app import gate as gates
 from beads_orch.app.gitops import C
 from beads_orch.platform import util
 
+pytestmark = pytest.mark.component("gate")
+
 
 def g(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
@@ -401,25 +403,6 @@ def test_req170_f_removed_after_pass(env, tmp_path):
     out = setup_cmd(env, tmp_path)
     assert merge_gate(env)[0]
     assert not os.path.exists((out / "path").read_text().strip())
-
-
-@pytest.mark.req("REQ-170")
-def test_req170_g_pipeline_command_step_gets_no_gate_variable(env, tmp_path, monkeypatch):
-    from beads_orch.app.pipeline import human as app_pipeline_human
-
-    assert app_pipeline_human.run_command is gate_adapter.run_command
-    seen = []
-    real = util.sh
-
-    def spy(c, *a, **k):
-        seen.append(k.get("extra_env"))
-        return real(c, *a, **k)
-
-    monkeypatch.setattr(util, "sh", spy)
-    gate_adapter.run_command("db", env, "true", 30)
-    # ORCH_GATE_PHASES is offered to every local gate run (REQ-533); the files are not
-    names = {k for e in seen if e for k in e if k.startswith("ORCH_GATE_")}
-    assert seen and names <= {"ORCH_GATE_PHASES"}
 
 
 @pytest.mark.req("REQ-692")

@@ -18,6 +18,8 @@ from tests.conftest import path_behind_fakes, write_failing_bd
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_req_agent_env import HOOK, PROMPTS, SRC
 
+pytestmark = pytest.mark.component("runner")
+
 
 def test_req11_prompts_hide_install(workspace, monkeypatch, tmp_path):
     ws = workspace()

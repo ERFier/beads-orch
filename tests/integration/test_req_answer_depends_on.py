@@ -16,6 +16,8 @@ from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 
 

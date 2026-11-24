@@ -14,6 +14,8 @@ from beads_orch.app.cli.setup import cmd_init, detect_base_branch
 from beads_orch.platform.config import Config
 from tests.cli_modules import having as cli_having
 
+pytestmark = pytest.mark.component("ops")
+
 DENYLIST = ("csaf", "kunbus", "apt-inventory", "package_finder", "keycloak")
 
 

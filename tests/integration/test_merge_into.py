@@ -15,6 +15,8 @@ from tests.fakes.vcs import checkouts_of as _vcs_checkouts_of
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.fakes.vcs import move_branch as _vcs_move_branch
 
+pytestmark = pytest.mark.component("git")
+
 
 def g(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

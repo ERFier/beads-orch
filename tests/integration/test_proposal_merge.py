@@ -7,7 +7,7 @@ import pytest
 from beads_orch.app import gitops
 from tests.integration.test_req_merge_mechanics import env, g  # noqa: F401
 
-pytestmark = pytest.mark.req("REQ-156")
+pytestmark = [pytest.mark.req("REQ-156"), pytest.mark.component("change")]
 
 
 def proposal(env, *files):  # noqa: F811

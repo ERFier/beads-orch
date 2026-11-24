@@ -10,6 +10,8 @@ from beads_orch.app.kinds import plan as kinds_plan
 from beads_orch.platform import config as platform_config
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 HOLD = ["needs-human", "ready-to-merge", "awaiting-repo", "awaiting-review"]
 

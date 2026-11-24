@@ -16,6 +16,8 @@ from beads_orch.app.cli import approve as app_cli_approve
 from beads_orch.app.cli import pipeline as app_cli_pipeline
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("ops")
+
 DB = "csaf-toolkit"
 BRANCH = "feature/work"
 WRITE_VERBS = {"create", "update", "close", "label", "dep", "remember", "comment"}

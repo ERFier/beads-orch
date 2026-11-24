@@ -24,6 +24,8 @@ from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_merge_mechanics import Recorder, commit, g, human_commit
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 SPEC = f"{DB}:openspec/changes/x"
 

@@ -23,6 +23,8 @@ from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.merges import steps as merge_steps
 
+pytestmark = pytest.mark.component("change")
+
 DB = "db"
 KEY = f"{DB}:replan/x-7"
 PARENT = {"id": "x-7", "title": "Parent", "issue_type": "bug", "labels": []}

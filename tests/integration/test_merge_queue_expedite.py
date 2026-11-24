@@ -15,6 +15,8 @@ from tests.integration.test_req_approval_head import (
     g,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 
 def _unit(e, priority, name):
     tid = e.ws.bd(DB, "create", name, "-t", "task", "-l", "role:impl-simple", "-p", str(priority))[

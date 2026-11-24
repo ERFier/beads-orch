@@ -14,6 +14,8 @@ import pytest
 
 from tests.conftest import PROC_DEADLINE, install_fakes
 
+pytestmark = pytest.mark.component("telemetry")
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "orch_stats.py"
 START = 1792231200
 RUN_COLUMNS = (

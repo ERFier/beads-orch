@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
 from tests.e2e.test_req_base_sync import NOTE, _conflicting, _git, _head, _hook, _ticket
+
+pytestmark = pytest.mark.component("git")
 
 DB = "csaf-toolkit"
 

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+pytestmark = pytest.mark.component("gate")
+
 SENTINEL = "GATE_SETUP_SENTINEL"
 HOOK = """
 import re, subprocess

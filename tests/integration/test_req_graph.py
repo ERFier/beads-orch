@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from beads_orch.core import flowdef as core_flowdef
 from tests.integration.test_req_approval_head import DB, _change, env  # noqa: F401
 from tests.integration.test_req_merge_mechanics import g
+
+pytestmark = pytest.mark.component("ops")
 
 REPO = "csaf-toolkit"
 

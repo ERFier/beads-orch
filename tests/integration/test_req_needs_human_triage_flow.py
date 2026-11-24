@@ -14,6 +14,8 @@ from beads_orch.services.questions import QuestionRouter, QuestionSettings
 from beads_orch.store.questions import FileQuestions
 from tests.integration.test_req_question_triage import DB, ask, make_env, qfile, qid_of, sent
 
+pytestmark = pytest.mark.component("tracker")
+
 TRIAGE = 'question_triage = "answer-opus"\nneeds_human_triage = true\n'
 OLD_TRIAGE = 'question_triage = "answer-opus"\n'
 

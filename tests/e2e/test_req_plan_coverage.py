@@ -17,6 +17,8 @@ from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from tests.e2e.test_openspec import CHANGE, TASKS, add_change, git, plan_state
 from tests.linearity import assert_linear
 
+pytestmark = pytest.mark.component("change")
+
 KEY = f"csaf-toolkit:{CHANGE}"
 KNOWN = {"1.1": "a", "1.2": "b", "2.1": "c", "2.3": "d"}
 SPECKIT = {"T012": "a", "T013": "b"}

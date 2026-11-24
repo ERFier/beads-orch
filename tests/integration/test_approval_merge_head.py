@@ -19,6 +19,8 @@ from tests.integration.test_req_merge_mechanics import (  # noqa: F401
     human_commit,
 )
 
+pytestmark = pytest.mark.component("git")
+
 
 def side_commit(repo, branch, name):
     """Commit on `branch` without a working copy, as an agent in another worktree would."""

@@ -16,6 +16,8 @@ import pytest
 from beads_orch.adapters.git import ops
 from beads_orch.app import gitops
 
+pytestmark = pytest.mark.component("git")
+
 REPO = "csaf-toolkit"
 
 

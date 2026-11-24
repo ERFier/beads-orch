@@ -14,6 +14,8 @@ import pytest
 from tests.e2e.test_flow import _state_ticket
 from tests.e2e.test_req_no_change import _clear, _markers, _reviews, _sent_back
 
+pytestmark = pytest.mark.component("change")
+
 MSG = "no change after send-back"
 
 

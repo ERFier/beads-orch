@@ -23,6 +23,8 @@ from tests.e2e.test_flow_change_integration import REPO, _state
 from tests.e2e.test_openspec import TASKS, add_change
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 
+pytestmark = pytest.mark.component("change")
+
 DB = "db"
 EPIC = "db-1"
 # The fake planner does not plan folders named like these two (it falls back to a generic plan),

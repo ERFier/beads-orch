@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.integration.test_req_gate_rerun import (
     _docs_ticket,
     _git,
@@ -16,6 +18,8 @@ from tests.integration.test_req_gate_rerun import (
     _set_toolkit_keys,
     _state_ticket,
 )
+
+pytestmark = pytest.mark.component("gate")
 
 
 def test_req49_a_first_call_failure_passes_on_rerun_in_attempt_and_merge(workspace, tmp_path):

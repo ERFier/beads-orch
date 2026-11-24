@@ -13,6 +13,8 @@ from beads_orch.adapters import containers
 from beads_orch.platform.config import C
 from tests.fakes.engine_bin import engine_bin, engine_env
 
+pytestmark = pytest.mark.component("gate")
+
 COMPOSE = "compose.json"
 SOCK = "/run/podman/podman.sock"
 

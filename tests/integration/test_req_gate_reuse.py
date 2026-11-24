@@ -19,6 +19,8 @@ from beads_orch.app import gate as gates
 from beads_orch.platform import schedule, util
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("gate")
+
 
 def _git(path, *args):
     return subprocess.run(

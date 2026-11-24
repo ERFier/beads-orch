@@ -4,7 +4,9 @@ Status: Accepted · Date: 2026-11-12
 Amends: ADR-0028 D1, D2, D3, D8 and the non-goal "Narrowing the attempt gate"
 Supersedes: none
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0180](0180-attempt-pass-reuse.md) (D2, D3).
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0180](0180-attempt-pass-reuse.md) (D2, D3); [ADR-0185](0185-gate-selection-by-home.md) (D6, D8).
+
+> **Amendment (2026-11-23):** Amended by [ADR-0185](0185-gate-selection-by-home.md) (D6, D8): every integration and e2e test module declares one home component by the marker `component(<name>)` and imports other components only through contract modules (D6); the selector keeps the tests whose home is a changed component instead of every importer of any module of it, and no longer every test that starts `orch` (D8).
 
 Builds on [ADR-0119](0119-target-architecture.md) and [ADR-0168](0168-legacy-dissolution.md)
 (layers), [ADR-0163](0163-gitops-gate-split.md) (gate layers),

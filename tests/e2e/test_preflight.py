@@ -14,6 +14,8 @@ import pytest
 
 from beads_orch.app import doctor, preflight
 
+pytestmark = pytest.mark.component("dispatch")
+
 _SRC = str(Path(__file__).parents[2] / "src")
 
 

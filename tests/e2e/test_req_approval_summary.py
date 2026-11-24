@@ -40,6 +40,8 @@ from tests.e2e.test_flow_change_integration import (
     _state,
 )
 
+pytestmark = pytest.mark.component("tracker")
+
 NOTE = "\n[cut by orch at 4000 characters]"
 PREFIX = "Review summary (agent-written, not used for the approval decision):"
 QUOTA = "You've hit your session limit \u00b7 resets 4:20pm (Europe/Berlin)"

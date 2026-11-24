@@ -12,6 +12,8 @@ import re
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 REPO = "csaf-toolkit"
 BASE, EPIC, MEMBER = "csaf-toolkit-001", "csaf-toolkit-002", "csaf-toolkit-002.1"
 IN_REVIEW, REVIEW = "csaf-toolkit-003", "csaf-toolkit-004"

@@ -11,6 +11,8 @@ import pytest
 
 from tests.unit.test_conftest import _ARCH_MAP, _SYS_MAP, FAKES_BIN
 
+pytestmark = pytest.mark.component("foundation")
+
 
 def test_native_bd_resolves_into_fakes_bin(workspace):
     """shutil.which('bd') resolves inside tests/fakes/bin/ when the native binary is available."""

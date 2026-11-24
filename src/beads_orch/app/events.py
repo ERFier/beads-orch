@@ -9,7 +9,7 @@ from ..platform import hooks
 from ..platform.util import log, utc_z
 from ..services.events import EventBus, SubscriberRegistry
 from ..store.outbox import StateOutbox
-from . import propagation, reactions
+from . import changeflow
 
 _lock = RLock()
 _bus: EventBus | None = None
@@ -23,29 +23,8 @@ def _get() -> EventBus:
         if _bus is None:
             registry = SubscriberRegistry()
             registry.register("plugin-hooks", hooks.plugin_hooks, ("UnitMerged", "UnitClosed"))
-            registry.register(
-                "release-trigger", reactions.release_trigger, ("UnitMerged", "UnitClosed")
-            )
-            registry.register(
-                "notifications",
-                reactions.notifications,
-                ("UnitMerged", "UnitTransitioned", "UnitClosed"),
-            )
-            registry.register("journal", reactions.journal, ("UnitTransitioned",))
-            registry.register(
-                "follow-up",
-                reactions.follow_up,
-                ("UnitMerged", "ChangeArchived", "UnitTransitioned"),
-            )
-            registry.register(
-                "flag-propagation", propagation.on_event, ("UnitCreated", "ChangePlanned")
-            )
-            registry.register(
-                "architecture-review",
-                reactions.architecture_review,
-                ("UnitMerged", "UnitTransitioned"),
-            )
-            registry.register("debt", reactions.debt_detectors, ("UnitMerged",))
+            for name, handler, kinds in changeflow.subscribers():
+                registry.register(name, handler, kinds)
             _outbox = StateOutbox(log=log)
             _bus = EventBus(_outbox, registry, log, utc_z)
         return _bus

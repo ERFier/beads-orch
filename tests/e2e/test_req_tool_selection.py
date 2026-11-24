@@ -12,7 +12,11 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from tests.e2e.test_req_provider_pause import POPEN_SPY
+
+pytestmark = pytest.mark.component("runner")
 
 DB = "csaf-toolkit"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

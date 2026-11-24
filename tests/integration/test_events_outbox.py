@@ -19,6 +19,8 @@ from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
 
+pytestmark = pytest.mark.component("tracker")
+
 
 def g(repo: Path, *args: str) -> str:
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

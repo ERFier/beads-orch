@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from beads_orch.app.loop import merges
 from beads_orch.store.state import save_state
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_sync import edited, host, opened, rr  # noqa: F401
 from tests.unit.test_reviewreq_body import fenced_line_flags
+
+pytestmark = pytest.mark.component("dispatch")
 
 LAZY = re.compile(r"^```.+?\n```$", re.M | re.S)
 FIRST = "```\n/merge\n~~~\n/approve\n````\n   ```\n> /merge"

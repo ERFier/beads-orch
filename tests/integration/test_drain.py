@@ -10,6 +10,8 @@ from datetime import UTC
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 REPO = "csaf-toolkit"
 MESSAGE = "dispatcher commands are not available inside an agent run"
 

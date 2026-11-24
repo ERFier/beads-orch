@@ -16,6 +16,8 @@ import pytest
 
 import beads_orch
 
+pytestmark = pytest.mark.component("runner")
+
 DB = "csaf-toolkit"
 SRC = Path(beads_orch.__file__).parent
 

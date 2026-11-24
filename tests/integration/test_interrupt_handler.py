@@ -9,7 +9,10 @@ import textwrap
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT")
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT"),
+    pytest.mark.component("dispatch"),
+]
 
 # Runs loop.run with the preflight replaced by a tight log loop, so the signal arrives while the
 # main thread is inside print/flush; the first interrupt must only be logged and exit 0 follows.

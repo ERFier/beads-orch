@@ -20,6 +20,8 @@ from beads_orch.platform import hooks, util
 from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy
 
+pytestmark = pytest.mark.component("gate")
+
 PLUGIN = Path(__file__).parents[1] / "fakes" / "gate_backends" / "fake_backends.py"
 
 

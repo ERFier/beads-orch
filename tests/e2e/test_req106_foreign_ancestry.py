@@ -70,6 +70,8 @@ from tests.e2e.test_req106_foreign_review import _gate_ticket as _impl_ticket
 from tests.e2e.test_req106_foreign_review import _holds
 from tests.e2e.test_req_base_sync import _branch, _git, _hook
 
+pytestmark = pytest.mark.component("git")
+
 DONE = 'open(\'.orch-result.json\', \'w\').write(\'{"status": "done", "summary": "x"}\')\n'
 
 

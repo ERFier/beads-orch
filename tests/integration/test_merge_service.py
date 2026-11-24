@@ -36,6 +36,8 @@ from tests.integration.test_pipeline_release import tick as release_tick
 from tests.integration.test_req_empty_branch import _noop, _workspace
 from tests.integration.test_req_merge_mechanics import env, g, run_merge  # noqa: F401
 
+pytestmark = pytest.mark.component("git")
+
 REAL_RUN_GATE = gates.run_gate  # before any fixture stubs it
 
 

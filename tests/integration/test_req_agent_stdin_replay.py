@@ -12,6 +12,8 @@ import pytest
 
 import beads_orch
 
+pytestmark = pytest.mark.component("runner")
+
 SRC = str(Path(beads_orch.__file__).parent.parent)
 DB = "csaf-toolkit"
 OBJ = {"question": "q", "context": "c", "option": ["A=x", "B=y"], "suggest": "A"}

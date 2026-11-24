@@ -8,7 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import SRC, _pinned_pythonpath
+
+pytestmark = pytest.mark.component("foundation")
 
 
 def test_subprocess_imports_from_checkout_src(tmp_path):

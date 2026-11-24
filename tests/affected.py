@@ -138,51 +138,19 @@ def _imports(tree: ast.AST, module: str) -> set[str]:
     return names
 
 
-_CLI_ROOTS = ("beads_orch.__main__", "beads_orch.app.cli.main", "beads_orch.app.cli.agent")
-_DRIVER_NAMES = frozenset({"workspace", "Workspace", "subprocess"})
-
-
-def _cli_closure(root: Path) -> set[str] | None:
-    """Modules of src/beads_orch reachable by imports from the CLI entry points; None when
-    unsure (an unparsable source), so that the caller keeps the file."""
-    src = root / "src" / "beads_orch"
-    modules = {
-        ".".join(f.relative_to(root / "src").with_suffix("").parts): f for f in src.rglob("*.py")
-    }
-    seen: set[str] = set()
-    todo = [m for m in _CLI_ROOTS if m in modules]
-    while todo:
-        name = todo.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        try:
-            tree = ast.parse(modules[name].read_bytes(), filename=str(modules[name]))
-        except (SyntaxError, ValueError, OSError):
-            return None
-        todo.extend(m for m in _imports(tree, name) if m in modules and m not in seen)
-    return seen
-
-
-def _drives_cli(tree: ast.AST) -> bool:
-    """True when a test can run orch as a subprocess: it uses the Workspace helper or fixture,
-    or `subprocess`, which no import of beads_orch shows."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in _DRIVER_NAMES:
-            return True
-        if isinstance(node, ast.arg) and node.arg in _DRIVER_NAMES:
-            return True
-        if isinstance(node, ast.Import) and any(a.name == "subprocess" for a in node.names):
-            return True
-        if isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "tests.conftest"):
-            return True
-    return False
-
-
 def _source_module(path: str) -> str | None:
     """The dotted module of a `src/beads_orch` path, None for any other path."""
     module = _module_of(path)
     return module if module and module.startswith("beads_orch.") else None
+
+
+def _home_affected(tree: ast.Module, comps: frozenset[str]) -> bool:
+    """True when the module's home component is changed, or cannot be read (none, two, a
+    non-literal or an unknown name): an unreadable home keeps the module."""
+    marks = components.component_marks(tree)
+    if len(marks) != 1 or marks[0] not in components.COMPONENTS:
+        return True
+    return marks[0] in comps
 
 
 def affected_components(changed: list[str] | None, root: Path) -> frozenset[str] | None:
@@ -215,8 +183,7 @@ def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | 
     for reader, prefixes in READERS.items():
         if any(_reads(prefixes, path) for path in docs) and (root / reader).is_file():
             keep.add(Path(reader))
-    closure = _cli_closure(root)
-    cli_changed = closure is None or any(m in closure for m in modules)
+    source_changed = any(_source_module(path) for path in changed)
     for tier in TIERS_SELECTED:
         base = root / "tests" / tier
         if not base.is_dir():
@@ -233,13 +200,11 @@ def select_affected(changed: list[str] | None, root: Path) -> frozenset[Path] | 
                 keep.add(rel)
                 continue
             found = _imports(tree, module)
-            if cli_changed and _drives_cli(tree):
-                keep.add(rel)
-            elif modules & found or (
+            if modules & found or (
                 _ALL in found and any(m.startswith("beads_orch") for m in modules)
             ):
                 keep.add(rel)
-            elif comps and any(components.component_of(n) in comps for n in found):
+            elif source_changed and _home_affected(tree, comps):
                 keep.add(rel)
     return frozenset(keep)
 

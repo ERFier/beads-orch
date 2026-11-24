@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
@@ -21,6 +23,8 @@ from tests.e2e.test_flow_change_integration import (
     _state,
 )
 from tests.e2e.test_openspec import change_epic
+
+pytestmark = pytest.mark.component("change")
 
 SECOND = "csaf-toolkit:openspec/changes/second-change"
 SECOND_BRANCH = "feature/second-change"

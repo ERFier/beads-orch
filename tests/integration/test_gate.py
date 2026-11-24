@@ -318,6 +318,8 @@ def _gate_calls(monkeypatch):
 
 from beads_orch.platform import journal  # noqa: E402
 
+pytestmark = pytest.mark.component("gate")
+
 
 @pytest.fixture
 def jr(cfg, monkeypatch, tmp_path):

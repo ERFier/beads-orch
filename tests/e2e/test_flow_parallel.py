@@ -17,6 +17,8 @@ from beads_orch.platform import journal
 from tests.conftest import ORCH_RUN_DEADLINE, run_with_deadline
 from tests.e2e.test_openspec import git
 
+pytestmark = pytest.mark.component("dispatch")
+
 REPO = "csaf-toolkit"
 CHANGES = ("alpha", "beta")
 

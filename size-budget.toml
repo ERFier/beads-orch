@@ -70,12 +70,16 @@ lines = 1047
 reason = "raised by beads-orch-g2lcb.4: registered-run check under the lock in _Run.sample cannot move out in this change; earlier raises g2lcb.3, tyxhq; reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4733
-reason = "ratchet start; raised by beads-orch-0bpgk.5 (member dependency test), beads-orch-tis1u.5 (gate commands in metadata), beads-orch-tis1u.9 (+23, ADR-0181 e2e test shares the flow fixtures, cannot move in this change); size-debt candidate"
+lines = 4734
+reason = "ratchet start; raised by 0bpgk.5, tis1u.5, tis1u.9 (ADR-0181 e2e test shares the flow fixtures), mvcry.5 (REQ-760 component marker must sit in the module); size-debt candidate"
+
+[files."tests/integration/test_gitops.py"]
+lines = 1502
+reason = "raised for the REQ-760 component marker of beads-orch-cx32s (afabb077), which must sit in the module (beads-orch-mvcry.5); carried by beads-orch-mvcry.20.4 (answer beads-orch-mvcry.24); the tests stay in this file; reduce through the size-debt candidate"
 
 [files."tests/integration/test_pipeline_release.py"]
-lines = 1785
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate; raised by beads-orch-wo9pm.5 (the end-to-end restart test needs the file's pipeline fixtures and stays in this file)"
+lines = 1653
+reason = "recorded at ratchet start; reduce through the size-debt candidate; raised by beads-orch-wo9pm.5 and beads-orch-mvcry.5 (component marker must sit in the module); lowered by beads-orch-mvcry.20.5 (restart test moved out)"
 
 [files."tests/unit/test_pipeline_state.py"]
 lines = 1627

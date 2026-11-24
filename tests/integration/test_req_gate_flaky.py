@@ -22,6 +22,8 @@ from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from tests.e2e.test_req_gate_flaky import DB, TITLE, _note_calls
 
+pytestmark = pytest.mark.component("gate")
+
 
 def test_req52_b_flaky_note_keeps_the_last_2000(workspace, tmp_path, monkeypatch):
     ws = workspace()

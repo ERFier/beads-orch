@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.component("foundation")
+
 FAKES = Path(__file__).parents[1] / "fakes"
 BUILD_PY = FAKES / "bd-go" / "build.py"
 BIN = FAKES / "bin"

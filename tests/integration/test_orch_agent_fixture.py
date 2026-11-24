@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 
 @pytest.fixture
 def ambient_orch_agent(tmp_path, monkeypatch):

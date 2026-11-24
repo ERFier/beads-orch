@@ -16,6 +16,8 @@ from beads_orch.adapters.beads.bd import bd_create, flaky_note
 from beads_orch.platform.config import C
 from tests.conftest import install_blocked_close_refuser
 
+pytestmark = pytest.mark.component("ops")
+
 DB = "csaf-toolkit"
 TITLE = f"Flaky tests in the {DB} gate"
 

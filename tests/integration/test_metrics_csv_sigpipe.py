@@ -4,6 +4,10 @@ import json
 import subprocess
 import sys
 
+import pytest
+
+pytestmark = pytest.mark.component("telemetry")
+
 
 def test_metrics_csv_completes_when_stdout_reader_vanishes(workspace):
     """`orch metrics --tests --csv` exports its files although nobody reads stdout."""

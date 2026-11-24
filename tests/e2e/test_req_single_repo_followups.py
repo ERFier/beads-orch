@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+pytestmark = pytest.mark.component("ops")
+
 THREATS = {"new_threats": [{"threat": "x", "system": True}, {"threat": "y"}]}
 MITIGATIONS = (
     b'{"status": "done", "summary": "s", "new_mitigations": [{"id": "REQ-1", "measure": "m"}]}'

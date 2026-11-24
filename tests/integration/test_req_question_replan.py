@@ -15,6 +15,8 @@ from tests.e2e.test_flow import _state_ticket
 from tests.integration.test_agentcli import run_agentcli
 from tests.integration.test_req_question_triage import HEADER, TRIAGE
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 SPY = """
 import json

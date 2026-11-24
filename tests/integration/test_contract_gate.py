@@ -19,7 +19,7 @@ from beads_orch.platform.config import C
 from beads_orch.ports.gate_runner import GateOutcome, GateRequest
 from tests.fakes.gate import ScriptedGate
 
-pytestmark = pytest.mark.contract("gate")
+pytestmark = [pytest.mark.contract("gate"), pytest.mark.component("gate")]
 
 # case -> (test command, gate_setup, outcome the gate reports)
 CASES = {

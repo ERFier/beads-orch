@@ -12,6 +12,11 @@ from tests import components, conftest
 from tests.affected import READERS, changed_paths, select_affected, selection
 
 SRC_JOURNAL = "src/beads_orch/platform/journal.py"
+BAD = "tests/e2e/test_bad.py"
+
+
+def _home(name: str) -> str:
+    return f"import pytest\npytestmark = pytest.mark.component({name!r})\n"
 
 
 @pytest.fixture(autouse=True)
@@ -37,12 +42,14 @@ def _tree(root: Path) -> None:
         "tests/e2e/test_dep2.py": "from tests.e2e.test_e import y\n",
         "tests/e2e/test_rel.py": "from . import test_e\n",
         "tests/e2e/test_rel2.py": "from .test_e import y\nfrom .. import z\n",
-        "tests/e2e/test_bad.py": "def (:\n",
+        BAD: "def (:\n",
         "tests/unit/test_u.py": "",
     }
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        if name.startswith(("tests/integration/", "tests/e2e/")) and name != BAD:
+            text = _home("gate") + text  # a readable home that no scenario changes
         path.write_text(text)
 
 
@@ -346,18 +353,70 @@ def test_req175_attempt_integration_and_standalone_narrow_alike(tmp_path, scope)
     assert selection(env, tmp_path) == select_affected([SRC_JOURNAL], tmp_path) != None  # noqa: E711
 
 
-@pytest.mark.req("REQ-175")
-def test_req175_component_importer_kept_and_unrelated_module_dropped(tmp_path):
-    files = {
-        "src/beads_orch/platform/journal.py": "",
-        "tests/unit/test_u.py": "",
-        "tests/integration/test_j.py": "import beads_orch.platform.progress\n",
-        "tests/integration/test_k.py": "import json\n",
-    }
+def _write(root: Path, files: dict[str, str]) -> None:
     for name, text in files.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_home_tests_kept_and_contract_importer_dropped(tmp_path):
+    _write(
+        tmp_path,
+        {
+            SRC_JOURNAL: "",
+            "tests/unit/test_u.py": "",
+            "tests/integration/test_j.py": _home("telemetry") + "import json\n",
+            "tests/integration/test_k.py": _home("gate") + "import beads_orch.app.pool\n",
+        },
+    )
     assert _names(select_affected([SRC_JOURNAL], tmp_path)) == {"tests/integration/test_j.py"}
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_module_that_starts_orch_is_kept_only_for_its_home(tmp_path):
+    _write(
+        tmp_path,
+        {
+            "src/beads_orch/adapters/gatephases.py": "",
+            SRC_JOURNAL: "",
+            "tests/e2e/test_drive.py": _home("change")
+            + "def test_x(workspace):\n    workspace.orch('run')\n",
+        },
+    )
+    assert _names(select_affected(["src/beads_orch/adapters/gatephases.py"], tmp_path)) == set()
+    assert components.component_of("beads_orch.adapters.gatephases") == "gate"
+    _write(
+        tmp_path,
+        {"tests/e2e/test_drive.py": _home("gate") + "def test_x(workspace):\n    pass\n"},
+    )
+    assert _names(select_affected(["src/beads_orch/adapters/gatephases.py"], tmp_path)) == {
+        "tests/e2e/test_drive.py"
+    }
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "import json\n",
+        "import pytest\npytestmark = pytest.mark.component('nowhere')\n",
+        "import pytest\npytestmark = [pytest.mark.component('gate'), pytest.mark.component('git')]\n",
+        "import pytest\npytestmark = pytest.mark.component(NAME)\n",
+        "def (:\n",
+    ],
+    ids=["no-marker", "unknown-name", "two-homes", "non-literal", "syntax-error"],
+)
+def test_req175_unreadable_home_is_kept(tmp_path, text):
+    _write(
+        tmp_path,
+        {
+            "src/beads_orch/adapters/gatephases.py": "",
+            "tests/integration/test_h.py": text,
+        },
+    )
+    got = _names(select_affected(["src/beads_orch/adapters/gatephases.py"], tmp_path))
+    assert got == {"tests/integration/test_h.py"}
 
 
 @pytest.mark.req("REQ-175")
@@ -472,34 +531,6 @@ def test_plain_run_without_tests_keeps_exit_five(pytester, monkeypatch):
     assert result.ret == 5
 
 
-def test_changed_cli_closure_selects_e2e_files_that_drive_the_cli(tmp_path):
-    _tree(tmp_path)
-    files = {
-        "src/beads_orch/app/__init__.py": "",
-        "src/beads_orch/app/cli/__init__.py": "",
-        "src/beads_orch/app/cli/main.py": "from beads_orch.adapters.git import helper\n",
-        "src/beads_orch/adapters/git/helper.py": "",
-        "src/beads_orch/app/cli/agent.py": "",
-        "tests/e2e/test_drive.py": "def test_x(workspace):\n    workspace.orch('unpause')\n",
-        "tests/e2e/test_sub.py": "import subprocess\n",
-        "tests/e2e/test_plain.py": "import json\n",
-    }
-    for name, text in files.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
-    for changed in (
-        "src/beads_orch/app/cli/main.py",
-        "src/beads_orch/adapters/git/helper.py",
-        "src/beads_orch/app/cli/agent.py",
-    ):
-        got = _names(select_affected([changed], tmp_path))
-        assert {"tests/e2e/test_drive.py", "tests/e2e/test_sub.py"} <= got
-        assert "tests/e2e/test_plain.py" not in got
-    # a module the CLI never imports does not select CLI drivers
-    got = _names(select_affected([SRC_JOURNAL], tmp_path))
-    assert "tests/e2e/test_drive.py" not in got
-
-
 def test_deleted_source_file_selects_everything(tmp_path):
     _tree(tmp_path)
     (tmp_path / "src/beads_orch/cli.py").write_text("from beads_orch import util\n")
@@ -514,10 +545,10 @@ def test_req175_changelog_and_source_keep_importers_contract_items_and_reader(
     tests = tmp_path / "tests"
     files = {
         "src/beads_orch/platform/journal.py": "",
-        "tests/integration/test_importer.py": "import beads_orch.platform.progress\n",
-        "tests/integration/test_marked.py": "import json\n",
-        "tests/integration/test_extending.py": "",
-        "tests/integration/test_unrelated.py": "import json\n",
+        "tests/integration/test_importer.py": _home("telemetry"),
+        "tests/integration/test_marked.py": _home("gate"),
+        "tests/integration/test_extending.py": _home("gate"),
+        "tests/integration/test_unrelated.py": _home("gate"),
     }
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
@@ -560,14 +591,12 @@ def test_req175_contract_package_path_or_deleted_contract_module_selects_everyth
 
 
 @pytest.mark.req("REQ-175")
-def test_req175_changed_source_that_fails_to_parse_keeps_the_tests_that_drive_the_cli(tmp_path):
+def test_req175_changed_source_that_fails_to_parse_keeps_its_home_tests(tmp_path):
     _tree(tmp_path)
     (tmp_path / SRC_JOURNAL).write_text("def (:\n")
-    (tmp_path / "src/beads_orch/__main__.py").write_text("import beads_orch.platform.journal\n")
-    (tmp_path / "tests/e2e/test_drive.py").write_text("def test_x(workspace):\n    pass\n")
+    (tmp_path / "tests/e2e/test_home.py").write_text(_home("telemetry"))
     kept = _names(select_affected([SRC_JOURNAL], tmp_path))
-    assert "tests/e2e/test_drive.py" in kept
-    assert "tests/e2e/test_bad.py" in kept
+    assert {"tests/e2e/test_home.py", BAD} <= kept
     assert "tests/integration/test_other.py" not in kept
 
 
@@ -600,7 +629,7 @@ def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
     base.mkdir(parents=True)
     (tmp_path / "src/beads_orch/platform").mkdir(parents=True)
     (tmp_path / SRC_JOURNAL).write_text("")
-    (base / "test_dyn.py").write_text("import pytest\npytestmark = pytest.mark.contract(NAME)\n")
+    (base / "test_dyn.py").write_text(_home("gate") + "pytestmark = pytest.mark.contract(NAME)\n")
     changed = tmp_path / "changed"
     changed.write_bytes(SRC_JOURNAL.encode() + b"\0")
     monkeypatch.setenv("ORCH_GATE_CHANGED", str(changed))
@@ -617,3 +646,127 @@ def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
     items = [item]
     conftest._deselect_unaffected(_Config(), items)  # must not raise
     assert items == ([item] if retained else [])
+
+
+BOUND = 0.25
+_REAL_COMPONENTS = dict(components.COMPONENTS)  # captured before the autouse fixture edits it
+
+
+def _largest_non_contract(name: str, root: Path) -> str | None:
+    """The non-contract module other than `__init__.py` of a component with most lines (ties by
+    name), as a path (REQ-762 as amended)."""
+    best: tuple[int, str] | None = None
+    for module in sorted((root / "src" / "beads_orch").rglob("*.py")):
+        dotted = ".".join(module.relative_to(root / "src").with_suffix("").parts)
+        if components.component_of(dotted) != name or components.is_contract(dotted):
+            continue
+        if module.name == "__init__.py":
+            continue
+        lines = len(module.read_text().splitlines())
+        if best is None or lines > best[0]:
+            best = (lines, module.relative_to(root).as_posix())
+    return best[1] if best else None
+
+
+def _bound_failure(name: str, root: Path) -> str | None:
+    module = _largest_non_contract(name, root)
+    assert module is not None
+    kept = select_affected([module], root)
+    assert kept is not None
+    total = sum(1 for t in ("integration", "e2e") for _ in (root / "tests" / t).rglob("test_*.py"))
+    count = sum(1 for p in kept if p.name.startswith("test_"))
+    if count > BOUND * total:
+        return f"component {name}: {module} keeps {count} of {total} integration/e2e modules"
+    return None
+
+
+@pytest.mark.req("REQ-762")
+@pytest.mark.parametrize("name", sorted(components.COMPONENTS))
+def test_req762_largest_module_of_a_component_keeps_at_most_a_quarter(name, monkeypatch):
+    # the real tree, not the autouse fixture's copy
+    monkeypatch.setattr(components, "COMPONENTS", _REAL_COMPONENTS)
+    root = conftest.TESTS.parent
+    if _largest_non_contract(name, root) is None:
+        pytest.skip("contract only")
+    failure = _bound_failure(name, root)
+    assert failure is None, failure
+
+
+@pytest.mark.req("REQ-762")
+def test_req762_failure_names_component_module_and_count(tmp_path):
+    files = {SRC_JOURNAL: "x = 1\n", "src/beads_orch/platform/other.py": ""}
+    for i in range(4):
+        files[f"tests/integration/test_{i}.py"] = _home("telemetry")
+    _write(tmp_path, files)
+    assert _bound_failure("telemetry", tmp_path) == (
+        f"component telemetry: {SRC_JOURNAL} keeps 4 of 4 integration/e2e modules"
+    )
+
+
+_GATEPHASES = "src/beads_orch/adapters/gatephases.py"
+_PYTEST_HEAD = "import pytest\n"
+_HARD_HOMES = {
+    "tuple-two-homes": _PYTEST_HEAD
+    + "pytestmark = (pytest.mark.component('gate'), pytest.mark.component('git'))\n",
+    "keyword-argument": _PYTEST_HEAD + "pytestmark = pytest.mark.component(name='git')\n",
+    "f-string": _PYTEST_HEAD + "pytestmark = pytest.mark.component(f'g{1}t')\n",
+    "name": _PYTEST_HEAD + "HOME = 'git'\npytestmark = pytest.mark.component(HOME)\n",
+    "aliased-import": "import pytest as pt\npytestmark = pt.mark.component('git')\n",
+    "reassigned-twice": _PYTEST_HEAD
+    + "pytestmark = pytest.mark.component('gate')\npytestmark = pytest.mark.component('git')\n",
+    "set-in-function": "import pytest\n\n\ndef setup():\n"
+    "    global pytestmark\n    pytestmark = pytest.mark.component('git')\n",
+    "set-in-class": "import pytest\n\n\nclass T:\n    pytestmark = pytest.mark.component('git')\n",
+}
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize("text", list(_HARD_HOMES.values()), ids=list(_HARD_HOMES))
+def test_req175_hard_to_read_home_marker_keeps_the_module(tmp_path, text):
+    _write(tmp_path, {_GATEPHASES: "", "tests/integration/test_h.py": text})
+    assert _names(select_affected([_GATEPHASES], tmp_path)) == {"tests/integration/test_h.py"}
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "data", [b"\xff\xfe pytestmark = 1\n", b"import json\0\n", b"# coding: latin-1\n\xe9\0\n"]
+)
+def test_req175_undecodable_or_null_byte_module_is_kept(tmp_path, data):
+    _write(tmp_path, {_GATEPHASES: ""})
+    target = tmp_path / "tests/e2e/test_bin.py"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(data)
+    assert _names(select_affected([_GATEPHASES], tmp_path)) == {"tests/e2e/test_bin.py"}
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_marker_call_that_would_raise_is_read_not_executed(tmp_path):
+    sentinel = tmp_path / "ran"
+    _write(
+        tmp_path,
+        {
+            _GATEPHASES: "",
+            "tests/integration/test_boom.py": _PYTEST_HEAD
+            + f"open({str(sentinel)!r}, 'w')\n"
+            + "pytestmark = pytest.mark.component(1 / 0)\n",
+        },
+    )
+    assert _names(select_affected([_GATEPHASES], tmp_path)) == {"tests/integration/test_boom.py"}
+    assert not sentinel.exists()
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_modules_of_two_components_keep_both_homes_only(tmp_path):
+    _write(
+        tmp_path,
+        {
+            _GATEPHASES: "",
+            SRC_JOURNAL: "",
+            "tests/integration/test_gate.py": _home("gate"),
+            "tests/e2e/test_tel.py": _home("telemetry"),
+            "tests/integration/test_git.py": _home("git"),
+            "tests/e2e/test_change.py": _home("change"),
+        },
+    )
+    got = _names(select_affected([_GATEPHASES, SRC_JOURNAL], tmp_path))
+    assert got == {"tests/integration/test_gate.py", "tests/e2e/test_tel.py"}
