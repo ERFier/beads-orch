@@ -159,6 +159,22 @@ def _rejoin(w: _Work) -> bool:
     return False
 
 
+def _save_progress(path, tid: str, why: str, review: bool) -> None:
+    """Commit the edits of a run that ended without a result, so the next dispatch can update
+    the worktree (update_checkout refuses a dirty one). Not for a review (read-only, REQ-701)
+    and not in the middle of a base merge."""
+    if review:
+        return
+    merging = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+    if merging.returncode == 0 or unmerged_paths(path):
+        return
+    commit_all(
+        path,
+        f"Work in progress on {tid} (run ended without a result: {why})",
+        "Committed by orch: the run ended without a result file; the next run continues from here.",
+    )
+
+
 def _process_work(db, i, role, rc, s, w):
     tid, st = i["id"], w.st
     if not _rejoin(w):
@@ -252,12 +268,15 @@ def _process_work(db, i, role, rc, s, w):
     if routed:
         _fire(db, tid, w, "questions-routed")
     if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
+        _save_progress(path, tid, "run unavailable", review)
         return
     if routed:
+        _save_progress(path, tid, "question asked", review)
         set_status(db, tid, "open")
         return
 
     if waiting := _questions().open_for(db, tid):
+        _save_progress(path, tid, "waiting for an answer", review)
         for q in waiting:
             _questions().complete(q)
         set_status(db, tid, "open")
@@ -307,6 +326,7 @@ def _process_work(db, i, role, rc, s, w):
         log(f"{tid}: defects reported → {fix}")
         return
     if not ok or res.get("status") != "done":
+        _save_progress(path, tid, "run failed", review)
         return w.call(
             fail,
             db,
