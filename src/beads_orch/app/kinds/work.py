@@ -287,6 +287,7 @@ def _process_work(db, i, role, rc, s, w):
     if meta["kind"] in ("env", "tool"):
         cause = f"environment/tool failure in {meta['tool']}"
         st["history"].append(f"Env/tool failure ({meta['tool']}): agent run")
+        _save_progress(path, tid, "environment/tool failure", review)
         _fire(db, tid, w, "cannot-run", reason=cause)
         return
 
