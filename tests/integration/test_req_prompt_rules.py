@@ -10,6 +10,8 @@ from beads_orch.app.agents import render
 from beads_orch.platform.config import C
 from tests.unit.test_req_prompt_rules import RESULT_PATH, RULES, _raw, _writers
 
+pytestmark = pytest.mark.component("runner")
+
 
 @pytest.mark.parametrize("prompt", _writers(), ids=lambda p: p.name)
 def test_req25_a_result_writers_use_orch_agent_result_and_all_rules(workspace, prompt):

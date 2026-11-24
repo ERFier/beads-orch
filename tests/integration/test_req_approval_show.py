@@ -18,6 +18,8 @@ from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 
+pytestmark = pytest.mark.component("tracker")
+
 REPO = "csaf-toolkit"
 FAKE = "score 0/40; rules: none"
 REAL = "score 55/40; rules: adr-dir:docs/adr"

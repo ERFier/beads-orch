@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 LINUX = sys.platform.startswith("linux")
 WRITES = {"update", "reopen", "close", "label", "create", "delete", "comment"}
 BD_HELPER = "import subprocess\ndef bd(*a): subprocess.run(['bd', *a], check=True)\n"

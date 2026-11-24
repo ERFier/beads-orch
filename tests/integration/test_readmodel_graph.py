@@ -22,6 +22,8 @@ from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import DB, _ticket, env  # noqa: F401
 from tests.integration.test_req_merge_mechanics import g
 
+pytestmark = pytest.mark.component("ops")
+
 OTHER = "csaf-pipeline"
 
 

@@ -11,6 +11,8 @@ import pytest
 
 from tests.fakes.engine_bin import engine_bin, engine_env
 
+pytestmark = pytest.mark.component("foundation")
+
 PROJECT = "com.docker.compose.project"
 
 

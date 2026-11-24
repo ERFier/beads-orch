@@ -23,7 +23,7 @@ from tests.integration.test_change_security_review import (  # noqa: F401
     _titled,
 )
 
-pytestmark = pytest.mark.usefixtures("orch_agent_on_path")
+pytestmark = [pytest.mark.usefixtures("orch_agent_on_path"), pytest.mark.component("change")]
 
 TITLE = "Security review of change x (round 2)"
 KEY = f"security-review:{REPO}:openspec/changes/x:2"

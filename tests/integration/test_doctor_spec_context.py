@@ -11,6 +11,8 @@ from beads_orch.app.cli import checks
 from beads_orch.app.doctor import Context
 from tests.conftest import git
 
+pytestmark = pytest.mark.component("ops")
+
 CONTEXT = b"schema: spec-driven\ncontext: |\n  Python project\n"
 
 

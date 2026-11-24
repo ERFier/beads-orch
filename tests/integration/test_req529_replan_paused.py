@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from beads_orch.adapters import git as agit
 from beads_orch.adapters.git import ops
 from beads_orch.app import gitops
@@ -13,6 +15,8 @@ from beads_orch.app.kinds import plan
 from beads_orch.core import budget as core_budget
 from beads_orch.platform.config import C
 from tests.kinds_modules import patch_kinds
+
+pytestmark = pytest.mark.component("change")
 
 TOOLS = {"ta": {"cmd": ["x"], "provider": "pa", "context_tokens": 128000}}
 

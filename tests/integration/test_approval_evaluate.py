@@ -11,6 +11,8 @@ from beads_orch.app import approval
 from beads_orch.app.approval import Unit
 from beads_orch.platform.config import C, key
 
+pytestmark = pytest.mark.component("tracker")
+
 DB = "csaf-toolkit"
 
 

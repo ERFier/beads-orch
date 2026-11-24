@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket, log
+
+pytestmark = pytest.mark.component("dispatch")
 
 
 def test_req31_h_held_ticket_is_not_dispatched(workspace, monkeypatch):

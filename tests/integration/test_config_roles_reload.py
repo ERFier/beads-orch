@@ -10,6 +10,8 @@ import pytest
 
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("foundation")
+
 
 @pytest.mark.req("REQ-161")
 def test_req161_d_reload_with_bad_plannable_keeps_roles(workspace, capsys):

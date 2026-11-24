@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from tests.e2e.test_approval_policy import _entry, _notes, _passes, _ticket, _ws
 from tests.e2e.test_flow_change_integration import REPO, _git, _state
+
+pytestmark = pytest.mark.component("tracker")
 
 SUMMARY_ROLE = (
     '\n[roles.summary]\nlevel = "repo"\nkind = "summary"\ntool = "fake"\nprompt = "summary.md"\n'

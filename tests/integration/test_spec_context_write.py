@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 
 def _run(ws, *args):
     r = subprocess.run(

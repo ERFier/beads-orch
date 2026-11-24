@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests import components as real
-from tests.components import Component, matches
+from tests.components import Component, component_marks, matches
 from tests.importgraph import modules_of, resolve_imports
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +180,59 @@ def marker_problems(root: Path, components: Mapping[str, Component]) -> list[str
         for name in names
         if name not in components
     ]
+
+
+def home_problems(root: Path, components: Mapping[str, Component]) -> list[str]:
+    """Modules of tests/integration and tests/e2e without exactly one known component home."""
+    problems: list[str] = []
+    for tier in ("integration", "e2e"):
+        for path in sorted((root / "tests" / tier).rglob("test_*.py")):
+            rel = path.relative_to(root).as_posix()
+            marks = component_marks(ast.parse(path.read_text(encoding="utf-8"), str(path)))
+            if not marks:
+                problems.append(f"{rel} carries no component(<name>) marker")
+            elif len(marks) > 1:
+                problems.append(f"{rel} carries {len(marks)} component markers: {marks}")
+            elif marks[0] is None:
+                problems.append(f"{rel} carries component() with a non-literal name")
+            elif marks[0] not in components:
+                problems.append(f"{rel} carries component({marks[0]}), not a component")
+    return problems
+
+
+def module_violations(
+    root: Path, components: Mapping[str, Component]
+) -> dict[str, list[tuple[int, str, str, str]]]:
+    """Per test module (path from `root`): (line, home, target, component) of each import of a
+    non-contract module of another component. Modules without exactly one known home are skipped.
+    """
+    modules = modules_of(root / "src" / "beads_orch")
+    known = set(modules)
+    found: dict[str, list[tuple[int, str, str, str]]] = {}
+    for tier in ("integration", "e2e"):
+        for path in sorted((root / "tests" / tier).rglob("test_*.py")):
+            source = path.read_text(encoding="utf-8")
+            marks = component_marks(ast.parse(source, str(path)))
+            if len(marks) != 1 or marks[0] not in components:
+                continue  # reported by home_problems
+            home = str(marks[0])
+            for line, target in resolve_imports("tests", False, source, known):
+                theirs = component_names(components, target)
+                if len(theirs) == 1 and theirs[0] != home and not contract_of(components, target):
+                    rel = path.relative_to(root).as_posix()
+                    found.setdefault(rel, []).append((line, home, target, theirs[0]))
+    return found
+
+
+def import_debt_problems(root: Path, components: Mapping[str, Component]) -> list[str]:
+    """REQ-761: imports of non-contract modules of other components by integration/e2e tests."""
+    out = []
+    for rel, items in module_violations(root, components).items():
+        for line, home, target, theirs in items:
+            out.append(
+                f"{rel}:{line} ({home}) imports {target} ({theirs}), which is not a contract module"
+            )
+    return out
 
 
 def write(root: Path, files: Mapping[str, str]) -> Path:
@@ -379,3 +432,110 @@ def test_req746_function_level_relative_and_aliased_imports_are_resolved_and_che
     # the same import of a contract module is allowed
     components["git"] = Component(components["git"].modules, components["git"].modules)
     assert import_problems(root, components) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("", ["tests/integration/test_x.py"]),
+        ("pytestmark = pytest.mark.component('nowhere')\n", ["test_x.py", "nowhere"]),
+        (
+            "pytestmark = [pytest.mark.component('git'), pytest.mark.component('gate')]\n",
+            ["test_x.py", "git", "gate"],
+        ),
+        ("pytestmark = pytest.mark.component(NAME)\n", ["test_x.py", "non-literal"]),
+    ],
+)
+def test_req760_module_without_exactly_one_known_home_is_named(tmp_path, body, expected):
+    path = tmp_path / "tests" / "integration" / "test_x.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("import pytest\n" + body, encoding="utf-8")
+    problems = home_problems(tmp_path, small_map())
+    assert len(problems) == 1
+    assert all(part in problems[0] for part in expected)
+
+
+def test_req760_helpers_conftest_unit_and_marked_modules_pass(tmp_path):
+    tests = tmp_path / "tests"
+    for rel, body in {
+        "integration/helper.py": "",
+        "integration/conftest.py": "",
+        "unit/test_u.py": "",
+        "e2e/sub/test_ok.py": "import pytest\npytestmark = [pytest.mark.serial, pytest.mark.component('git')]\n",
+    }.items():
+        (tests / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tests / rel).write_text(body, encoding="utf-8")
+    assert home_problems(tmp_path, small_map()) == []
+
+
+def test_req760_real_tree_has_exactly_one_home_per_module():
+    assert home_problems(ROOT, real.COMPONENTS) == []
+
+
+def write_test_module(root: Path, rel: str, body: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def debt_map() -> dict[str, Component]:
+    return {
+        "core": Component(
+            ("beads_orch", "beads_orch.ports.", "beads_orch.app.merge"),
+            ("beads_orch", "beads_orch.ports."),
+        ),
+        "git": Component(
+            ("beads_orch.services.merge", "beads_orch.app.merge"),
+            ("beads_orch.app.merge",),
+            {"beads_orch.app.merge": "the merge step"},
+        ),
+        "dispatch": Component(("beads_orch.app.loop.",)),
+    }
+
+
+def debt_tree(tmp_path: Path, imports: str) -> Path:
+    for rel in (
+        "__init__.py",
+        "services/__init__.py",
+        "services/merge.py",
+        "app/__init__.py",
+        "app/merge.py",
+        "app/loop/__init__.py",
+        "app/loop/run.py",
+        "ports/__init__.py",
+        "ports/vcs.py",
+    ):
+        write_test_module(tmp_path, f"src/beads_orch/{rel}", "")
+    body = "import pytest\npytestmark = pytest.mark.component('dispatch')\n" + imports
+    write_test_module(tmp_path, "tests/integration/test_x.py", body)
+    return tmp_path
+
+
+def test_req761_function_level_import_of_a_non_contract_module_is_named(tmp_path):
+    root = debt_tree(tmp_path, "def test_f():\n    import beads_orch.services.merge\n")
+    problems = import_debt_problems(root, debt_map())
+    assert len(problems) == 1
+    for part in ("tests/integration/test_x.py", "beads_orch.services.merge", "dispatch", "git"):
+        assert part in problems[0]
+
+
+def test_req761_imports_of_contract_modules_pass(tmp_path):
+    root = debt_tree(
+        tmp_path,
+        "from beads_orch.app.loop import run\nimport beads_orch.app.merge\n"
+        "from beads_orch.ports import vcs\n",
+    )
+    assert import_debt_problems(root, debt_map()) == []
+
+
+def test_req761_type_checking_import_is_counted(tmp_path):
+    root = debt_tree(
+        tmp_path,
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
+        "    import beads_orch.services.merge\n",
+    )
+    assert len(import_debt_problems(root, debt_map())) == 1
+
+
+def test_req761_the_real_tree_imports_only_contract_modules():
+    assert import_debt_problems(ROOT, real.COMPONENTS) == []

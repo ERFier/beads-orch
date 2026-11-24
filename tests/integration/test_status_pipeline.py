@@ -12,6 +12,8 @@ from beads_orch.app.cli import status
 from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Need
 
+pytestmark = pytest.mark.component("ops")
+
 REPO = "csaf-toolkit"
 HEADERS = ("In review:", "Ready to merge:", "Waiting for an answer:", "Waiting for a repo:")
 

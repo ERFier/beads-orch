@@ -17,6 +17,8 @@ import pytest
 from beads_orch.adapters import agents as adapters_agents
 from beads_orch.app import agents
 
+pytestmark = pytest.mark.component("change")
+
 LINUX = sys.platform.startswith("linux")
 LIMIT = "You've hit your session limit \u00b7 resets 3pm (Europe/Berlin)"
 NETWORK = "API Error: Unable to connect to API (ConnectionRefused)"

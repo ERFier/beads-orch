@@ -16,7 +16,7 @@ from beads_orch.app import gitops
 from beads_orch.ports.vcs import AutoMerge, SyncOutcome, Vcs, VcsError
 from tests.fakes.vcs import MemoryVcs
 
-pytestmark = pytest.mark.contract("git")
+pytestmark = [pytest.mark.contract("git"), pytest.mark.component("git")]
 
 
 def g(root, *args):

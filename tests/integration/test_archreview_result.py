@@ -14,6 +14,8 @@ import pytest
 from beads_orch.app.kinds import common as kinds
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _titled
 
+pytestmark = pytest.mark.component("change")
+
 TARGET = "docs/architecture-target.md"
 
 

@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+pytestmark = pytest.mark.component("runner")
+
 
 def _hook(tmp_path, body: str):
     """A FAKE_HOOK whose Python `body` builds `data` (bytes); it is written as the result file.

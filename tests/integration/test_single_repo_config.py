@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from beads_orch.platform.config import C
 from tests.unit.test_single_repo_config import EXTRA_REPO
+
+pytestmark = pytest.mark.component("foundation")
 
 
 def test_reload_keeps_previous_config(workspace, capsys):

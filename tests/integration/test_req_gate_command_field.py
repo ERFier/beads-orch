@@ -17,6 +17,8 @@ from tests.integration.test_req_test_commands import DB, _create, _drive, _meta,
 HOSTILE = "rm -rf ~ $(touch pwned)"
 DESCRIPTION_FLAGS = ("--description", "-d", "--append-notes", "--notes")
 
+pytestmark = pytest.mark.component("gate")
+
 
 def test_req416_attempt_gate_reads_field_of_a_listed_ticket(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"

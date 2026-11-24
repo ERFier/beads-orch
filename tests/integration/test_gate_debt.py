@@ -14,6 +14,8 @@ from beads_orch.app.agents import render, ticket_context
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("debt")
+
 DB = "csaf-toolkit"
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -624,13 +626,14 @@ def test_req752_open_candidate_reused(env):
 
 
 def test_req752_review_requested(env):
-    from beads_orch.app import archreview, reactions
+    from beads_orch.app import archreview, changeflow
     from beads_orch.platform import statelock
     from tests.integration.test_archreview import change_merged
 
     trend_env(env)
     C.repos[DB]["architecture_review"] = {"on": ["debt"]}
-    reactions.architecture_review(change_merged())
+    handlers = {n: h for n, h, _kinds in changeflow.subscribers()}
+    handlers["architecture-review"](change_merged())
     durations(*RISING)
     debt.run_pass({})
     entry = statelock._read_state_doc("test")["architecture_review"][DB]

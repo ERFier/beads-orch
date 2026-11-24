@@ -10,6 +10,8 @@ import pytest
 from beads_orch.platform import util
 from beads_orch.platform.layers import LayerError, effective, load_layers
 
+pytestmark = pytest.mark.component("foundation")
+
 MINIMAL = '[workspace]\nsystem_repo = "sys"\n'
 TEAM_FILE = '[roles.review]\ndescription = "x"\n'
 

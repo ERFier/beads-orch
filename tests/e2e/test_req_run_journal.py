@@ -12,6 +12,8 @@ import pytest
 from beads_orch.platform import journal
 from tests.e2e.test_flow import _state_ticket
 
+pytestmark = pytest.mark.component("telemetry")
+
 DB = "csaf-toolkit"
 
 # Prints the markers on stdout and stderr, writes a result whose status is not a plain word.

@@ -22,6 +22,8 @@ from tests.integration.test_review_requests_sync import (  # noqa: F401
     rr,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 APPROVERS = ["alice", "bob"]
 
 

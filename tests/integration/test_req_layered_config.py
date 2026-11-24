@@ -9,6 +9,8 @@ import pytest
 from beads_orch.platform.config import Config
 from tests.conftest import CONFIG, roles_toml
 
+pytestmark = pytest.mark.component("foundation")
+
 
 def _template(name: str) -> str:
     text = resources.files("beads_orch").joinpath("templates", name).read_text("utf-8")

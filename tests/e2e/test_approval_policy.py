@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.e2e.test_flow_change_integration import (
     KEY,
     REPO,
@@ -14,6 +16,8 @@ from tests.e2e.test_flow_change_integration import (
     _rev,
     _state,
 )
+
+pytestmark = pytest.mark.component("tracker")
 
 NOTIFY_PLUGIN = """
 import json

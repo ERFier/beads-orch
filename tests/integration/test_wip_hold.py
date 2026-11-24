@@ -5,12 +5,16 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
+import pytest
+
 from beads_orch.app.admission import count_wip
 from beads_orch.app.loop import order
 from beads_orch.app.loop import order as app_loop_order
 from beads_orch.platform.config import C
 from beads_orch.platform.config import key as config_key
 from beads_orch.store.state import add_run, load_state, runs, save_state
+
+pytestmark = pytest.mark.component("git")
 
 DB = "csaf-toolkit"
 LINE = "new work waits: {} in review, 0 queued for merge, 0 new running, wip_limit 2"

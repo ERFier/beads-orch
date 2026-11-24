@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from beads_orch.core.events import UnitTransitioned, event_from_record
+
+pytestmark = pytest.mark.component("dispatch")
 
 TOOLKIT = "csaf-toolkit"
 NO_DRIFT = "flow drift: no drift recorded"

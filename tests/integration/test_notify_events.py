@@ -15,6 +15,8 @@ from tests.integration.test_change_merge import env as merge_env  # noqa: F401
 from tests.integration.test_pipeline_release import NOW, start, tick
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
 
+pytestmark = pytest.mark.component("telemetry")
+
 
 @pytest.fixture
 def recorded(monkeypatch: pytest.MonkeyPatch) -> list[Notification]:

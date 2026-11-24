@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import Any, Final
 
 from ..core import flowdef as core_flowdef
+from ..core.events import Event
 from ..core.flow import FlowState, Refusal, Transition
 from ..core.units import ArchiveRecord, UnitKind, UnitRef
 from ..services.flowengine import FLAGS
@@ -104,3 +105,39 @@ def fire(s: dict, ref: UnitRef, outcome: str, *, flags: Iterable[str] = ()) -> T
         version = changes(s).put(nxt).version
     ticketflow.publish(ref, version, node, result.after)
     return result
+
+
+#: One event subscriber: its persisted name, its handler and the event kinds it gets.
+Subscriber = tuple[str, Callable[[Event], None], tuple[str, ...]]
+
+
+def subscribers() -> list[Subscriber]:
+    """The change subscribers of the event bus, in registration order (ADR-0129).
+
+    Names are persisted in outbox entries; `app/events` registers them after `plugin-hooks`. The
+    handlers are imported here, not at the top: they import modules that register effects with
+    this module, so a top-level import would be a cycle.
+    """
+    from . import propagation, reactions
+
+    return [
+        ("release-trigger", reactions.release_trigger, ("UnitMerged", "UnitClosed")),
+        (
+            "notifications",
+            reactions.notifications,
+            ("UnitMerged", "UnitTransitioned", "UnitClosed"),
+        ),
+        ("journal", reactions.journal, ("UnitTransitioned",)),
+        (
+            "follow-up",
+            reactions.follow_up,
+            ("UnitMerged", "ChangeArchived", "UnitTransitioned"),
+        ),
+        ("flag-propagation", propagation.on_event, ("UnitCreated", "ChangePlanned")),
+        (
+            "architecture-review",
+            reactions.architecture_review,
+            ("UnitMerged", "UnitTransitioned"),
+        ),
+        ("debt", reactions.debt_detectors, ("UnitMerged",)),
+    ]

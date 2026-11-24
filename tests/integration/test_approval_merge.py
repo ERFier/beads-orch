@@ -29,6 +29,8 @@ from tests.integration.test_req_approval_head import (  # noqa: F401
     g,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 BY = "alice"
 
 

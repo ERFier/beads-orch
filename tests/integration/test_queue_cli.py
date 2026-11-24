@@ -18,6 +18,8 @@ from beads_orch.platform.config import C, key
 from beads_orch.store.state import load_state
 from tests.loop_modules import patch_loop
 
+pytestmark = pytest.mark.component("ops")
+
 REPO = "csaf-toolkit"
 READ_ONLY = {"list", "ready", "show", "memories", "comments"}
 

@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+pytestmark = pytest.mark.component("ops")
+
 
 def _labels(ws, repo):
     return [x["labels"] for x in ws.issues(repo).values()]

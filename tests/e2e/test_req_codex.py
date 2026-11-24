@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from beads_orch.app import agents
 from tests.e2e.test_req_free_rerun import _prompt, _runs, _setup, _state, _ticket
+
+pytestmark = pytest.mark.component("runner")
 
 OTHER = "0f8c1a2b-1111-4222-8333-444455556666"
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

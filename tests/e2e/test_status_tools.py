@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
+pytestmark = pytest.mark.component("ops")
+
 
 def _tools(ws, block):
     toml = ws.sys / "orch.toml"

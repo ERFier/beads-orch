@@ -19,6 +19,8 @@ from beads_orch.store.state import _State, load_state
 from beads_orch.store.tickets import tickets
 from tests.integration.test_gate_scope import env, g, merge_ticket, ran  # noqa: F401
 
+pytestmark = pytest.mark.component("change")
+
 
 @pytest.fixture
 def bg(env, tmp_path, monkeypatch):  # noqa: F811

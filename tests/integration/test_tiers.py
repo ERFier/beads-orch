@@ -12,7 +12,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TIERS = ("unit", "integration", "e2e")
 
-pytestmark = pytest.mark.serial  # several full collections: keep them off the parallel workers
+pytestmark = [
+    pytest.mark.serial,
+    pytest.mark.component("foundation"),
+]  # several full collections: keep them off the parallel workers
 
 _ID = re.compile(r"^tests/\S+?\.py::\S")
 

@@ -21,6 +21,8 @@ import pytest
 
 from tests.e2e.test_flow import _state_ticket
 
+pytestmark = pytest.mark.component("change")
+
 REPO = "csaf-toolkit"
 OLD = 'require_approval = true\ntest_command = "true"'
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}

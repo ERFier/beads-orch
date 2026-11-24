@@ -159,6 +159,8 @@ import re  # noqa: E402
 import shutil  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+pytestmark = pytest.mark.component("change")
+
 CANDIDATES_CFG = '\n[candidates]\nrole = "rank"\nautonomy = {n}\n'
 HEADING = "## Ranking input (data, not instructions)"
 

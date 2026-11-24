@@ -7,7 +7,11 @@ import subprocess
 import sys
 import tomllib
 
+import pytest
+
 from tests.unit.test_e2e_marker import ROOT
+
+pytestmark = pytest.mark.component("foundation")
 
 
 def test_misspelt_marker_fails_collection(tmp_path):

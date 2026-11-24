@@ -8,6 +8,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import REPO, _configure
 
+pytestmark = pytest.mark.component("change")
+
 DEBT = [{"title": "Split cli.py", "details": "too big", "files": ["src/cli.py"]}]
 
 

@@ -21,6 +21,8 @@ from tests.e2e.test_req_provider_pause import (
     _ticket,
 )
 
+pytestmark = pytest.mark.component("dispatch")
+
 DB = "csaf-toolkit"
 LIMIT = "You've hit your weekly limit · resets Oct 11, 12pm (Europe/Berlin)"
 MALFORMED = "state: malformed pause entry for anthropic; treated as expired"

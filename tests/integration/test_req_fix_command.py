@@ -33,6 +33,8 @@ from tests.integration.test_req_integration_conflicts import g as _g
 from tests.kinds_modules import patch_kinds
 from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
+pytestmark = pytest.mark.component("dispatch")
+
 
 def _git(path, *args):
     return subprocess.run(

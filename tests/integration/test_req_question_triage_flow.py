@@ -16,6 +16,8 @@ from tests.integration.test_req_question_triage import (
     sent,
 )
 
+pytestmark = pytest.mark.component("tracker")
+
 
 @pytest.fixture
 def env(workspace, tmp_path):

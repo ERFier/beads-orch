@@ -7,6 +7,10 @@ import os
 import subprocess
 import sys
 
+import pytest
+
+pytestmark = pytest.mark.component("ops")
+
 LEGACY_ROLE = (
     '\n[roles.system-plan]\nlevel = "repo"\nkind = "plan"\ntool = "fake"\nprompt = "planner.md"\n'
 )

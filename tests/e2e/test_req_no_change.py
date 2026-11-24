@@ -5,7 +5,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.e2e.test_flow import _state_ticket
+
+pytestmark = pytest.mark.component("change")
 
 
 def _approve_and_merge(ws, tid):

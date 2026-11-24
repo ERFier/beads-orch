@@ -22,6 +22,8 @@ from beads_orch.app.gitops import C
 from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
+pytestmark = pytest.mark.component("gate")
+
 ISSUE = {"metadata": {"test": "echo line >> $MARK"}}
 
 

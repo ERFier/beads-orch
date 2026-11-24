@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from tests.e2e.test_req_tool_selection import _hook, _prompt, _starts
+
+pytestmark = pytest.mark.component("telemetry")
 
 DB = "csaf-toolkit"
 ROLE = "impl-simple"

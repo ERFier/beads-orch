@@ -21,6 +21,8 @@ from beads_orch.store import tickets as tickets_store
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 
+pytestmark = pytest.mark.component("git")
+
 
 def g(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)

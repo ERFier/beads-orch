@@ -24,6 +24,8 @@ from beads_orch.platform import hooks
 from tests.conftest import install_fakes
 from tests.pipeline_modules import having as pipeline_having
 
+pytestmark = pytest.mark.component("change")
+
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
 TASKS = "## 1. Work\n\n- [x] 1.1 Do it\n\n## Workflow follow-up\n\n- Measure the docs gate\n"

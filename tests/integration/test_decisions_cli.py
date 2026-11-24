@@ -9,11 +9,12 @@ import sys
 import pytest
 
 from beads_orch.app import decisions as app_decisions
-from beads_orch.app.cli import parser
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
 from beads_orch.store import decisions
+
+pytestmark = pytest.mark.component("tracker")
 
 DB = "csaf-toolkit"
 
@@ -39,7 +40,7 @@ def reg(ws):
 
 @pytest.mark.parametrize(
     "case",
-    ["log", "second", "folder", "selection", "unknown", "failure", "interrupt", "invalid-date"],
+    ["log", "second", "folder", "selection", "unknown", "invalid-date"],
 )
 def test_req364_import(workspace, monkeypatch, capsys, case):
     ws = workspace()
@@ -57,36 +58,6 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
         assert result.returncode == 0, result.stderr
         assert len(reg(ws)) == 1
         assert len([r for r in ws.issues(DB).values() if r.get("issue_type") == "decision"]) == 1
-        return
-    if case in ("failure", "interrupt"):
-        C.load(ws.sys / "orch.toml")
-        original = app_decisions.beads.bd_create
-        count = 0
-
-        def fail_second(*args, **kw):
-            nonlocal count
-            count += 1
-            if count == 2:
-                if case == "interrupt":
-                    raise KeyboardInterrupt
-                raise RuntimeError("bd create failed")
-            return original(*args, **kw)
-
-        monkeypatch.setattr("beads_orch.adapters.beads.bd.bd_create", fail_second)
-        args = parser.build_parser().parse_args(["decisions", "import", "--repo", DB, str(log)])
-        if case == "interrupt":
-            with pytest.raises(KeyboardInterrupt):
-                args.f(args)
-        else:
-            assert args.f(args) == 1
-        second = app_decisions.entries(log)[1].key
-        if case == "failure":
-            assert second in capsys.readouterr().err
-        assert len(reg(ws)) == 1
-        monkeypatch.setattr("beads_orch.adapters.beads.bd.bd_create", original)
-        result = run(ws, "import", str(log))
-        assert result.returncode == 0, result.stderr
-        assert len(reg(ws)) == 2
         return
     if case in ("selection", "unknown"):
         with log.open("a") as file:

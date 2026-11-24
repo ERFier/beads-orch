@@ -6,9 +6,13 @@ heavier than the routing it proves; REQ-57 and REQ-60 drive `orch` end to end wi
 
 from __future__ import annotations
 
+import pytest
+
 from beads_orch.app.kinds import review
 from beads_orch.platform.config import C
 from tests.e2e.test_req_single_repo_followups import THREATS, _threat_tickets
+
+pytestmark = pytest.mark.component("dispatch")
 
 
 def test_req58_a_single_repo_threats_stay_in_app(workspace):

@@ -22,6 +22,8 @@ from beads_orch.app.cli import common as cli
 from beads_orch.app.cli import parser as cli_parser
 from beads_orch.app.cli.common import HIDDEN_COMMANDS
 
+pytestmark = pytest.mark.component("ops")
+
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="bash not available")
 ROOT = Path(beads_orch.__file__).resolve().parents[1]  # src/

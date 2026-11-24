@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.component("gate")
+
 
 def test_delegate_to_system_repo_goes_to_needs_human(workspace):
     ws = workspace()

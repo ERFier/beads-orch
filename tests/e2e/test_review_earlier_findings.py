@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from beads_orch.app.kinds import review
+
+pytestmark = pytest.mark.component("dispatch")
 
 
 def test_review_round_two_gets_the_earlier_findings_and_the_journal_counts_them(workspace):

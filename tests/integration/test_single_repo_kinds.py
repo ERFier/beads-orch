@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import pytest
+
 from beads_orch.app.kinds import review
 from beads_orch.platform.config import C
+
+pytestmark = pytest.mark.component("dispatch")
 
 RESULT = b'{"status": "done", "summary": "s", "new_mitigations": [{"id": "REQ-1", "measure": "m"}]}'
 THREATS = {"new_threats": [{"threat": "x", "system": True}, {"threat": "y"}]}

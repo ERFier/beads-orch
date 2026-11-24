@@ -21,6 +21,8 @@ from beads_orch.app import gate as gates
 from beads_orch.platform import schedule, util
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("gate")
+
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 # Markers never appear literally in the command text: printf expands `%s`.

@@ -27,6 +27,8 @@ from tests.e2e.test_flow_change_integration import (
     _state,
 )
 
+pytestmark = pytest.mark.component("change")
+
 REAL_GIT = shutil.which("git")
 SEP, REC = "\x1f", "\x1e"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")

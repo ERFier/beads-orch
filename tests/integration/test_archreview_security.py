@@ -31,6 +31,8 @@ from tests.integration.test_archreview import (  # noqa: F401  (gd is a fixture)
     turn_on,
 )
 
+pytestmark = pytest.mark.component("change")
+
 TARGET = "docs/architecture-target.md"
 
 

@@ -9,7 +9,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from beads_orch.adapters.git import ops
+
+pytestmark = pytest.mark.component("git")
 
 
 def _git(repo: Path, *args: str) -> str:

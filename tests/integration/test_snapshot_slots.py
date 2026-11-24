@@ -21,6 +21,8 @@ from beads_orch.core import candidates as core_candidates
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 
+pytestmark = pytest.mark.component("dispatch")
+
 JOIN = 15
 
 

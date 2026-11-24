@@ -16,6 +16,8 @@ from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from tests.conftest import git as conftest_git
 
+pytestmark = pytest.mark.component("debt")
+
 
 def count_lines(data: bytes) -> int:
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)

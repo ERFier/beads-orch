@@ -16,6 +16,8 @@ from beads_orch.platform.config import C
 from beads_orch.store.runs import PipelineRunRecord
 from beads_orch.store.state import load_state
 
+pytestmark = pytest.mark.component("change")
+
 
 def g(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)

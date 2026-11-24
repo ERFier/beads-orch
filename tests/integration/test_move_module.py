@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.component("foundation")
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "move_module.py"
 
 

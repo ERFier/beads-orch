@@ -14,6 +14,8 @@ import pytest
 
 from tests.e2e.test_flow_change_integration import BRANCH, REPO, _configure, _git, _plan, _titled
 
+pytestmark = pytest.mark.component("git")
+
 HOOKS = """
 import json
 from pathlib import Path

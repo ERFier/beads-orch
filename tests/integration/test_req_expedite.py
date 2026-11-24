@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.component("dispatch")
+
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
 
 

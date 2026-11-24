@@ -22,6 +22,8 @@ from tests.e2e.test_flow import (
     _wait_state_exists,
 )
 
+pytestmark = pytest.mark.component("runner")
+
 READS = {"list", "show", "ready", "children", "memories", "search", "dep"}
 
 # tests/unit/test_config.py runs every session flag form through the loader; a bare flag and an
