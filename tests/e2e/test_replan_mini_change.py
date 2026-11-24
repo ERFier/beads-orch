@@ -35,7 +35,7 @@ def test_req521_522_523_replan_mini_change_merges_once(workspace, monkeypatch):
     _git(ws, "commit", "-qm", "goal wrapper", repo="sys")
     # the bug's gate is red until its branch holds the first sub-ticket's file: the split fixes it
     bug = ws.bd(REPO, "create", "Broken thing", "-t", "bug", "-l", "role:impl-simple")["id"]
-    ws.bd(REPO, "update", bug, "-d", f"TEST: test -f fake-change-{bug}.1.txt")
+    ws.bd(REPO, "update", bug, "--set-metadata", f"test=test -f fake-change-{bug}.1.txt")
     branch = f"fix/replan-{bug}"
     key = f"{REPO}:replan/{bug}"
     develop = _rev(ws, "develop")

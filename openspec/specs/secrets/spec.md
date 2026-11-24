@@ -120,7 +120,7 @@ orch SHALL NOT write a resolved value to logs, the run journal, state, tickets, 
 Every child process orch starts SHALL run without the variables whose name starts with `ORCH_SECRET_` and without the `env` variables named by references in the loaded configuration.
 
 #### Scenario: Gate command reads the environment
-- **WHEN** orch runs with `ORCH_SECRET_NTFY_URL=s3cr3t` and a ticket's `TEST:` line is `env`
+- **WHEN** orch runs with `ORCH_SECRET_NTFY_URL=s3cr3t` and a ticket's gate command is `env`
 - **THEN** the gate output contains neither `ORCH_SECRET_NTFY_URL` nor `s3cr3t`
 
 ### Requirement: An unresolved secret never stops the loop

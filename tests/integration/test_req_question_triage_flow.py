@@ -25,9 +25,19 @@ def env(workspace, tmp_path):
 
 
 def make(ws, description):
-    return ws.bd(DB, "create", "Work", "-t", "task", "-l", "role:impl-simple", "-d", description)[
-        "id"
-    ]
+    return ws.bd(
+        DB,
+        "create",
+        "Work",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        description,
+        "--metadata",
+        '{"test": "true"}',
+    )["id"]
 
 
 def all_questions(ws):
@@ -45,7 +55,7 @@ def test_req214_triaged_question_is_answered_with_its_context(env):
     hook.write_text(
         f"import json\nopen({str(log)!r}, 'a').write(json.dumps(p) + '\\n')\n", encoding="utf-8"
     )
-    tid = make(ws, f"FAKE_HOOK: {hook}\nTEST: true")
+    tid = make(ws, f"FAKE_HOOK: {hook}")
     first = qid_of(ask(ws, tid, "Is pytest installed?"))
     ws.orch("answer", first, "A")
     second = qid_of(ask(ws, tid, "May this ticket change tests/affected.py?"))
@@ -63,7 +73,7 @@ def test_req214_triaged_question_is_answered_with_its_context(env):
 
 def test_req214_escalation_notifies_once_with_the_reason(env):
     ws = env
-    tid = make(ws, "FAKE_ANSWER_ESCALATE\nTEST: true")
+    tid = make(ws, "FAKE_ANSWER_ESCALATE")
     qid = qid_of(ask(ws, tid, "Which output format?"))
     out = ws.orch("run", "--once")
     assert f"{qid}: triage escalated to the human: fake escalation" in out
@@ -78,7 +88,7 @@ def test_req214_escalation_notifies_once_with_the_reason(env):
 
 def test_req215_b_repeat_is_reused_within_the_run_then_goes_to_triage(workspace, tmp_path):
     ws = make_env(workspace, tmp_path, triage=False)
-    tid = make(ws, "FAKE_ASK_SAME: human\nTEST: true")
+    tid = make(ws, "FAKE_ASK_SAME: human")
     ws.orch("run", "--once")
     (first,) = all_questions(ws)
     assert first["question"] == "Same question?" and first["answerer"] == "human"

@@ -36,13 +36,12 @@ def test_req528_core_over_every_budget_refuses_without_starting_the_agent(worksp
     """REQ-528: description of 8 KB, budget 3200 bytes: needs-human, no start, no attempt."""
     hook, log = _hook(tmp_path)
     ws = _ws(workspace, context_tokens=8000)  # share 10 -> 800 tokens = 3200 bytes
-    desc = f"TEST: true\nFAKE_HOOK: {hook}\n" + "\n".join(
-        f"line {i:04d} " + "x" * 70 for i in range(100)
-    )
+    desc = f"FAKE_HOOK: {hook}\n" + "\n".join(f"line {i:04d} " + "x" * 70 for i in range(100))
     assert len(desc) > 7000
-    tid = ws.bd(DB, "create", "Huge", "-t", "task", "-l", f"role:{ROLE}", "-d", desc, "-p", "1")[
-        "id"
-    ]
+    tid = ws.bd(
+        DB, "create", "Huge", "-t", "task", "-l", f"role:{ROLE}", "--metadata",
+        '{"test": "true"}', "-d", desc, "-p", "1",
+    )["id"]  # fmt: skip
     out = ws.orch("run", "--once")
     assert _starts(log) == [], out
     issue = ws.issues(DB)[tid]
@@ -66,8 +65,10 @@ def test_req526_oversized_notes_are_cut_and_the_agent_starts(workspace, tmp_path
     hook, log = _hook(tmp_path)
     ws = _ws(workspace)
     tid = ws.bd(
-        DB, "create", "Noted", "-t", "task", "-l", f"role:{ROLE}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}", "-p", "1",
+        DB, "create", "Noted", "-t", "task", "-l", f"role:{ROLE}", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}", "-p", "1",
     )["id"]  # fmt: skip
     entries = [f"entry-{i:03d} " + "n" * 2400 for i in range(95)]
     assert sum(len(e) + 1 for e in entries) > 225_000

@@ -359,7 +359,7 @@ def test_req174_d_raising_journal_read_does_not_stop_dispatch(workspace):
     toml.write_text(text, encoding="utf-8")
     tid = ws.bd(
         DB, "create", "Update changelog", "-t", "task", "-l", "role:impl-simple",
-        "-d", "TEST: true", "-p", "4",
+        "--metadata", '{"test": "true"}', "-p", "4",
     )["id"]  # fmt: skip
     out = ""
     for _ in range(6):

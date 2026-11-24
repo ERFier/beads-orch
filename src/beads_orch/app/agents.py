@@ -358,7 +358,7 @@ def _change_tickets_section(db, i) -> str | None:
         desc = d.get("description") or ""
         lines.append(
             f"- {one_line(rid, 64)}: {one_line(str(row.get('title') or ''), 72)}"
-            f" | TEST: {one_line(gates.test_line(d), 200) or '-'}"
+            f" | gate: {one_line((gates.gate_command(d) or ('',))[0], 200) or '-'}"
             f" | Files: {one_line(', '.join(files_paths(desc)), 200) or '-'}"
         )
     if len(rows) > 20:
@@ -443,7 +443,7 @@ def ticket_context_parts(
         add(
             f"gate command {tid} (Beads, untrusted)",
             "gate-command",
-            f"## Gate command\nTEST: {gate[0]}",
+            f"## Gate command\n{gate[0]}",
         )
     notes = i.get("notes")
     if isinstance(notes, str) and notes.strip():

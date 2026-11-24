@@ -29,23 +29,14 @@ from ..services.gate import GatePlan
 from ..store.tickets import _thaw
 from ..store.tickets import tickets as ticket_repo
 
-
-def _test_line_entry(i: dict) -> str | None:
-    """Find the first TEST: line, distinguishing an empty value from no line."""
-    for line in (i.get("description") or "").splitlines():
-        if line.strip().upper().startswith("TEST:"):
-            return line
-    return None
-
-
 _NON_STRING_TEST_LOGGED: set[str] = set()
 
 
 def gate_command(i: dict) -> tuple[str, str] | None:
-    """The ticket's gate command and its source: `metadata.test` first, else the TEST: line.
+    """The ticket's gate command: the string `metadata.test`, stripped (ADR-0181 Decision 1).
 
-    Returns (command, "field" | "description"), or None when neither exists (ADR-0082). A
-    `test` value that is not a string is ignored and logged once per ticket and process.
+    Returns (command, "field"), or None when the key is missing or not a string. The
+    description is never read. A non-string `test` is logged once per ticket and process.
     """
     metadata = i.get("metadata")
     value = metadata.get("test") if isinstance(metadata, dict) else None
@@ -56,16 +47,7 @@ def gate_command(i: dict) -> tuple[str, str] | None:
         if tid not in _NON_STRING_TEST_LOGGED:
             _NON_STRING_TEST_LOGGED.add(tid)
             log(f"{tid}: metadata test is not a string, ignored")
-    line = _test_line_entry(i)
-    if line is None:
-        return None
-    return line.split(":", 1)[1].strip().strip("`"), "description"
-
-
-def test_line(i: dict) -> str:
-    """The ticket's gate command, without consulting configured commands."""
-    found = gate_command(i)
-    return found[0] if found is not None else ""
+    return None
 
 
 def gate_row(db: str, i: dict) -> dict:
@@ -93,11 +75,11 @@ def test_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> s
 
 
 def selected_cmd(i: dict, db: str, merge: bool = False, *, scope: str = "full") -> str:
-    """Merge: the scope's command, else test_command, else the TEST: line.
+    """Merge: the scope's command, else test_command, else the ticket's gate command.
 
     The scope's command is `integration_test_command` for scope "integration" and
     `standalone_test_command` for scope "standalone" when it is a non-blank string.
-    Attempt: TEST: line, attempt_test_command, test_command; `scope` is ignored when merge
+    Attempt: gate command, attempt_test_command, test_command; `scope` is ignored when merge
     is False.
     """
     if merge:

@@ -162,7 +162,7 @@ def test_req664_review_result_never_picks_an_edge(workspace, monkeypatch, seen, 
 )
 def test_req663_ticket_text_sets_no_flag_or_node(workspace, monkeypatch, seen, text):
     ws, tid = _start(workspace, monkeypatch)
-    ws.bd(DB, "update", tid, "--title", text, "-d", f"TEST: true\n{text}")
+    ws.bd(DB, "update", tid, "--title", text, "-d", text)
     loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves[:4] == [

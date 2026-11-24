@@ -7,11 +7,13 @@ import pytest
 pytestmark = pytest.mark.component("change")
 
 DB = "csaf-toolkit"
-BODY = "TEST: true\n"
+TEST = '{"test": "true"}'
 
 
-def _ticket(ws, title, labels, description=BODY):
-    return ws.bd(DB, "create", title, "-t", "task", "-l", labels, "-d", description)["id"]
+def _ticket(ws, title, labels, description=""):
+    return ws.bd(
+        DB, "create", title, "-t", "task", "-l", labels, "--metadata", TEST, "-d", description
+    )["id"]
 
 
 FAIL_ONCE_HOOK = (
@@ -33,11 +35,23 @@ def test_plan_and_replan_without_result_file_are_retried_then_done(
     hook = tmp_path / "hook.py"
     hook.write_text(FAIL_ONCE_HOOK.format(marker=str(tmp_path / "seen")))
     ws = workspace()
-    desc = f"{BODY}FAKE_HOOK: {hook}\n"
+    desc = f"FAKE_HOOK: {hook}\n"
     if labels == "role:plan":
         epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
         tid = ws.bd(
-            DB, "create", "Plan it", "-t", "task", "-l", labels, "-d", desc, "--parent", epic
+            DB,
+            "create",
+            "Plan it",
+            "-t",
+            "task",
+            "-l",
+            labels,
+            "--metadata",
+            TEST,
+            "-d",
+            desc,
+            "--parent",
+            epic,
         )["id"]
     else:
         tid = _ticket(ws, "Big thing", labels, desc)

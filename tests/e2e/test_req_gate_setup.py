@@ -6,6 +6,7 @@ under their REQ names so each lettered case has exactly one named test.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -74,7 +75,7 @@ def _worktree(tmp_path):
 
 
 def _issue(cmd):
-    return {"description": f"TEST: {cmd}"}
+    return {"metadata": {"test": cmd}}
 
 
 # ------------------------------------------------------------------ REQ-26
@@ -226,8 +227,8 @@ def _ticket(ws, test):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test}",
+        "--metadata",
+        json.dumps({"test": test}),
         "-p",
         "1",
     )["id"]

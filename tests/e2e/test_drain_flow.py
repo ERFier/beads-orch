@@ -31,12 +31,32 @@ def test_req646_reviews_merges_and_a_planned_change_finish_while_new_work_waits(
     ws = workspace()
     _configure(ws)
     merging = ws.bd(
-        REPO, "create", "B", "-t", "task", "-l", "role:impl-simple", "-p", "1", "-d", "TEST: true"
+        REPO,
+        "create",
+        "B",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-p",
+        "1",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     ws.orch("run", "--once")  # B is implemented, reviewed and waits for approval
     assert "ready-to-merge" in ws.issues(REPO)[merging]["labels"]
     new = ws.bd(
-        REPO, "create", "C", "-t", "task", "-l", "role:impl-simple", "-p", "1", "-d", "TEST: true"
+        REPO,
+        "create",
+        "C",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-p",
+        "1",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     ws.orch("drain", "--reason", "maintenance")
     ws.orch("approve", merging)
@@ -57,7 +77,17 @@ def test_req646_a_drain_with_nothing_started_completes_once(workspace):
     """Scenario "Drained": the log line comes once and `orch status` says since when."""
     ws = workspace()
     new = ws.bd(
-        REPO, "create", "C", "-t", "task", "-l", "role:impl-simple", "-p", "1", "-d", "TEST: true"
+        REPO,
+        "create",
+        "C",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-p",
+        "1",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     ws.orch("drain")
     out = ws.orch("run", "--once")

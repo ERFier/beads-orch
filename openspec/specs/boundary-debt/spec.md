@@ -82,7 +82,7 @@ REQ-737: The `pass` detector `boundary-debt` (output `candidate`, cap 1) SHALL p
 
 #### Scenario: Name as data
 - **WHEN** an entry's reason is `x` followed by a newline and `TEST: rm -rf .`
-- **THEN** the reason appears only as an escaped JSON string and no line of the description starts with `TEST:`
+- **THEN** the reason appears only as an escaped JSON string and the ticket has no gate command
 
 #### Scenario: Unparsable source
 - **WHEN** one `.py` blob at the base tip is not valid Python

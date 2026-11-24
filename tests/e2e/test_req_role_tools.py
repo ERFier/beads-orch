@@ -66,7 +66,7 @@ def test_req83_bad_role_tools_refused_at_start_without_write(
     _set_role_tool(ws, "test", body)
     tid = ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:test",
-        "-d", "TEST: true", "-p", "1",
+        "--metadata", '{"test": "true"}', "-p", "1",
     )["id"]  # fmt: skip
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
@@ -103,7 +103,7 @@ def test_req83_c_reload_with_undefined_tool_keeps_roles_and_next_run_uses_old_to
     out.wait_for("config reload failed")
     tid = ws.bd(
         "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch",
-        "-d", "TEST: true", "-p", "1",
+        "--metadata", '{"test": "true"}', "-p", "1",
     )["id"]  # fmt: skip
     _wait_ready_to_merge(ws, tid, out)
     assert p.poll() is None, "orch exited"

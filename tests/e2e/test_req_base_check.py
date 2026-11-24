@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -32,16 +33,18 @@ def _commit_on_develop(ws, name, text, message):
 
 
 def _reviewed(ws, title, hook=None):
-    desc = "TEST: touch gate-marker" + (f"\nFAKE_HOOK: {hook}" if hook else "")
+    desc = f"FAKE_HOOK: {hook}" if hook else title
     return ws.bd(
-        REPO, "create", title, "-t", "task", "-l", "role:impl-simple", "-d", desc, "-p", "1"
-    )["id"]
+        REPO, "create", title, "-t", "task", "-l", "role:impl-simple",
+        "--metadata", '{"test": "touch gate-marker"}', "-d", desc, "-p", "1",
+    )["id"]  # fmt: skip
 
 
-def _approvable(ws, desc="TEST: touch gate-marker"):
+def _approvable(ws, test="touch gate-marker"):
     return ws.bd(
-        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-d", desc, "-p", "1"
-    )["id"]
+        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch",
+        "--metadata", json.dumps({"test": test}), "-d", "Update readme", "-p", "1",
+    )["id"]  # fmt: skip
 
 
 def _reviews(ws):
@@ -132,7 +135,7 @@ def test_moved_base_at_approve_runs_the_merge_gate_on_the_merged_tree(workspace,
         encoding="utf-8",
     )
     runs, stale = tmp_path / "gate-runs", tmp_path / "stale-gate"
-    tid = _approvable(ws, f"TEST: echo run >> {runs}; test -f other.txt || touch {stale}")
+    tid = _approvable(ws, f"echo run >> {runs}; test -f other.txt || touch {stale}")
     ws.orch("run", "--max", "1")
     runs.unlink()
     stale.unlink(missing_ok=True)

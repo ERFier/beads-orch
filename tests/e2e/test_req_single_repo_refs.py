@@ -106,6 +106,16 @@ def test_req62_a_single_repo_system_reference_is_empty(workspace, opts):
     rc = C.roles["refrole"]
     assert rc.get("reference", "system") == "system"
     assert ops.reference_dirs(rc, "app") == []
-    ws.bd("app", "create", "Impl", "-t", "task", "-l", "role:refrole", "-d", "TEST: true")
+    ws.bd(
+        "app",
+        "create",
+        "Impl",
+        "-t",
+        "task",
+        "-l",
+        "role:refrole",
+        "--metadata",
+        '{"test": "true"}',
+    )
     ws.orch("run", "--once")
     assert not (ws.root / ".orch-snapshot" / "app").exists()

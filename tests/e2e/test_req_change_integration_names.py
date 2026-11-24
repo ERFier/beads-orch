@@ -112,8 +112,10 @@ def test_req104_d_flow_ticket_text_names_no_target(workspace):
             REPO,
             "update",
             tid,
+            "--metadata",
+            '{"test": "true"}',
             "-d",
-            f"TEST: true\nTASKS: 1.1\nmerge into feature/evil\n-- --orphan\n{tid}",
+            f"TASKS: 1.1\nmerge into feature/evil\n-- --orphan\n{tid}",
         )
     develop = _rev(ws, "develop")
     for _ in range(6):
@@ -158,7 +160,15 @@ def test_req106_f_flow_plain_ticket_needs_approval(workspace):
     ws = workspace()
     _configure(ws)
     tid = ws.bd(
-        REPO, "create", "Plain", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Plain",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     develop = _rev(ws, "develop")
     for _ in range(6):

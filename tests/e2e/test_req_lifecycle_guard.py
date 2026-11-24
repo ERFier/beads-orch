@@ -41,8 +41,10 @@ def _ticket(ws, tmp_path, body, *, role="impl-simple", first="implementer", name
         "task",
         "-l",
         f"role:{role}",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "1",
     )["id"]

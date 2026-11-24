@@ -78,8 +78,10 @@ def _epic(ws):
 def _ticket(ws, hook, extra="", role="impl-simple", parent=None):
     up = ["--parent", parent] if parent else []
     return ws.bd(
-        "csaf-toolkit", "create", "Result path", "-t", "task", "-l", f"role:{role}", "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}\n{extra}", "-p", "1", *up,
+        "csaf-toolkit", "create", "Result path", "-t", "task", "-l", f"role:{role}", "--metadata",
+        '{"test": "true"}',
+        "-d",
+        f"FAKE_HOOK: {hook}\n{extra}", "-p", "1", *up,
     )["id"]  # fmt: skip
 
 

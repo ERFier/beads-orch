@@ -79,7 +79,7 @@ A change SHALL exceed its budget when `est_s` is known and greater than `test_bu
 - **THEN** the change does not exceed its time budget
 
 ### Requirement: The candidate's text cannot inject a gate command
-The candidate's description SHALL be a fixed orch text without a `TEST:` line, quoting the budget result and the change gate's `tests.groups` and `tests.slowest` only inside a fenced JSON block written with escaping. Notes SHALL quote data the same way. The change name in the title SHALL keep only `[A-Za-z0-9._-]`, cut to 60 characters.
+The candidate's description SHALL be a fixed orch text that sets no gate command, quoting the budget result and the change gate's `tests.groups` and `tests.slowest` only inside a fenced JSON block written with escaping. Notes SHALL quote data the same way. The change name in the title SHALL keep only `[A-Za-z0-9._-]`, cut to 60 characters.
 
 #### Scenario: Test name that looks like a gate command
 - **WHEN** a reported slow test is named `x\nTEST: rm -rf .`

@@ -6,20 +6,20 @@ TBD - created by archiving change agent-prompt-rules. Update Purpose after archi
 ## Requirements
 
 ### Requirement: Implementers and testers run only their ticket's tests
-The bundled `worker.md` and `tester.md` SHALL tell the agent to run exactly the command of the ticket's `TEST:` line and never the whole test suite or the repo's full gate, because the dispatcher runs its gate afterwards. `worker.md` SHALL say that a ticket without a `TEST:` line gets no test suite run, only the checks the ticket names. The first lines of both prompts SHALL stay unchanged.
+The bundled `worker.md` and `tester.md` SHALL tell the agent to run exactly the gate command of the ticket, the line under `## Gate command`, and never the whole test suite or the repo's full gate, because the dispatcher runs its gate afterwards. `worker.md` SHALL say that a ticket without a gate command gets no test suite run, only the checks the ticket names. The first lines of both prompts SHALL stay unchanged.
 
 #### Scenario: Rendered worker prompt
 - **WHEN** the bundled `worker.md` is rendered
-- **THEN** it tells the agent to run exactly the `TEST:` command, not the whole test suite or the repo's full gate, and to run no test suite when the ticket has no `TEST:` line
+- **THEN** it tells the agent to run exactly the gate command, not the whole test suite or the repo's full gate, and to run no test suite when the ticket has no gate command
 - **AND** the fake agent still recognises it as an implementer
 
 #### Scenario: Rendered tester prompt
 - **WHEN** the bundled `tester.md` is rendered
-- **THEN** its step that runs the `TEST:` command says not to run the whole test suite or the repo's full gate
+- **THEN** its step that runs the gate command says not to run the whole test suite or the repo's full gate
 - **AND** the existing e2e tester flows with the fake agent pass unchanged
 
 ### Requirement: Agents ask instead of changing their environment
-The "Run rules" of the bundled `worker.md` and `tester.md` SHALL keep the rule against installing outside the worktree. They SHALL add that when the ticket, a finding or the `TEST:` command needs a tool or package the environment lacks, or a test fails because of the environment, the agent asks with `--answerer opus` and stops. Installing packages, creating a virtual environment or downloading from a package index SHALL be named as never the way out.
+The "Run rules" of the bundled `worker.md` and `tester.md` SHALL keep the rule against installing outside the worktree. They SHALL add that when the ticket, a finding or the gate command needs a tool or package the environment lacks, or a test fails because of the environment, the agent asks with `--answerer opus` and stops. Installing packages, creating a virtual environment or downloading from a package index SHALL be named as never the way out.
 
 #### Scenario: Missing tool rule in implementer prompts
 - **WHEN** `worker.md` or `tester.md` is rendered for ticket `x-1`

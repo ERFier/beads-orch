@@ -18,6 +18,16 @@ def test_delegate_to_system_repo_goes_to_needs_human(workspace):
 
 def test_single_repo_does_not_snapshot_itself(workspace):
     ws = workspace(single=True)
-    ws.bd("app", "create", "Impl", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true")
+    ws.bd(
+        "app",
+        "create",
+        "Impl",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+    )
     ws.orch("run", "--once")
     assert not (ws.root / ".orch-snapshot" / "app").exists()

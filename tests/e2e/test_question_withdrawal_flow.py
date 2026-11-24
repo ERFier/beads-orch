@@ -15,7 +15,7 @@ def test_question_closed_without_answer_is_withdrawn_and_asker_not_restarted(wor
     db = "csaf-toolkit"
     asker = ws.bd(
         db, "create", "Add widget", "-t", "task", "-l", "role:impl-simple",
-        "-d", "TEST: true", "-p", "1",
+        "--metadata", '{"test": "true"}', "-p", "1",
     )["id"]  # fmt: skip
     qt = ws.bd(db, "create", "Which widget?", "-t", "task", "-d", "x")["id"]
     qdir = ws.sys / ".orchestra" / "questions"

@@ -123,7 +123,15 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
     snaps: list = []
     cand = _candidate(ws, "role routing")
     tid = ws.bd(
-        REPO, "create", "Update readme", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Update readme",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     out = ws.orch("release", "after", tid)
     assert tid in out

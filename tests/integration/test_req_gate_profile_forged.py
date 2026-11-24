@@ -256,7 +256,7 @@ def test_req335_hj2_metrics_shows_forged_hosts_as_unknown(workspace, tmp_path):
 
 
 def _issue(cmd):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 @pytest.mark.req("REQ-337")

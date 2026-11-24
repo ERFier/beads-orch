@@ -77,7 +77,7 @@ The gate-debt detector SHALL run under the debt framework's error handling: ever
 - **THEN** orch logs the failure, records no `gate-debt` entry in `debt`, and the next tick runs normally
 
 ### Requirement: The debt ticket carries the data and the pruning rules
-The candidate's description SHALL be orch's debt text frame with no `TEST:` line. Its `Target:` line SHALL name the median, the target and the window. Its scope SHALL allow merging, demoting (e2e to integration to unit) or removing tests while every spec scenario and requirement id stays covered, and changing the gate configuration, and say orch measures after the merge. It SHALL quote the window's last test summary only in the escaped JSON block.
+The candidate's description SHALL be orch's debt text frame that sets no gate command. Its `Target:` line SHALL name the median, the target and the window. Its scope SHALL allow merging, demoting (e2e to integration to unit) or removing tests while every spec scenario and requirement id stays covered, and changing the gate configuration, and say orch measures after the merge. It SHALL quote the window's last test summary only in the escaped JSON block.
 
 #### Scenario: Test name that looks like a gate command
 - **WHEN** a reported test is named `x\nTEST: rm -rf .`
@@ -107,7 +107,7 @@ When at least one gate of the debt window carries `phases`, the debt candidate's
 
 #### Scenario: Phase name with a TEST prefix
 - **WHEN** a gate wrote the phase name `TEST:x`
-- **THEN** the name appears only inside the JSON block, no description line starts with `TEST:`, and the ticket's gate command is not taken from it
+- **THEN** the name appears only inside the JSON block, and the ticket has no gate command
 
 ### Requirement: A rising gate median files the gate-debt candidate before the target is crossed
 REQ-752: With `gate_target_s` and `gate_trend_pct` set and the window's median at most the target, the `gate-debt` detector SHALL take the `gate_target_window` gates of the same profile directly before the window, under the same filters. When that many exist and the window's median exceeds theirs by more than `gate_trend_pct` percent, it SHALL file the gate-debt candidate under `gate-debt:<db>`, which requests an architecture review as any new one does.

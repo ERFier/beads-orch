@@ -87,7 +87,7 @@ def test_tester_prompt_has_the_gate_debt_mode_and_keeps_its_first_line():
         assert text in section, text
     # the normal mode keeps its rules
     assert "2. Add tests only for real gaps" in raw
-    assert "3. Run exactly the `TEST:` command yourself" in raw
+    assert "3. Run exactly the gate command yourself" in raw
 
 
 def test_reviewer_prompt_asks_no_measured_gate_time_for_gate_debt():

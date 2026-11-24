@@ -7,6 +7,7 @@ with the fake `bd` for the REQ-10 end-to-end cases.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -529,8 +530,8 @@ def _ticket(ws):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: true",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-p",
         "0",
     )["id"]

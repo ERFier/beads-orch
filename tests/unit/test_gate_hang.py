@@ -119,7 +119,7 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
         raise subprocess.TimeoutExpired(argv, 1800)
 
     monkeypatch.setattr(util, "sh", fake_sh)
-    verdict = gates.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
+    verdict = gates.run_gate("app", {"id": "app-7", "metadata": {"test": "true"}}, str(tmp_path))
     from beads_orch.platform import journal
 
     return verdict, logged, journal.read()
