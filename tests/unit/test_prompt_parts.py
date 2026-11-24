@@ -108,20 +108,17 @@ def test_req332_kind_prompt_unchanged(cfg, monkeypatch, tmp_path, kind, ref, kep
     assert isinstance(tmp_path, Path)
 
 
-@pytest.mark.parametrize("source", ["field", "description"])
-def test_req419_field_shown(cfg, source):
+def test_req419_field_shown(cfg):
     quoted = "Quoted: `TEST: x` is only an example.\n"
-    if source == "field":
-        i = {
-            "id": "r-1",
-            "title": "T",
-            "description": "D\n" + quoted,
-            "metadata": {"test": "pytest tests/unit/test_a.py"},
-        }
-    else:
-        i = {"id": "r-1", "title": "T", "description": "D\nTEST: pytest tests/unit/test_a.py\n"}
+    i = {
+        "id": "r-1",
+        "title": "T",
+        "description": "D\n" + quoted,
+        "metadata": {"test": "pytest tests/unit/test_a.py"},
+    }
     text = agents.ticket_context("r", i, {})
-    assert "\n\n## Gate command\nTEST: pytest tests/unit/test_a.py" in text
+    assert "\n\n## Gate command\npytest tests/unit/test_a.py" in text
+    assert "## Gate command\nTEST:" not in text
     assert i["description"] in text
 
 

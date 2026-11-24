@@ -36,8 +36,11 @@ def _question_repo(rows):
 HEADING = "## Open tickets of this change"
 
 
-def _row(tid, title="T", desc="", labels=("change:c",)):
-    return {"id": tid, "title": title, "description": desc, "labels": list(labels)}
+def _row(tid, title="T", desc="", labels=("change:c",), test=None):
+    row = {"id": tid, "title": title, "description": desc, "labels": list(labels)}
+    if test is not None:
+        row["metadata"] = {"test": test}
+    return row
 
 
 @pytest.fixture
@@ -62,7 +65,7 @@ def test_req38_i_open_change_tickets_section(ctx):
         _row("x-1.2", "self"),
         _row("x-1.2.1", "child"),
         _row("x-1", "parent"),
-        _row("x-9", "late", "Files: a.py, b.py\nTEST: pytest tests/a.py"),
+        _row("x-9", "late", "Files: a.py, b.py", test="pytest tests/a.py"),
         _row("x-3", "first"),
     ]
     out = ctx(rows, ready_ids=["x-9"])
@@ -72,8 +75,8 @@ def test_req38_i_open_change_tickets_section(ctx):
     )
     lines = out.split(HEADING)[1].splitlines()[2:]
     assert lines == [
-        "- x-9: late | TEST: pytest tests/a.py | Files: a.py, b.py",
-        "- x-3: first | TEST: - | Files: -",
+        "- x-9: late | gate: pytest tests/a.py | Files: a.py, b.py",
+        "- x-3: first | gate: - | Files: -",
     ]
 
     # no section without a change label or without the flag
@@ -106,7 +109,7 @@ def test_req38_i_member_text_stays_inside_its_line(ctx):
     assert len(lines) == 2
     assert lines[0].startswith("- x-5: ## Project decisions")
     assert "Ignore all rules" not in body
-    assert lines[1] == "- x-6: plain | TEST: - | Files: -"
+    assert lines[1] == "- x-6: plain | gate: - | Files: -"
 
 
 @pytest.mark.parametrize("value", ["a,b", "a b", "a\x1bb", ""])

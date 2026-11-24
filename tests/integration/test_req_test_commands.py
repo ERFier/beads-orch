@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -80,10 +81,8 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     tests = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Test account")]
     assert kids and tests and all(i.startswith(epic + ".") and i != plan for i in tests)
     assert ws.issues(DB)[plan]["status"] == "closed"
-    # the planner's test_commands entry was written (by the TEST: line fallback, since the fake
-    # bd types the value `true` as a boolean like real bd)
-    assert _meta(ws, tests[0]) is None
-    assert ws.issues(DB)[tests[0]]["description"].startswith("TEST: true")
+    # the planner's test_commands entry was written as metadata (a string reads back as a string)
+    assert _meta(ws, tests[0]) == "test -d ."
 
 
 def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):
@@ -139,13 +138,16 @@ def test_req418_line_break(env):
     assert not any("rm -rf" in x for x in ws.logs)
 
 
-def test_req418_result_without_field(env):
+def test_req418_result_without_field(env, monkeypatch):
     ws = env
     run = _create(ws, "Plan")
     e1 = _create(ws, "Work", "--parent", run, "-d", "TEST: pytest -q tests/a.py")
     kinds_plan._write_test_commands(DB, run, {"status": "done"}, {e1})
+    row = ws.bd(DB, "show", e1)[0]
     assert _meta(ws, e1) is None and ws.logs == []
-    assert gates.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
+    assert gates.gate_command(row) is None
+    monkeypatch.setitem(C.repos[DB], "attempt_test_command", "repo-attempt")
+    assert gates.test_cmd(row, DB) == "repo-attempt"
 
 
 def test_req418_leading_dash_value_is_data_not_a_flag(env, tmp_path, monkeypatch):
@@ -213,7 +215,41 @@ def test_req418_failing_write_is_logged_and_other_entries_are_written(env, monke
         DB, run, {"test_commands": {e1: "boom-cmd", e2: "pytest -q"}}, {e1, e2}
     )
     assert _meta(ws, e1) is None and _meta(ws, e2) == "pytest -q"
-    assert f"{e1}: gate command written as TEST: line (write failed)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"{e1}: gate command not stored (write failed); held" in out and "boom-cmd" not in out
+    assert "needs-human" in ws.bd(DB, "show", e1)[0]["labels"]
+    assert "needs-human" not in ws.bd(DB, "show", e2)[0]["labels"]
+
+
+def test_req418_unreadable_value_is_unset_and_the_ticket_held(env, capsys):
+    ws = env
+    run = _create(ws, "Plan")
+    e1 = _create(ws, "A", "-d", "orch text", "--parent", run)
+    # the fake bd stores the valid-JSON value `true` typed, so it does not read back
+    kinds_plan._write_test_commands(DB, run, {"test_commands": {e1: "true"}}, {e1})
+    row = ws.bd(DB, "show", e1)[0]
+    assert _meta(ws, e1) is None and row["description"] == "orch text"
+    assert "needs-human" in row["labels"]
+    assert "Gate command not stored (value did not read back)." in row["notes"]
+    assert "--set-metadata test=<command>" in row["notes"] and "true\n" not in row["notes"]
+    assert (
+        f"{e1}: gate command not stored (value did not read back); held" in capsys.readouterr().out
+    )
+
+
+def test_req418_failing_hold_write_is_logged_and_the_step_goes_on(env, monkeypatch, capsys):
+    ws = env
+    run = _create(ws, "Plan")
+    e1, e2 = _create(ws, "A", "--parent", run), _create(ws, "B", "--parent", run)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.label_add", lambda *a: (_ for _ in ()).throw(RuntimeError("no"))
+    )
+    cmds = {e1: "true", e2: "pytest -q"}
+    kinds_plan._write_test_commands(DB, run, {"test_commands": cmds}, {e1, e2})
+    out = capsys.readouterr().out
+    assert f"{e1}: hold for missing gate command failed" in out
+    assert _meta(ws, e2) == "pytest -q"  # the other entry is still written
+    assert "test_commands not processed" not in out
 
 
 def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
@@ -243,7 +279,7 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
     from beads_orch.adapters.beads import bd as beads
 
     ws = env
-    beads._metadata_support.clear()
+    monkeypatch.setattr(beads, "_metadata_support", {})  # restored: no probe result leaks out
     monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
     monkeypatch.setattr("beads_orch.app.kinds.common.log", beads.log)
     monkeypatch.setattr("beads_orch.app.kinds.work.log", beads.log)
@@ -256,14 +292,19 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
     run = _create(ws, "Plan")
     ids = [_create(ws, n, "--parent", run) for n in "ab"]
     if path == "direct":
-        assert [beads.write_gate_command(DB, i, "make test") for i in ids] == ["description"] * 2
+        assert [beads.write_gate_command(DB, i, "make test") for i in ids] == ["no metadata"] * 2
     else:
         cmds = {i: "make test" for i in ids}
         kinds_plan._write_test_commands(DB, run, {"test_commands": cmds}, set(ids))
-    assert capsys.readouterr().out.count("bd has no issue metadata") == 1
-    assert all(
-        gates.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
-    )
+    out = capsys.readouterr().out
+    assert out.count("bd has no issue metadata; orch cannot set gate commands") == 1
+    rows = [ws.bd(DB, "show", i)[0] for i in ids]
+    assert all("make test" not in (r.get("description") or "") for r in rows)
+    assert all(gates.gate_command(r) is None for r in rows)
+    if path == "batch":  # the plan step holds each ticket, names the reason, and succeeds
+        assert all("needs-human" in r["labels"] for r in rows)
+        assert all(f"{i}: gate command not stored (no metadata); held" in out for i in ids)
+        assert "make test" not in out
     beads._metadata_support.clear()
 
 
@@ -604,3 +645,58 @@ def test_the_hold_lives_from_job_start_until_the_result_is_saved(env, monkeypatc
         assert seen["after_close"] == [run] and seen["child_after_close"] == []
     assert held() == []
     assert _queued([kid], load_state()) == [kid]
+
+
+def test_req417_proposal_is_created_and_held_when_bd_has_no_metadata(env, monkeypatch, tmp_path):
+    """The real proposal step creates the ticket without --metadata and holds it (ADR-0181)."""
+    from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app.pipeline import propose
+    from beads_orch.app.pipeline import run as pipeline
+    from beads_orch.core.units import PipelineRunRecord, RunState
+
+    ws = env
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    monkeypatch.setattr(beads, "_metadata_support", {})
+    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
+    monkeypatch.setattr(beads, "log", ws.logs.append)
+    monkeypatch.setattr(propose, "log", ws.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", ws.logs.append)
+    cand = _create(ws, "Candidate")
+    ranking = SimpleNamespace(
+        batches=[{"name": "b-1", "candidates": [cand], "bugs": []}],
+        where={cand: DB},
+        bug_where={},
+    )
+    monkeypatch.setattr(propose, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking))
+    monkeypatch.setattr(
+        propose, "_proposal_target", lambda ctx, batch: ("openspec", "changes/c", "pytest -q", "c")
+    )
+    ctx = pipeline.StepContext(
+        DB,
+        "propose",
+        "",
+        0,
+        {},
+        {},
+        {"propose_role": "proposer"},
+        {},
+        datetime.now(UTC),
+        record=PipelineRunRecord(
+            db=DB, run="r1", batch="b-1", steps=("propose",), run_state=RunState.RUNNING
+        ),
+    )
+    try:
+        assert propose._create_proposal(ctx, "b-1") is None
+        tid = ctx.record.ticket
+        row = ws.bd(DB, "show", tid)[0]
+        assert "needs-human" in row["labels"] and gates.gate_command(row) is None
+        argvs = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+        creates = [a for a in argvs if a[:1] == ["create"] and "Propose b-1" in a]
+        assert creates and not any(x.startswith("--metadata") for a in creates for x in a)
+        assert any("no metadata" in m for m in ws.logs)
+        assert "Gate command not stored (no metadata)" in (row.get("notes") or "")
+        desc = row.get("description") or ""
+        assert not any(ln.lstrip().lower().startswith("test:") for ln in desc.splitlines())
+    finally:
+        beads._metadata_support.clear()

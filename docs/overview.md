@@ -84,7 +84,7 @@ shows up as a ticket you act on; see [Questions](/docs/guide/questions.md),
   [result-file reference](/docs/reference/result-file.md).
 - **Agent output is untrusted data.** orch reads only the known fields of the result and
   checks their types. Ticket text, memories and answers never turn into code or arguments.
-- **The one exception** is the `TEST:` line of a ticket: it is the gate command and runs as
+- **The one exception** is the gate command of a ticket, its Beads metadata key `test` (ADR-0181), and it runs as
   written. It is trusted because humans and planning roles write it, and the
   [threat model](/docs/security/threat-model.md) covers why.
 - **orch never pushes.** Publishing is always your decision.

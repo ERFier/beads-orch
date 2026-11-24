@@ -578,7 +578,7 @@ def metadata_support(db: str) -> bool:
         ok = False
     _metadata_support[db] = ok
     if not ok:
-        log(f"{db}: bd has no issue metadata; gate commands stay TEST: lines")
+        log(f"{db}: bd has no issue metadata; orch cannot set gate commands")
     return ok
 
 
@@ -600,37 +600,30 @@ def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
 
 
 def write_gate_command(db: str, tid: str, cmd: str) -> str:
-    """Store `cmd` as the ticket's `test` field (ADR-0082 Decision 3).
+    """Store `cmd` as the ticket's `test` field and read it back (ADR-0181 Decision 2).
 
-    Returns "field" when it reads back identically, "description" after the fallback that
-    prepends `TEST: <cmd>` to the description, "" when both failed. Never raises.
+    Returns "field" when it reads back identically, else the reason ("no metadata", "write
+    failed", "value did not read back"), after unsetting its own write. It never touches the
+    description and never raises.
     """
     written = False
     if not metadata_support(db):
-        reason = "no metadata"
+        return "no metadata"
+    try:
+        set_metadata(db, tid, GATE_KEY, cmd)
+        written = True
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        reason = "write failed"
     else:
-        try:
-            set_metadata(db, tid, GATE_KEY, cmd)
-            written = True
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-            reason = "write failed"
-        else:
-            if read_back_metadata(db, tid, GATE_KEY, cmd):
-                return "field"
-            reason = "value did not read back"
+        if read_back_metadata(db, tid, GATE_KEY, cmd):
+            return "field"
+        reason = "value did not read back"
     try:
         if written:
             unset_metadata(db, tid, GATE_KEY)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
         log(f"{tid}: could not unset the test field")
-    try:
-        desc = (issue(db, tid) or {}).get("description") or ""
-        bd(db, "update", tid, "--description", f"TEST: {cmd}\n{desc}" if desc else f"TEST: {cmd}")
-    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-        log(f"{tid}: gate command not written ({reason})")
-        return ""
-    log(f"{tid}: gate command written as TEST: line ({reason})")
-    return "description"
+    return reason
 
 
 def set_status(db, tid, s):

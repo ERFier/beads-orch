@@ -25,8 +25,10 @@ def test_req702_findings_filed_after_approval(workspace):
         "task",
         "-l",
         "role:impl-simple,architecture-review",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        "TEST: true\nFAKE_ARCH: target\nFAKE_ARCH_DEBT: " + json.dumps(DEBT),
+        "FAKE_ARCH: target\nFAKE_ARCH_DEBT: " + json.dumps(DEBT),
         "-p",
         "1",
     )["id"]

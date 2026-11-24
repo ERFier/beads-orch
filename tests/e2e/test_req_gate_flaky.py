@@ -77,8 +77,8 @@ def _docs_ticket(ws, test_line):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        f"TEST: {test_line}",
+        "--metadata",
+        json.dumps({"test": test_line}),
         "-p",
         "1",
     )["id"]

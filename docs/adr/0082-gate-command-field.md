@@ -2,7 +2,7 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-ritb` · Spec `openspec/changes/gate-command-field` · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and the security model of [docs/architecture.md](../architecture.md#security-model); coordinates with ADR-0081 (`state-in-beads`, on its own branch)
 
-> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0179](0179-closed-set-of-beads-metadata-keys.md) (D9).
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0179](0179-closed-set-of-beads-metadata-keys.md) (D9); [ADR-0181](0181-gate-command-only-from-metadata.md) (D2, D3, D4, D5, D7, D8).
 
 ## Context
 

@@ -1,23 +1,23 @@
 # acceptance-gate Specification
 
 ## Purpose
-Defines how orch composes and runs the acceptance gate for a ticket: the command per attempt and at merge, the repo's setup part, the shell it runs in, and what a ticket's `TEST:` line means.
+Defines how orch composes and runs the acceptance gate for a ticket: the command per attempt and at merge, the repo's setup part, the shell it runs in, and what a ticket's gate command is (its metadata key `test`).
 
 ## Requirements
 
 ### Requirement: Attempt gate command
-After a work run, orch SHALL run the ticket's gate command (its `test` field, else its `TEST:` line) when it has one. Otherwise it SHALL run the command chosen by gate rules of stage `attempt` when they apply, else the repo's `attempt_test_command` when that is set and not empty, else its `test_command`. When all are missing or empty, there SHALL be no gate and the run counts as passed. A role with `run_tests = false` SHALL skip this gate.
+After a work run, orch SHALL run the ticket's gate command (its metadata key `test`) when it has one. Otherwise it SHALL run the command chosen by gate rules of stage `attempt` when they apply, else the repo's `attempt_test_command` when that is set and not empty, else its `test_command`. When all are missing or empty, there SHALL be no gate and the run counts as passed. A role with `run_tests = false` SHALL skip this gate.
 
 #### Scenario: TEST line present
-- **WHEN** a ticket's description contains `TEST: pytest tests/test_a.py`, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
+- **WHEN** a ticket has `metadata.test` = `pytest tests/test_a.py`, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
 - **THEN** the attempt gate runs `pytest tests/test_a.py`
 
 #### Scenario: No TEST line, attempt_test_command set
-- **WHEN** a ticket has no `TEST:` line, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
+- **WHEN** a ticket has no gate command, the repo's `attempt_test_command` is `pytest -m "not e2e"` and its `test_command` is `pytest`
 - **THEN** the attempt gate runs `pytest -m "not e2e"`
 
 #### Scenario: No TEST line
-- **WHEN** a ticket has no `TEST:` line, the repo has no `attempt_test_command` and its `test_command` is `pytest`
+- **WHEN** a ticket has no gate command, the repo has no `attempt_test_command` and its `test_command` is `pytest`
 - **THEN** the attempt gate runs `pytest`
 
 #### Scenario: attempt_test_command not a string
@@ -25,11 +25,11 @@ After a work run, orch SHALL run the ticket's gate command (its `test` field, el
 - **THEN** every `orch` command that loads the config exits non-zero naming `attempt_test_command`
 
 #### Scenario: Gate rule at the attempt gate
-- **WHEN** a ticket without a `TEST:` line changed only `docs/a.md`, the repo's `attempt_test_command` is `pytest -m unit`, and a rule `docs` with `paths = ["docs/**"]`, `command = "make docs"` and the default stages exists
+- **WHEN** a ticket without a gate command changed only `docs/a.md`, the repo's `attempt_test_command` is `pytest -m unit`, and a rule `docs` with `paths = ["docs/**"]`, `command = "make docs"` and the default stages exists
 - **THEN** the attempt gate runs `make docs`
 
 #### Scenario: TEST line wins over a gate rule
-- **WHEN** the same ticket's description contains `TEST: pytest tests/test_a.py`
+- **WHEN** the same ticket has `metadata.test` = `pytest tests/test_a.py`
 - **THEN** the attempt gate runs `pytest tests/test_a.py`
 
 #### Scenario: Field wins over the TEST line
@@ -40,40 +40,40 @@ After a work run, orch SHALL run the ticket's gate command (its `test` field, el
 When a repo sets `gate_setup`, orch SHALL run it before each gate command for that repo (attempt and merge), in the same shell process, so that environment changes it makes (for example an activated venv or an exported variable) apply to the gate command. The gate command SHALL NOT run when the setup fails. Without `gate_setup`, or with an empty value, the gate command SHALL run exactly as before.
 
 #### Scenario: Activation applies to a TEST line
-- **WHEN** `gate_setup` is `export GATE_MARK=1` and the ticket's `TEST:` line is `test "$GATE_MARK" = 1`
+- **WHEN** `gate_setup` is `export GATE_MARK=1` and the ticket's gate command is `test "$GATE_MARK" = 1`
 - **THEN** the gate passes
 
 #### Scenario: Setup applies to test_command
-- **WHEN** `gate_setup` is `export GATE_MARK=1`, the ticket has no `TEST:` line and `test_command` is `test "$GATE_MARK" = 1`
+- **WHEN** `gate_setup` is `export GATE_MARK=1`, the ticket has no gate command and `test_command` is `test "$GATE_MARK" = 1`
 - **THEN** the gate passes
 
 #### Scenario: No gate_setup
 - **WHEN** a repo has no `gate_setup`
-- **THEN** the shell receives exactly the `TEST:` line or `test_command` as its command, as before this change
+- **THEN** the shell receives exactly the gate command or `test_command` as its command, as before this change
 
 #### Scenario: Setup fails
 - **WHEN** `gate_setup` exits non-zero
 - **THEN** the gate command is not run and the gate fails
 
 ### Requirement: Merge gate runs the repo's full gate
-Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever the `TEST:` line and `attempt_test_command` say.
+Before merging, orch SHALL run `gate_setup` and the merge gate command, whatever the gate command and `attempt_test_command` say.
 - Change merges, release, and base-branch ticket merges of other kinds: `test_command` (scope `full`).
 - Standalone ticket merge into the base branch: `standalone_test_command` (scope `standalone`) when set, else `test_command` (scope `full`).
 - Integration-branch ticket merge: `integration_test_command`, else `test_command`.
 - Applying gate rules of stage `integration` or `base` replace these; never at the release.
-- Empty: the `TEST:` line, else no gate.
+- Empty: the ticket's gate command (metadata `test`), else no gate.
 - Reuse: "A gate already passed on the same tree is not repeated".
 
 #### Scenario: Narrowed TEST line
-- **WHEN** a ticket's `TEST:` line is `pytest tests/test_a.py`, the repo's `test_command` is `pytest`, and the ticket is merged
+- **WHEN** a ticket's gate command is `pytest tests/test_a.py`, the repo's `test_command` is `pytest`, and the ticket is merged
 - **THEN** the merge gate runs `pytest`
 
 #### Scenario: attempt_test_command does not narrow the merge gate
-- **WHEN** a repo's `attempt_test_command` is `pytest -m "not e2e"`, its `test_command` is `pytest`, and a ticket without a `TEST:` line is merged after its base branch moved
+- **WHEN** a repo's `attempt_test_command` is `pytest -m "not e2e"`, its `test_command` is `pytest`, and a ticket without a gate command is merged after its base branch moved
 - **THEN** the merge gate runs `pytest`
 
 #### Scenario: Repo without test_command
-- **WHEN** the repo's `test_command` is empty and the ticket's `TEST:` line is `make check`
+- **WHEN** the repo's `test_command` is empty and the ticket's gate command is `make check`
 - **THEN** the merge gate runs `make check`
 
 #### Scenario: Merge gate fails on a test outside the selection
@@ -127,7 +127,7 @@ The gate shell SHALL start with the ticket's worktree as its working directory, 
 - **THEN** the gate passes
 
 ### Requirement: Planners write TEST lines as test selections
-The bundled planner and replanner prompts SHALL tell the planner to hand each ticket's test selection in the result field `test_commands`, never as a description line starting with `TEST:`; that it runs after the repo's gate setup, in the repo's test runner as `test_command` shows; that it MUST NOT contain commands copied from project documents such as `AGENTS.md` or the README; and that documents-only tickets need none. The repo overview SHALL show `gate_setup` and `test_command` separately.
+The bundled planner and replanner prompts SHALL tell the planner to hand each ticket's test selection in the result field `test_commands`; that it runs after the repo's gate setup, in the repo's test runner as `test_command` shows; that it MUST NOT contain commands copied from project documents such as `AGENTS.md` or the README; and that documents-only tickets need none. The repo overview SHALL show `gate_setup` and `test_command` separately.
 
 #### Scenario: Repo overview
 - **WHEN** a repo sets `gate_setup = ". .venv/bin/activate"` and `test_command = "pytest"`
@@ -135,7 +135,7 @@ The bundled planner and replanner prompts SHALL tell the planner to hand each ti
 
 #### Scenario: Planner instruction
 - **WHEN** the bundled planner prompt is rendered
-- **THEN** it describes `test_commands` as a test selection in the repo's test runner, says documents-only tickets need none, and its ticket format has no `TEST:` line
+- **THEN** it describes `test_commands` as a test selection in the repo's test runner, says documents-only tickets need none, and its ticket format has no gate command line
 
 ### Requirement: A gate already passed on the same tree is not repeated
 After a gate passes without a rerun, orch SHALL record for that ticket the tree id of the checked code and a fingerprint of the gate shell, `gate_setup`, gate command and, for scope `integration` only, the scope. A later gate of the same ticket with the same tree id and fingerprint SHALL be skipped, treated as passed and logged with the earlier commit. Any other gate SHALL run, and so SHALL a gate with a missing or unreadable record.
@@ -149,7 +149,7 @@ After a gate passes without a rerun, orch SHALL record for that ticket the tree 
 - **THEN** the merge gate runs after merging the base branch into the ticket's branch
 
 #### Scenario: Attempt gate was a selection
-- **WHEN** the attempt gate ran a `TEST:` line, and at merge the tree is unchanged but the merge gate command is the repo's `test_command`
+- **WHEN** the attempt gate ran the ticket's gate command, and at merge the tree is unchanged but the merge gate command is the repo's `test_command`
 - **THEN** the merge gate runs, because the command differs
 
 #### Scenario: Setup changed
@@ -207,7 +207,7 @@ When a repo sets `gate_rerun` to a non-empty string and a gate fails as a code f
 - **THEN** no rerun happens and the attempt counts as failed
 
 #### Scenario: Attempt command fails after a passing check
-- **WHEN** `gate_rerun` is set, the attempt check passes and the ticket's `TEST:` line then fails as a code failure
+- **WHEN** `gate_rerun` is set, the attempt check passes and the ticket's gate command then fails as a code failure
 - **THEN** `gate_rerun` runs once, as for a gate without an attempt check
 
 ### Requirement: Flaky gate passes are recorded
@@ -229,7 +229,7 @@ When a gate passes only on its rerun, orch SHALL log that the gate was flaky, na
 When orch starts a review run, it SHALL render the outcome of the reviewed ticket's last attempt gate in place of `$GATE_RESULT`: the gate command, the commit, and whether it passed directly or after a rerun. When no gate ran, it SHALL say so. A custom prompt without `$GATE_RESULT` SHALL render as before.
 
 #### Scenario: Review after a green gate
-- **WHEN** a ticket with `TEST: pytest tests/test_a.py` passed its attempt gate at commit `abc1234` and its review starts
+- **WHEN** a ticket with the gate command `pytest tests/test_a.py` passed its attempt gate at commit `abc1234` and its review starts
 - **THEN** the rendered review prompt contains `pytest tests/test_a.py`, `abc1234` and "passed"
 
 #### Scenario: Role without tests
@@ -306,11 +306,11 @@ For merge and release gates, but not for attempts or reruns, orch SHALL set `ORC
 When a repo sets `attempt_check_command` to a non-empty string, orch SHALL run it in every attempt gate after `gate_setup` and before the attempt command, in the same shell process. The attempt command SHALL NOT run when the check fails. Log, journal, `$GATE_RESULT` and reuse fingerprint SHALL use `<check> && <attempt command>` as the gate command. Merge, release and `gate_rerun` commands SHALL stay unchanged.
 
 #### Scenario: Check before a TEST line
-- **WHEN** a repo sets `attempt_check_command = "ruff check ."` and a ticket's description contains `TEST: pytest tests/test_a.py`
+- **WHEN** a repo sets `attempt_check_command = "ruff check ."` and a ticket has `metadata.test` = `pytest tests/test_a.py`
 - **THEN** the attempt gate runs `ruff check .` and then `pytest tests/test_a.py` in one gate shell process, and the journal's gate line names `ruff check . && pytest tests/test_a.py`
 
 #### Scenario: Check before attempt_test_command
-- **WHEN** a repo sets `attempt_check_command = "ruff check ."` and `attempt_test_command = "pytest -m unit"`, and a ticket has no `TEST:` line
+- **WHEN** a repo sets `attempt_check_command = "ruff check ."` and `attempt_test_command = "pytest -m unit"`, and a ticket has no gate command
 - **THEN** the attempt gate command is `ruff check . && pytest -m unit`
 
 #### Scenario: Setup applies to the check
@@ -319,7 +319,7 @@ When a repo sets `attempt_check_command` to a non-empty string, orch SHALL run i
 
 #### Scenario: Failing check stops the attempt command
 - **WHEN** `attempt_check_command` exits 1
-- **THEN** the ticket's `TEST:` line is not run and the attempt gate fails
+- **THEN** the ticket's gate command is not run and the attempt gate fails
 
 #### Scenario: Key missing or empty
 - **WHEN** a repo has no `attempt_check_command`, or sets it to `""`
@@ -337,8 +337,8 @@ When a repo sets `attempt_check_command` to a non-empty string, orch SHALL run i
 When the attempt check fails as a code failure, orch SHALL report `Attempt check failed (<check>). Reproduce with: <check>.` followed by the output tail, in the finding and the ticket history, and SHALL count a failed attempt gate. It SHALL NOT run `gate_rerun`. A check that fails as an environment failure SHALL be handled as an environment failure today, without counting an attempt.
 
 #### Scenario: Lint failure named
-- **WHEN** `attempt_check_command` is `ruff format --check .`, it exits 1 printing `Would reformat: src/a.py`, and the ticket has a `TEST:` line
-- **THEN** the gate failure starts with `Attempt check failed (ruff format --check .)`, contains `Would reformat: src/a.py`, and does not contain the `TEST:` command as the failing command
+- **WHEN** `attempt_check_command` is `ruff format --check .`, it exits 1 printing `Would reformat: src/a.py`, and the ticket has a gate command
+- **THEN** the gate failure starts with `Attempt check failed (ruff format --check .)`, contains `Would reformat: src/a.py`, and does not contain the ticket's gate command as the failing command
 
 #### Scenario: Missing checker is an environment failure
 - **WHEN** `attempt_check_command` is `mypy` and the gate shell reports `mypy: command not found` (exit 127)

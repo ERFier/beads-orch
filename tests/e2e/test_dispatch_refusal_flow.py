@@ -99,7 +99,15 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
     pipeline.release_agent_hold()
     blocked, _ = tickets = _changes(ws)
     tid = ws.bd(
-        REPO, "create", "Ready", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Ready",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     refusal = C.data / "dispatch-refusal.json"
 
@@ -156,7 +164,15 @@ def test_held_key_merge_refusal_is_published_and_shown(workspace, monkeypatch, c
     monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [REPO])
     monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [REPO])
     tid = ws.bd(
-        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-d", "TEST: true"
+        REPO,
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "--metadata",
+        '{"test": "true"}',
     )["id"]
     ws.orch("run", "--max", "1")
     ws.orch("approve", tid)

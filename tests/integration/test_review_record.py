@@ -767,8 +767,8 @@ def test_req591_review_linked(workspace):
         "task",
         "-l",
         "role:impl-simple",
-        "-d",
-        "TEST: touch gate-marker",
+        "--metadata",
+        json.dumps({"test": "touch gate-marker"}),
         "-p",
         "1",
     )["id"]

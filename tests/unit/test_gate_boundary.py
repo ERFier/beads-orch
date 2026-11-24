@@ -82,7 +82,6 @@ MOVED: dict[str, str] = {
             "selected_cmd",
             "attempt_check",
             "gate_command",
-            "test_line",
             "gate_row",
             "note_gate_commit",
             "gate_result",
@@ -325,20 +324,16 @@ def test_req694_tree_clean():
     assert imports_of("adapters.gatebackends", modules["adapters.gatebackends"], "app.gitops") == []
 
 
-# --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the TEST: line are used ---
+# --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the gate command are used ---
 
 # Modules (besides adapters.gate and gatebackends) that mention `gate_shell` in a list display
 # without running a gate: services.gate hashes it into the fingerprint (REQ-46), doctor probes the
-# configured shell (`gate-shell` check). Neither runs the TEST: line or a gate stage.
+# configured shell (`gate-shell` check). Neither runs a gate command or a gate stage.
 SHELL_NOT_A_GATE_COMMAND = {"services.gate", "app.doctor"}
 SHELL_OWNERS = {"adapters.gate", "adapters.gatebackends"}
-# pipeline refuses a description with a second TEST: line; it never reads the command.
-TEST_LINE_NOT_A_READER = {
-    "app.pipeline.run",
-    "app.pipeline.human",
-    "app.pipeline.propose",
-    "app.pipeline.release",
-}
+# ADR-0181: no module reads a gate command from a description, so no module has a
+# `.startswith("TEST:")` site.
+TEST_LINE_REMAINING_SITES: set[str] = set()
 
 
 def _mentions_gate_shell(node: ast.AST) -> bool:
@@ -409,16 +404,57 @@ def prefix_reads(module: str, source: str) -> list[str]:
     ]
 
 
-def test_req693_test_line_read_only_by_app_gate():
+def test_req693_no_module_reads_a_gate_command_from_a_description():
     modules = sources()
-    allowed = {"app.gate"} | TEST_LINE_NOT_A_READER
-    bad = [
-        hit
-        for name, text in modules.items()
-        if name not in allowed
-        for hit in prefix_reads(name, text)
-    ]
-    assert bad == []
-    assert prefix_reads("app.gate", modules["app.gate"])
+    found = {name for name, text in modules.items() if prefix_reads(name, text)}
+    assert found == TEST_LINE_REMAINING_SITES
     snippet = "def f(d):\n    return [x for x in d.splitlines() if x.upper().startswith('TEST:')]\n"
     assert prefix_reads("elsewhere", snippet) == ["elsewhere:2"]
+
+
+def description_splitters(module: str, source: str) -> list[str]:
+    """`module:function` for each function that splits text into lines and tests a line for `TEST:`.
+
+    Looks for a string constant "TEST:" (any case) in a function that also calls `splitlines`,
+    `split` or `partition`, or that iterates `.splitlines()`; this is the shape of a description
+    reader for the gate prefix.
+    """
+    hits = []
+    for fn in ast.walk(ast.parse(source)):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        nodes = list(ast.walk(fn))
+        has_prefix = any(
+            isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            and n.value.strip().upper().rstrip(":") == "TEST"
+            and n.value.strip().endswith(":")
+            for n in nodes
+        )
+        splits = any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr in {"splitlines", "split", "partition"}
+            for n in nodes
+        )
+        if has_prefix and splits:
+            hits.append(f"{module}:{fn.name}")
+    return hits
+
+
+def test_req31_g_only_accessor_reads():
+    modules = sources()
+    assert {n for n, t in modules.items() if prefix_reads(n, t)} == TEST_LINE_REMAINING_SITES
+    # pipeline.propose only refuses a second TEST: line in a proposal; it reads no command
+    splitters = [
+        h
+        for n, t in modules.items()
+        if n not in TEST_LINE_REMAINING_SITES
+        for h in description_splitters(n, t)
+    ]
+    assert splitters == [], splitters
+    # the scan is not vacuous: it flags a prefix reader, whatever the spelling
+    snippet = "def f(d):\n    for x in d.splitlines():\n        if x.upper().startswith('TEST:'):\n            return x\n"
+    assert prefix_reads("m", snippet) == ["m:3"]
+    assert description_splitters("m", snippet) == ["m:f"]
+    assert description_splitters("m", "def g(d):\n    return d.split('test:')[1]\n") == ["m:g"]

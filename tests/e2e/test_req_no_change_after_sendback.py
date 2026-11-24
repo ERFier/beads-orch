@@ -173,8 +173,8 @@ def _sent_back_without_record(ws, flag):
         "docs",
         "-l",
         "role:arch",
-        "-d",
-        "TEST: touch attempt-gate-ran",
+        "--metadata",
+        '{"test": "touch attempt-gate-ran"}',
         "-p",
         "1",
     )["id"]

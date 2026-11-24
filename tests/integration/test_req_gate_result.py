@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from beads_orch.app.agents import render
@@ -83,8 +85,10 @@ def test_req53_c_role_without_tests_gets_the_no_gate_wording(workspace):
         "docs",
         "-l",
         "role:no-gate-impl",
+        "--metadata",
+        json.dumps({"test": "true"}),
         "-d",
-        f"TEST: true\nFAKE_HOOK: {hook}",
+        f"FAKE_HOOK: {hook}",
         "-p",
         "0",
     )

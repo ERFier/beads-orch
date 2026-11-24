@@ -6,7 +6,7 @@ TBD - created by archiving change change-ticket-tree. Update Purpose after archi
 ## Requirements
 
 ### Requirement: The pipeline opens one change ticket per batch
-Before it creates the proposal ticket of a batch, `propose` SHALL create the change ticket once per run: type `epic`, title `Change <batch>`, label `change:<batch>`, no parent, and no description line starting with `Spec:` or `TEST:`. orch SHALL store its id in the pipeline entry field `change_ticket` before creating anything else, and SHALL add a `related` link from each kept candidate to it. A refused link SHALL be logged and SHALL NOT fail the step.
+Before it creates the proposal ticket of a batch, `propose` SHALL create the change ticket once per run: type `epic`, title `Change <batch>`, label `change:<batch>`, no parent, and no description line starting with `Spec:`. orch SHALL store its id in the pipeline entry field `change_ticket` before creating anything else, and SHALL add a `related` link from each kept candidate to it. A refused link SHALL be logged and SHALL NOT fail the step.
 
 #### Scenario: Batch with two candidates
 - **WHEN** `propose` takes batch `tree` with the candidates `x-a` and `x-b`

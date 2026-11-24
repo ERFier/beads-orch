@@ -101,7 +101,7 @@ def test_tickets_of_a_running_run_start_after_its_result_is_applied(workspace, m
     lines = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8").splitlines()
     done_at = next(n for n, x in enumerate(lines) if f"{run}: " in x and " done, created" in x)
     assert not any(f"{k} (" in x and "starting" in x for x in lines[:done_at] for k in kids)
-    # its test command is in place (metadata, or the TEST: line when the value did not read back)
+    # its test command is in place (metadata `test`)
     issues = ws.issues(REPO)
     tested = [
         k

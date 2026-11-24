@@ -63,8 +63,8 @@ class Run:
             "task",
             "-l",
             "role:impl-simple",
-            "-d",
-            "TEST: true",
+            "--metadata",
+            json.dumps({"test": "true"}),
             "-p",
             "1",
         )["id"]

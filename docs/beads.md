@@ -26,15 +26,17 @@ orch claims every ticket it runs with `bd update <id> --claim`. The assignee is 
 
 ## Gate command field
 
-A ticket's gate command (ADR-0082) is the Beads metadata key `test`, a plain string without the `TEST:` prefix. It takes precedence over the description: when the key is set, `TEST:` lines in the description are never read, so a quoted line there can no longer become the command.
+A ticket's gate command (ADR-0082, ADR-0181) is the Beads metadata key `test`: a plain string, the command itself with no prefix. It is the only source. A description line that starts with `TEST:` is ordinary text: orch never reads it as a command, so a quoted or pasted line cannot become one.
 
 - Set it with `bd update <id> --set-metadata test=<command>`.
 - Show it with `bd show <id> --json`; it is `metadata.test` (a ticket without metadata has no `metadata` key).
 - Remove it with `bd update <id> --unset-metadata test`.
 
-A ticket without the field keeps working: the first description line that starts with the gate prefix is its command, as before. orch writes the field for the tickets it creates and, from the checked `test_commands` result field, for the tickets its planners create ([Result file](reference/result-file.md#test_commands)). If a write does not read back identically, or `bd` has no metadata support, orch writes the line into the description instead.
+A ticket without the key has no gate command: the attempt gate uses the repo's `attempt_test_command`, else `test_command`, and the merge gate its scope's command. orch writes the key for the tickets it creates and, from the checked `test_commands` result field, for the tickets its planners create ([Result file](reference/result-file.md#test_commands)). If the value cannot be stored or does not read back identically, orch removes its own write and holds the ticket with `needs-human` and a note with the reason (`no metadata`, `write failed` or `value did not read back`). It never falls back to a description line. Set the key with the command above, then remove `needs-human`.
 
-Agents see the command in a `## Gate command` section of their prompt, from either source. `orch doctor` checks that `bd` supports metadata and fails with `install bd 1.3.1 or later` when it does not.
+Tickets written with a `TEST:` line before ADR-0181 need the same step: set `test` to the command from that line.
+
+Agents see the command in a `## Gate command` section of their prompt, as one line without a prefix. `orch doctor` checks that `bd` supports metadata and fails with `install bd 1.3.1 or later` when it does not; without metadata support orch cannot set gate commands.
 
 ## The passive JSONL
 

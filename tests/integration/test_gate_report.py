@@ -104,7 +104,7 @@ def test_attempt_gate_and_rerun_have_no_report_dir(env):
     C.repos["db"]["gate_rerun"] = f'echo "rerun:${{ORCH_GATE_REPORT-unset}}" >> {out}/env'
     cmd = f'echo "first:${{ORCH_GATE_REPORT-unset}}" >> {out}/env; false'
     C.repos["db"]["test_command"] = cmd
-    assert gates.run_gate("db", {"id": "a", "description": f"TEST: {cmd}"}, str(repo))
+    assert gates.run_gate("db", {"id": "a", "metadata": {"test": cmd}}, str(repo))
     cmd = f'echo "merge:${{ORCH_GATE_REPORT-unset}}" >> {out}/env; false'
     merge_gate(repo, cmd)  # each rerun passes: flaky, still no report variable
     got = (out / "env").read_text().splitlines()

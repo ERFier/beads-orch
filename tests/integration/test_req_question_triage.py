@@ -45,7 +45,9 @@ def sent(ws):
 
 
 def ticket(ws, role="impl-simple"):
-    return ws.bd(DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "-d", "TEST: true")["id"]
+    return ws.bd(
+        DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "--metadata", '{"test": "true"}'
+    )["id"]
 
 
 def ask(ws, tid, question="May this ticket also change tests/affected.py?", who="human"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -32,20 +33,13 @@ def _develop(ws):
     ).stdout.strip()
 
 
-def _ticket(ws, desc):
+def _ticket(ws, test):
+    """A docs ticket whose gate command is `test`; None: no gate command, plain description."""
+    meta = ["--metadata", json.dumps({"test": test})] if test else ["-d", "no test line here"]
     return ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Update readme",
-        "-t",
-        "docs",
-        "-l",
-        "role:arch",
-        "-d",
-        desc,
-        "-p",
-        "1",
-    )["id"]
+        "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch", *meta,
+        "-p", "1",
+    )["id"]  # fmt: skip
 
 
 def _labels(ws, tid):
@@ -64,7 +58,7 @@ def _clear(ws, name):
 def test_req31_a_trivial_test_line_does_not_pass_merge_gate(workspace):
     ws = workspace()
     _set_keys(ws, 'test_command = "false"')
-    tid = _ticket(ws, "TEST: true")
+    tid = _ticket(ws, "true")
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
@@ -87,7 +81,7 @@ def test_req31_b_empty_test_command_falls_back_to_test_line(workspace, tmp_path)
     _set_keys(ws, 'test_command = ""')
     # The counter lives outside every repo, so git content cannot fake a merge-gate run.
     runs = tmp_path / "gate-runs"
-    tid = _ticket(ws, f"TEST: echo run >> {runs}")
+    tid = _ticket(ws, f"echo run >> {runs}")
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     assert len(runs.read_text(encoding="utf-8").splitlines()) == 1
@@ -104,7 +98,7 @@ def test_req31_b_empty_test_command_falls_back_to_test_line(workspace, tmp_path)
     out = ws.approve_and_run(tid)
     assert "merged into" in out
     assert len(runs.read_text(encoding="utf-8").splitlines()) == 2, (
-        "merge gate did not run the TEST: line"
+        "merge gate did not run the test command"
     )
     assert _develop(ws) != before
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
@@ -113,7 +107,7 @@ def test_req31_b_empty_test_command_falls_back_to_test_line(workspace, tmp_path)
 def test_req31_c_both_empty_merges(workspace):
     ws = workspace()
     _set_keys(ws, 'test_command = ""')
-    tid = _ticket(ws, "no test line here")
+    tid = _ticket(ws, None)
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     before = _develop(ws)
@@ -126,20 +120,20 @@ def test_req31_c_both_empty_merges(workspace):
 def test_req31_d_attempt_gate_runs_test_line_not_test_command(workspace):
     ws = workspace()
     _set_keys(ws, 'test_command = "false"')
-    tid = _ticket(ws, "TEST: touch attempt-marker")
+    tid = _ticket(ws, "touch attempt-marker")
     ws.orch("run", "--once")
-    assert _markers(ws, "attempt-marker"), "attempt gate did not run the TEST: line"
+    assert _markers(ws, "attempt-marker"), "attempt gate did not run the test command"
     assert "ready-to-merge" in _labels(ws, tid)
     assert _state_ticket(ws, "csaf-toolkit", tid)["attempts"] == 0
     _clear(ws, "attempt-marker")
     ws.approve_and_run(tid)
-    assert not _markers(ws, "attempt-marker"), "merge gate ran the TEST: line"
+    assert not _markers(ws, "attempt-marker"), "merge gate ran the test command"
 
 
 def test_req31_narrowed_test_line_does_not_hide_failure_outside_selection(workspace):
     ws = workspace()
     _set_keys(ws, 'test_command = "test -f file-that-does-not-exist"')
-    tid = _ticket(ws, "TEST: test -f README")
+    tid = _ticket(ws, "test -f README")
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     before = _develop(ws)
@@ -151,7 +145,7 @@ def test_req31_narrowed_test_line_does_not_hide_failure_outside_selection(worksp
 
 def test_req30_c_gate_setup_failure_at_approve_holds_ticket(workspace):
     ws = workspace()
-    tid = _ticket(ws, "TEST: true")
+    tid = _ticket(ws, "true")
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     role_before = [x for x in _labels(ws, tid) if x.startswith("role:")]
@@ -171,7 +165,7 @@ def test_req30_c_gate_setup_failure_at_approve_holds_ticket(workspace):
 def test_ticket_merge_survives_a_failing_close(workspace, monkeypatch):
     ws = workspace()
     _set_keys(ws, 'test_command = ""')
-    tid = _ticket(ws, "no test line here")
+    tid = _ticket(ws, None)
     ws.orch("run", "--once")
     assert "ready-to-merge" in _labels(ws, tid)
     before = _develop(ws)

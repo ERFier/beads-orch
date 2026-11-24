@@ -49,7 +49,7 @@ def sent(ws):
 def ticket(ws, answerer):
     return ws.bd(
         DB, "create", "Work", "-t", "task", "-l", "role:impl-simple", "-d",
-        f"FAKE_ASK: {answerer}\nTEST: true",
+        f"FAKE_ASK: {answerer}", "--metadata", '{"test": "true"}',
     )["id"]  # fmt: skip
 
 
@@ -77,7 +77,7 @@ def test_third_human_question_routes_to_replan(env):
     ws = env
     tid = ws.bd(
         DB, "create", "Work", "-t", "task", "-l", "role:impl-simple", "-d",
-        f"FAKE_ASK: human\nFAKE_HOOK: {ws.sys / 'hook.py'}\nTEST: true",
+        f"FAKE_ASK: human\nFAKE_HOOK: {ws.sys / 'hook.py'}", "--metadata", '{"test": "true"}',
     )["id"]  # fmt: skip
     log = ws.sys / "prompts.jsonl"
     (ws.sys / "hook.py").write_text(
@@ -310,7 +310,7 @@ def test_replan_limit_reached_with_triage_goes_to_the_triage_role(env):
     )
     tid = ws.bd(
         DB, "create", "Work", "-t", "task", "-l", "role:impl-simple", "-d",
-        f"FAKE_ASK: human\nFAKE_HOOK: {hook}\nTEST: true",
+        f"FAKE_ASK: human\nFAKE_HOOK: {hook}", "--metadata", '{"test": "true"}',
     )["id"]  # fmt: skip
     ask_and_answer(ws, QUESTION_ROUTE_AT - 1, answer_last=True)
     f = ws.sys / ".orchestra" / "state.json"

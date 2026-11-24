@@ -12,7 +12,7 @@ A change is a group of tickets that belongs together, for example an OpenSpec ch
 
 An applied `bugs:<name>` key of the [candidate ranking](candidates.md#bug-batches-triage-and-overlaps) runs as a change of its own (needs `integration_branches`, [ADR-0097](../adr/0097-bug-batches.md)):
 
-1. **Branch and epic.** The integration branch is `<fix prefix>/bugs-<name>` (`fix/bugs-<name>` by default). The bugs become children of an epic `Bug batch <name>` and keep their ids, role, `TEST:` line and attempts.
+1. **Branch and epic.** The integration branch is `<fix prefix>/bugs-<name>` (`fix/bugs-<name>` by default). The bugs become children of an epic `Bug batch <name>` and keep their ids, role, gate command and attempts.
 2. **Members.** Each bug builds on the integration branch and merges into it with `integration_test_command`.
 3. **One merge.** When every member is closed, the epic merges into the base branch once, with the full merge gate and the repo's approval rule. There is no archive ticket and no spec folder.
 4. **Pipeline.** The merge counts as a change merge named `bugs-<name>`, so release and the other steps run. Steps without work (`close-candidates`, `follow-up`) log that and pass. A bug batch takes no `max_changes` slot.

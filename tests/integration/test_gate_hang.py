@@ -148,7 +148,7 @@ def test_req539_hung_rerun_fails_the_gate_and_frees_a_pending_install(tmp_path, 
     def gate() -> None:
         try:
             result.append(
-                gates.run_gate("db", {"id": "t-1", "description": "TEST: exit 1"}, str(tmp_path))
+                gates.run_gate("db", {"id": "t-1", "metadata": {"test": "exit 1"}}, str(tmp_path))
             )
         finally:
             running.clear()
@@ -236,7 +236,7 @@ def test_req539_gate_path_stops_a_silent_gate_and_wires_progress(tmp_path, monke
     monkeypatch.setattr(util, "current_group_cpu", lambda: {1: (time.monotonic() - started) * 0.1})
 
     def run(cmd: str):
-        t = {"id": "t-1", "description": f"TEST: {cmd}"}
+        t = {"id": "t-1", "metadata": {"test": cmd}}
         return gates.run_gate("db", t, str(tmp_path))
 
     ok, why, _kind = run("echo start; sleep 60")

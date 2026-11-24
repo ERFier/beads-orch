@@ -86,7 +86,7 @@ def test_req169_d_attempt_pass_is_reused_by_attempt_only(cfg, monkeypatch):
 
     monkeypatch.setattr(gate_adapter, "execute", execute)
     cfg["test_command"] = "pytest"
-    ticket = {"id": "t", "description": "TEST: pytest"}
+    ticket = {"id": "t", "metadata": {"test": "pytest"}}
     st = {}
     assert gates.run_gate("db", ticket, "/tmp/wt", st=st)[0]
     assert gates.run_gate("db", ticket, "/tmp/wt", st=st)[0]  # second attempt on T: reused

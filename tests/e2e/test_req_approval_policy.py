@@ -188,9 +188,10 @@ def _set_mode(ws, value, table=""):
 
 
 def _ticket(ws, title, labels="role:impl-simple", extra=""):
-    return ws.bd(REPO, "create", title, "-t", "task", "-l", labels, "-d", f"TEST: true{extra}")[
-        "id"
-    ]
+    return ws.bd(
+        REPO, "create", title, "-t", "task", "-l", labels, "--metadata", '{"test": "true"}',
+        "-d", extra.strip("\n") or title,
+    )["id"]  # fmt: skip
 
 
 def _hook(tmp_path, name, body):

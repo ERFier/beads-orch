@@ -39,7 +39,7 @@ RUN_KEYS = GATE_KEYS | {"peak_rss_mb", "cpu_s"}
 
 
 def _issue(cmd="CMD"):
-    return {"id": "t-1", "description": f"TEST: {cmd}"}
+    return {"id": "t-1", "metadata": {"test": cmd}}
 
 
 def _forge(path, **kw):

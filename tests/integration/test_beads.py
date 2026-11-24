@@ -367,14 +367,15 @@ def test_write_gate_command_reads_back_awkward_values(workspace, fresh_support):
     assert beads.issue(DB, tid)["metadata"]["test"] == cmd
 
 
-def test_write_gate_command_typed_value_falls_back(workspace, fresh_support, monkeypatch, capsys):
+def test_write_gate_command_typed_value_is_unset_and_reported(
+    workspace, fresh_support, monkeypatch, capsys
+):
     ws = workspace()
     tid = _gate_ticket(ws)
-    assert beads.write_gate_command(DB, tid, "true") == "description"
+    assert beads.write_gate_command(DB, tid, "true") == "value did not read back"
     i = beads.issue(DB, tid)
-    assert "test" not in (i.get("metadata") or {})
-    assert i["description"].startswith("TEST: true\n")
-    assert f"{tid}: gate command written as TEST: line" in capsys.readouterr().out
+    assert "test" not in (i.get("metadata") or {})  # its own write is unset
+    assert i["description"] == "body"  # ADR-0181: never a description line
 
 
 def test_write_gate_command_failing_bd_does_not_raise(
@@ -383,9 +384,9 @@ def test_write_gate_command_failing_bd_does_not_raise(
     ws = workspace()
     tid = _gate_ticket(ws)
     monkeypatch.setenv("FAKE_BD_FAIL", "update")
-    assert beads.write_gate_command(DB, tid, "secret-cmd") == ""
-    out = capsys.readouterr().out
-    assert f"{tid}: gate command not written" in out and "secret-cmd" not in out
+    assert beads.write_gate_command(DB, tid, "secret-cmd") == "write failed"
+    assert "secret-cmd" not in capsys.readouterr().out
+    assert beads.issue(DB, tid)["description"] == "body"
 
 
 def test_non_merge_close_stays_non_forced_when_blocked(workspace, monkeypatch, tmp_path):

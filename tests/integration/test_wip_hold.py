@@ -40,8 +40,28 @@ def _setup(workspace, monkeypatch, waiting, extra_roles=""):
         t = ws.bd(DB, "create", f"Done {n}", "-t", "task")["id"]
         ws.bd(DB, "label", "add", t, "awaiting-review")
         ids.append(t)
-    ws.bd(DB, "create", "New", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true")
-    ws.bd(DB, "create", "New 2", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true")
+    ws.bd(
+        DB,
+        "create",
+        "New",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+    )
+    ws.bd(
+        DB,
+        "create",
+        "New 2",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "--metadata",
+        '{"test": "true"}',
+    )
     return ws, ids
 
 

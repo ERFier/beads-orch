@@ -23,8 +23,10 @@ def test_review_round_two_gets_the_earlier_findings_and_the_journal_counts_them(
         "task",
         "-l",
         "role:impl-complex",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        "TEST: true\nREVIEW: changes_requested",
+        "REVIEW: changes_requested",
         "-p",
         "1",
     )["id"]
@@ -70,8 +72,10 @@ def test_security_review_by_role_stays_round_independent_whatever_its_prompt_nam
         "task",
         "-l",
         "role:impl-complex,security-sensitive",
+        "--metadata",
+        '{"test": "true"}',
         "-d",
-        "TEST: true\nREVIEW: changes_requested",
+        "REVIEW: changes_requested",
         "-p",
         "1",
     )["id"]
