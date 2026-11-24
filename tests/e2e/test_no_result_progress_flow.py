@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
     REPO,
@@ -13,6 +15,8 @@ from tests.e2e.test_flow_change_integration import (
     _land_on_develop,
     _plan,
 )
+
+pytestmark = pytest.mark.component("dispatch")
 
 HOOK = """\
 import os, subprocess
