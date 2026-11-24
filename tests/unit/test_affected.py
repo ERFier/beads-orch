@@ -649,6 +649,7 @@ def test_req175_non_literal_contract_marker_argument_never_crashes_the_selector(
 
 
 BOUND = 0.25
+_REAL_COMPONENTS = dict(components.COMPONENTS)  # captured before the autouse fixture edits it
 
 
 def _largest_non_contract(name: str, root: Path) -> str | None:
@@ -681,7 +682,9 @@ def _bound_failure(name: str, root: Path) -> str | None:
 
 @pytest.mark.req("REQ-762")
 @pytest.mark.parametrize("name", sorted(components.COMPONENTS))
-def test_req762_largest_module_of_a_component_keeps_at_most_a_quarter(name):
+def test_req762_largest_module_of_a_component_keeps_at_most_a_quarter(name, monkeypatch):
+    # the real tree, not the autouse fixture's copy
+    monkeypatch.setattr(components, "COMPONENTS", _REAL_COMPONENTS)
     root = conftest.TESTS.parent
     if _largest_non_contract(name, root) is None:
         pytest.skip("contract only")
