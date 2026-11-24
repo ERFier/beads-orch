@@ -701,3 +701,72 @@ def test_req762_failure_names_component_module_and_count(tmp_path):
     assert _bound_failure("telemetry", tmp_path) == (
         f"component telemetry: {SRC_JOURNAL} keeps 4 of 4 integration/e2e modules"
     )
+
+
+_GATEPHASES = "src/beads_orch/adapters/gatephases.py"
+_PYTEST_HEAD = "import pytest\n"
+_HARD_HOMES = {
+    "tuple-two-homes": _PYTEST_HEAD
+    + "pytestmark = (pytest.mark.component('gate'), pytest.mark.component('git'))\n",
+    "keyword-argument": _PYTEST_HEAD + "pytestmark = pytest.mark.component(name='git')\n",
+    "f-string": _PYTEST_HEAD + "pytestmark = pytest.mark.component(f'g{1}t')\n",
+    "name": _PYTEST_HEAD + "HOME = 'git'\npytestmark = pytest.mark.component(HOME)\n",
+    "aliased-import": "import pytest as pt\npytestmark = pt.mark.component('git')\n",
+    "reassigned-twice": _PYTEST_HEAD
+    + "pytestmark = pytest.mark.component('gate')\npytestmark = pytest.mark.component('git')\n",
+    "set-in-function": "import pytest\n\n\ndef setup():\n"
+    "    global pytestmark\n    pytestmark = pytest.mark.component('git')\n",
+    "set-in-class": "import pytest\n\n\nclass T:\n    pytestmark = pytest.mark.component('git')\n",
+}
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize("text", list(_HARD_HOMES.values()), ids=list(_HARD_HOMES))
+def test_req175_hard_to_read_home_marker_keeps_the_module(tmp_path, text):
+    _write(tmp_path, {_GATEPHASES: "", "tests/integration/test_h.py": text})
+    assert _names(select_affected([_GATEPHASES], tmp_path)) == {"tests/integration/test_h.py"}
+
+
+@pytest.mark.req("REQ-175")
+@pytest.mark.parametrize(
+    "data", [b"\xff\xfe pytestmark = 1\n", b"import json\0\n", b"# coding: latin-1\n\xe9\0\n"]
+)
+def test_req175_undecodable_or_null_byte_module_is_kept(tmp_path, data):
+    _write(tmp_path, {_GATEPHASES: ""})
+    target = tmp_path / "tests/e2e/test_bin.py"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(data)
+    assert _names(select_affected([_GATEPHASES], tmp_path)) == {"tests/e2e/test_bin.py"}
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_marker_call_that_would_raise_is_read_not_executed(tmp_path):
+    sentinel = tmp_path / "ran"
+    _write(
+        tmp_path,
+        {
+            _GATEPHASES: "",
+            "tests/integration/test_boom.py": _PYTEST_HEAD
+            + f"open({str(sentinel)!r}, 'w')\n"
+            + "pytestmark = pytest.mark.component(1 / 0)\n",
+        },
+    )
+    assert _names(select_affected([_GATEPHASES], tmp_path)) == {"tests/integration/test_boom.py"}
+    assert not sentinel.exists()
+
+
+@pytest.mark.req("REQ-175")
+def test_req175_changed_modules_of_two_components_keep_both_homes_only(tmp_path):
+    _write(
+        tmp_path,
+        {
+            _GATEPHASES: "",
+            SRC_JOURNAL: "",
+            "tests/integration/test_gate.py": _home("gate"),
+            "tests/e2e/test_tel.py": _home("telemetry"),
+            "tests/integration/test_git.py": _home("git"),
+            "tests/e2e/test_change.py": _home("change"),
+        },
+    )
+    got = _names(select_affected([_GATEPHASES, SRC_JOURNAL], tmp_path))
+    assert got == {"tests/integration/test_gate.py", "tests/e2e/test_tel.py"}
