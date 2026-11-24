@@ -184,6 +184,7 @@ def _hostile_rows() -> list[dict]:
             {"id": "t-1", "description": f"```\n{pwn}\n```"},
             {"id": "t-1", "description": f"a {pwn}"},
             {"id": "t-1", "description": f"a\r{pwn}"},
+            {"id": "t-1", "description": f"a\u2028{pwn}"},
         ]
     return rows
 

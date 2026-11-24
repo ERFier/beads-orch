@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,13 +136,16 @@ def test_req418_line_break(env):
     assert not any("rm -rf" in x for x in ws.logs)
 
 
-def test_req418_result_without_field(env):
+def test_req418_result_without_field(env, monkeypatch):
     ws = env
     run = _create(ws, "Plan")
-    e1 = _create(ws, "Work", "--parent", run, "--metadata", '{"test": "pytest -q tests/a.py"}')
+    e1 = _create(ws, "Work", "--parent", run, "-d", "TEST: pytest -q tests/a.py")
     kinds_plan._write_test_commands(DB, run, {"status": "done"}, {e1})
-    assert _meta(ws, e1) == "pytest -q tests/a.py" and ws.logs == []
-    assert gates.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "field")
+    row = ws.bd(DB, "show", e1)[0]
+    assert _meta(ws, e1) is None and ws.logs == []
+    assert gates.gate_command(row) is None
+    monkeypatch.setitem(C.repos[DB], "attempt_test_command", "repo-attempt")
+    assert gates.test_cmd(row, DB) == "repo-attempt"
 
 
 def test_req418_leading_dash_value_is_data_not_a_flag(env, tmp_path, monkeypatch):
@@ -641,35 +645,53 @@ def test_the_hold_lives_from_job_start_until_the_result_is_saved(env, monkeypatc
     assert _queued([kid], load_state()) == [kid]
 
 
-def test_req417_proposal_is_created_and_held_when_bd_has_no_metadata(env, monkeypatch):
-    """The proposal ticket is created without --metadata, then held (ADR-0181 Decision 2)."""
+def test_req417_proposal_is_created_and_held_when_bd_has_no_metadata(env, monkeypatch, tmp_path):
+    """The real proposal step creates the ticket without --metadata and holds it (ADR-0181)."""
     from beads_orch.adapters.beads import bd as beads
-    from beads_orch.app import gitops
     from beads_orch.app.pipeline import propose
+    from beads_orch.app.pipeline import run as pipeline
+    from beads_orch.core.units import PipelineRunRecord, RunState
 
     ws = env
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     monkeypatch.setattr(beads, "_metadata_support", {})
     monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
-    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", beads.log)
-    monkeypatch.setattr(gitops, "log", beads.log)
-    parent = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
-    has_metadata = beads.metadata_support(DB)
-    tid, below = beads.create_child(
-        DB,
-        "Propose b",
-        "text",
-        ["role:proposer"],
-        2,
-        parent,
-        "task",
-        None,
-        {"test": "true"} if has_metadata else None,
-        key="propose:r:0:b",
+    monkeypatch.setattr(beads, "log", ws.logs.append)
+    monkeypatch.setattr(propose, "log", ws.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", ws.logs.append)
+    cand = _create(ws, "Candidate")
+    ranking = SimpleNamespace(
+        batches=[{"name": "b-1", "candidates": [cand], "bugs": []}],
+        where={cand: DB},
+        bug_where={},
     )
-    assert not has_metadata and below
-    # the same decision the propose step takes: a created ticket without field is held
-    gitops.hold_without_gate(DB, tid, "no metadata")
-    row = ws.bd(DB, "show", tid)[0]
-    assert "needs-human" in row["labels"] and gates.gate_command(row) is None
-    assert propose.metadata_support is beads.metadata_support
-    beads._metadata_support.clear()
+    monkeypatch.setattr(propose, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking))
+    monkeypatch.setattr(
+        propose, "_proposal_target", lambda ctx, batch: ("openspec", "changes/c", "pytest -q", "c")
+    )
+    ctx = pipeline.StepContext(
+        DB,
+        "propose",
+        "",
+        0,
+        {},
+        {},
+        {"propose_role": "proposer"},
+        {},
+        datetime.now(UTC),
+        record=PipelineRunRecord(
+            db=DB, run="r1", batch="b-1", steps=("propose",), run_state=RunState.RUNNING
+        ),
+    )
+    try:
+        assert propose._create_proposal(ctx, "b-1") is None
+        tid = ctx.record.ticket
+        row = ws.bd(DB, "show", tid)[0]
+        assert "needs-human" in row["labels"] and gates.gate_command(row) is None
+        argvs = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+        creates = [a for a in argvs if a[:1] == ["create"] and "Propose b-1" in a]
+        assert creates and not any(x.startswith("--metadata") for a in creates for x in a)
+        assert any("no metadata" in m for m in ws.logs)
+    finally:
+        beads._metadata_support.clear()
