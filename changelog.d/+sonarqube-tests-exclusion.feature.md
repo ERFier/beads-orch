@@ -1,0 +1,1 @@
+Add a SonarQube configuration (`sonar-project.properties`) that analyzes only `src/` and keeps `tests/` out of analysis and coverage, and a `tests` GitHub Actions workflow that runs the suite with a Cobertura coverage report. `pytest-cov` is now part of the `dev` extra.

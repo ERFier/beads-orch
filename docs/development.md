@@ -75,6 +75,8 @@ The tests sit in three tiers, one directory each. The tier marker (`unit`, `inte
 
 `pytest` runs everything serially, including the end-to-end flow. `pytest -m "not e2e"` leaves out the e2e tier, which is the fast selection while you iterate. `--strict-markers` is on, so a misspelt marker fails collection.
 
+To write a Cobertura coverage report for SonarQube (see `sonar-project.properties`), run `pytest --cov=beads_orch --cov-report=xml:coverage.xml`. `pytest-cov` comes with the `dev` extra.
+
 `tests` is a package, so helpers are imported by their full path, for example `from tests.conftest import ...` or `from tests.e2e.test_flow import ...`.
 
 A test named `test_req<n>_...` gets the marker `req("REQ-<n>")` automatically. `pytest --collect-only -q -m req --req-report` prints one line per REQ id with its test count. It is a report, not a gate.
