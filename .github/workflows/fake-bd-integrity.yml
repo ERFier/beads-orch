@@ -27,4 +27,4 @@ jobs:
         run: git diff --exit-code -- tests/fakes/bin/
       - name: On drift, print how to reproduce
         if: failure()
-        run: echo "fake-bd binaries differ from a reproducible rebuild. Run: python tests/fakes/bd-go/build.py and commit tests/fakes/bin/"
+        run: 'echo "fake-bd binaries differ from a reproducible rebuild. Run: python tests/fakes/bd-go/build.py and commit tests/fakes/bin/"'
